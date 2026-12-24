@@ -6,8 +6,9 @@ requests remain bounded while the project prepares its first release.
 
 ## Choose an operation
 
-- [Command line](command-line.md) describes the program that prints what a file
-  holds, as text or JSON, and decodes it to PNM, PGX or PNG files.
+- [Command line](command-line.md) is the guide to the program that prints what a
+  file holds, as text or JSON, decodes it to PNM, PGX or PNG files, and encodes
+  those.
 - [Rust application API](rust-api.md) maps entry points, options, outputs,
   features and specialised layers, and gives local Rustdoc instructions.
 - [Getting started with the Rust facade](getting-started.md) demonstrates
@@ -62,6 +63,10 @@ requests remain bounded while the project prepares its first release.
 - [Colour code points](colour-code-points.md) lists every value of Rec. ITU-T H.273
   that a JPX or JPH file can give its colour by, whether it is rendered, and how
   it becomes sRGB.
+- [JPIP](jpip.md) describes how regions of an image are to be served and fetched
+  over a network, which package owns which part, what exists so far, every
+  request field that is used, ignored or refused, the limits, and the readings
+  chosen.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.
@@ -75,6 +80,9 @@ requests remain bounded while the project prepares its first release.
   inspection, decode to numpy arrays from memory or as needed from a path or
   file object, metadata reading and encode from arrays, and its typed
   exceptions.
+- [WebAssembly package](wasm.md) covers the experimental package that inspects
+  and decodes in a browser, a worker or Node: its options, typed arrays, canvas
+  pixels, errors, memory and limits.
 
 ## Integrate or contribute
 

@@ -14,14 +14,17 @@ use std::path::{Path, PathBuf};
 
 mod arguments;
 mod decode;
+mod encode;
 mod info;
 mod json;
 mod measure;
 mod measure_jpx;
+mod output;
 mod picture;
+mod source;
 
 const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
-/// The largest input that `info` and `decode` read.
+/// The largest file that `info`, `decode` and `encode` read.
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_REFERENCE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_COMPARISON_SAMPLES: u64 = 100_000_000;
@@ -31,7 +34,7 @@ const RENDERED_LIMIT_EXCEEDED: &str = "rendered samples exceed the comparison li
 const RENDERED_REFUSED: &str = "the codec refused the rendered comparison";
 
 fn usage() -> &'static str {
-    "usage:\n  emuella-j2k info [--json] INPUT\n  emuella-j2k decode [options] INPUT OUTPUT\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] [--general-only] [--max-threads N] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k measure-pgx [--max-threads N] INPUT REFERENCE...\n  emuella-j2k measure-jpx [--max-threads N] INPUT (REFERENCE|-)..."
+    "usage:\n  emuella-j2k info [--json] INPUT\n  emuella-j2k decode [options] INPUT OUTPUT\n  emuella-j2k encode [options] INPUT... OUTPUT\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] [--general-only] [--max-threads N] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k measure-pgx [--max-threads N] INPUT REFERENCE...\n  emuella-j2k measure-jpx [--max-threads N] INPUT (REFERENCE|-)..."
 }
 
 /// The full-image comparison of one reconstructed image component with an
@@ -679,7 +682,7 @@ fn print_text(text: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot write to standard output: {error}"))
 }
 
-/// Read the input of `info` or `decode` into memory.
+/// Read an input of `info`, `decode` or `encode` into memory.
 fn read_input(path: &Path) -> Result<Vec<u8>, String> {
     let failed = |error: std::io::Error| format!("cannot read {}: {error}", path.display());
     let mut bytes = Vec::new();
@@ -721,7 +724,30 @@ fn read_bounded_scrubbed(path: &Path, maximum: u64, label: &str) -> Result<Vec<u
     Ok(bytes)
 }
 
-fn parse_pgx(bytes: &[u8]) -> Result<PgxImage, String> {
+/// What the text line of a PGX file says, and where its samples start.
+#[derive(Debug, PartialEq, Eq)]
+struct PgxHeader {
+    width: u32,
+    height: u32,
+    bits_per_sample: u8,
+    signed: bool,
+    little_endian: bool,
+    samples: usize,
+}
+
+impl PgxHeader {
+    /// The least of 1, 2 and 4 bytes that hold a sample.
+    fn bytes_per_sample(&self) -> usize {
+        match self.bits_per_sample {
+            1..=8 => 1,
+            9..=16 => 2,
+            17..=32 => 4,
+            _ => unreachable!("PGX precision was validated"),
+        }
+    }
+}
+
+fn parse_pgx_header(bytes: &[u8]) -> Result<PgxHeader, String> {
     let newline = bytes
         .iter()
         .take(256)
@@ -754,13 +780,12 @@ fn parse_pgx(bytes: &[u8]) -> Result<PgxImage, String> {
         }
         [_, _, sign @ ("+" | "-"), depth, width, height] => {
             let signed_depth = format!("{sign}{depth}");
-            return parse_pgx_fields(bytes, newline, little_endian, &signed_depth, width, height);
+            return parse_pgx_fields(newline + 1, little_endian, &signed_depth, width, height);
         }
         _ => return Err("PGX header has an unsupported sign and precision form".to_owned()),
     };
     parse_pgx_fields(
-        bytes,
-        newline,
+        newline + 1,
         little_endian,
         depth_field,
         width_field,
@@ -769,13 +794,12 @@ fn parse_pgx(bytes: &[u8]) -> Result<PgxImage, String> {
 }
 
 fn parse_pgx_fields(
-    bytes: &[u8],
-    newline: usize,
+    samples: usize,
     little_endian: bool,
     depth_field: &str,
     width_field: &str,
     height_field: &str,
-) -> Result<PgxImage, String> {
+) -> Result<PgxHeader, String> {
     let (signed, depth_digits) = match depth_field.as_bytes().first() {
         Some(b'-') => (true, &depth_field[1..]),
         Some(b'+') => (false, &depth_field[1..]),
@@ -791,23 +815,38 @@ fn parse_pgx_fields(
     if !(1..=32).contains(&bits_per_sample) || width == 0 || height == 0 {
         return Err("PGX dimensions or precision are outside the supported bounds".to_owned());
     }
+    Ok(PgxHeader {
+        width,
+        height,
+        bits_per_sample,
+        signed,
+        little_endian,
+        samples,
+    })
+}
+
+fn parse_pgx(bytes: &[u8]) -> Result<PgxImage, String> {
+    let header = parse_pgx_header(bytes)?;
+    let PgxHeader {
+        width,
+        height,
+        bits_per_sample,
+        signed,
+        little_endian,
+        ..
+    } = header;
     let sample_count = u64::from(width)
         .checked_mul(u64::from(height))
         .ok_or_else(|| "PGX sample count overflow".to_owned())?;
     if sample_count > MAX_COMPARISON_SAMPLES {
         return Err("PGX sample count exceeds the runner bound".to_owned());
     }
-    let bytes_per_sample = match bits_per_sample {
-        1..=8 => 1,
-        9..=16 => 2,
-        17..=32 => 4,
-        _ => unreachable!("PGX precision was validated"),
-    };
+    let bytes_per_sample = header.bytes_per_sample();
     let payload_length = usize::try_from(sample_count)
         .ok()
         .and_then(|count| count.checked_mul(bytes_per_sample))
         .ok_or_else(|| "PGX payload length overflow".to_owned())?;
-    let payload = &bytes[newline + 1..];
+    let payload = &bytes[header.samples..];
     if payload.len() != payload_length {
         return Err("PGX payload length disagrees with its header".to_owned());
     }
@@ -2130,6 +2169,7 @@ fn run_arguments(arguments: Vec<OsString>) -> Result<(), String> {
         Some("--help") => print_text(&format!("{}\n", usage())),
         Some("info") => info::run(remaining),
         Some("decode") => decode::run(remaining),
+        Some("encode") => encode::run(remaining),
         Some("inspect") if remaining.len() == 1 => run_inspect(Path::new(&remaining[0])),
         Some("compare-pgx") => run_compare(remaining),
         Some("measure-pgx") => measure::run(remaining),

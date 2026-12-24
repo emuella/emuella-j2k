@@ -152,6 +152,7 @@ pub fn fixture(destination: &Path) -> Value {
             IccRenderingIntent::IccAbsoluteColorimetric,
         )),
     ];
+    let mut source = super::FileSource::new("any-icc", &bytes);
     let mut cases = Vec::new();
     for mode in [DecodeMode::Rendered, DecodeMode::Components] {
         for (intent, compensated) in intents
@@ -165,10 +166,14 @@ pub fn fixture(destination: &Path) -> Value {
             let mut request = super::request(rendered, None, None, 0, &[], 0, false, 0);
             request["any_icc_profile"] = json!(intent.map(|(name, _)| name));
             request["icc_black_point_compensation"] = json!(compensated);
+            let asked = match mode {
+                DecodeMode::Rendered => super::FileRequest::Rendered(options.clone()),
+                _ => super::FileRequest::Components(Default::default()),
+            };
             let name = format!("any-icc-{}.planes", cases.len());
             cases.push(json!({
                 "request": request,
-                "rendered_shape": super::rendered_shape(&bytes, &options),
+                "rendered_shape": super::rendered_shape(emuella_j2k::decode_shape(&bytes, &options)),
                 "describe": super::describe(
                     &bytes,
                     rendered.then(|| {
@@ -181,6 +186,7 @@ pub fn fixture(destination: &Path) -> Value {
                     destination,
                     &name,
                 ),
+                "source": source.answer(&asked, destination),
             }));
         }
     }
@@ -210,7 +216,7 @@ pub fn fixture(destination: &Path) -> Value {
             .with_icc_black_point_compensation(true);
         cases.push(json!({
             "request": request,
-            "rendered_shape": super::rendered_shape(&bytes, &whole),
+            "rendered_shape": super::rendered_shape(emuella_j2k::decode_shape(&bytes, &whole)),
             "describe": super::describe(
                 &bytes,
                 Some(emuella_j2k::decode_rendered_partial_info(&bytes, &options).map(|_| ())),
@@ -221,13 +227,15 @@ pub fn fixture(destination: &Path) -> Value {
                 destination,
                 &name,
             ),
+            "source": source.answer(&super::FileRequest::RenderedPartial(options), destination),
         }));
     }
     json!({
+        "source": source.opened(),
         "name": "any-icc",
         "file": "any-icc.jph",
         "info": super::info(&emuella_j2k::inspect(&bytes, &Default::default()).unwrap()),
-        "rendered_shape": super::rendered_shape(&bytes, &Default::default()),
+        "rendered_shape": super::rendered_shape(emuella_j2k::decode_shape(&bytes, &Default::default())),
         "cases": cases,
     })
 }

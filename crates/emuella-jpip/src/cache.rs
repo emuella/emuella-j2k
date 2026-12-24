@@ -1,4 +1,4 @@
-use crate::{BinKey, DataMessage, Error};
+use crate::{BinKey, DataMessage, Error, StreamKind};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
 #[derive(Clone, Copy, Debug)]
@@ -48,8 +48,17 @@ pub struct Cache {
     clock: u64,
     bytes: usize,
     evictions: u64,
+    kind: Option<StreamKind>,
 }
 impl Cache {
+    /// A cache for one form of stream, which refuses the bins of the other.
+    /// The cache that `new` makes takes no tile bins.
+    pub fn for_stream(kind: StreamKind, limits: CacheLimits) -> Self {
+        Self {
+            kind: Some(kind),
+            ..Self::new(limits)
+        }
+    }
     pub fn new(limits: CacheLimits) -> Self {
         Self {
             identity: None,
@@ -58,6 +67,7 @@ impl Cache {
             clock: 0,
             bytes: 0,
             evictions: 0,
+            kind: None,
         }
     }
     /// Call before decoding each response. A changed identity discards all old
@@ -144,7 +154,11 @@ impl Cache {
         if self.identity.is_none() {
             return Err(Error::Identity);
         }
-        if BinKey::new(message.key.class, message.key.id)? != message.key {
+        let fits = match self.kind {
+            Some(kind) => kind.carries(message.key),
+            None => BinKey::new(message.key.class, message.key.id)? == message.key,
+        };
+        if !fits {
             return Err(Error::Malformed);
         }
         let end = message

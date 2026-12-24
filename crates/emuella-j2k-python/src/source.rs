@@ -1,5 +1,5 @@
-//! Decoding for Python of a codestream that is read as requests need it, from
-//! a path or a file object.
+//! What Python gives to be read as requests need it, a path or a file object,
+//! and the decoder of a raw codestream in one.
 //!
 //! Every operation calls the facade's `SourceDecoder`. This module owns only
 //! the reads: a file object takes one at a time, and what it raises reaches
@@ -54,12 +54,15 @@ fn unopened(py: Python<'_>, cause: PyErr) -> PyErr {
     caused(py, error, cause)
 }
 
+/// Why a file object's own method may not read it through a decoder.
+const WITHIN: &str = "a file object's methods cannot use the decoder that reads it";
+
 /// The first bytes of a JP2 family file.
 const FILE_SIGNATURE: [u8; 12] = *b"\0\0\0\x0cjP  \r\n\x87\n";
 
 /// What the decoder reads, shared with the class that reports its failures.
 #[derive(Clone)]
-struct Source(Arc<Reader>);
+pub(crate) struct Source(Arc<Reader>);
 
 enum Reader {
     File(FileSource),
@@ -83,9 +86,27 @@ impl CodestreamSource for Source {
 }
 
 impl Source {
+    /// Open a path or a binary file object.
+    pub(crate) fn open(source: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let py = source.py();
+        Ok(Self(Arc::new(if source.hasattr("read")? {
+            Reader::Object(FileObject::new(source).map_err(|cause| unopened(py, cause))?)
+        } else {
+            let path: PathBuf = source.extract().map_err(|_| {
+                PyTypeError::new_err("source must be a path or a binary file object")
+            })?;
+            let file = py
+                .detach(|| File::open(path))
+                .map_err(|cause| unopened(py, cause.into()))?;
+            Reader::File(
+                FileSource::new(file).map_err(|error| SourceError::new_err(error.to_string()))?,
+            )
+        })))
+    }
+
     /// The exception for a facade error, with what the file object raised as
     /// its cause.
-    fn error(&self, py: Python<'_>, mut error: CodecError) -> PyErr {
+    pub(crate) fn error(&self, py: Python<'_>, mut error: CodecError) -> PyErr {
         let cause = match (&*self.0, &mut error) {
             (Reader::Object(object), CodecError::Source { message, .. }) => object.failure(message),
             _ => None,
@@ -98,7 +119,7 @@ impl Source {
     }
 
     /// Start a request, whose failed reads are forgotten once it has ended.
-    fn request(&self) -> Request {
+    pub(crate) fn request(&self) -> Request {
         if let Reader::Object(object) = &*self.0 {
             object.failures().requests += 1;
         }
@@ -107,11 +128,9 @@ impl Source {
 
     /// Refuse a request from the file object's own method, which would wait for
     /// itself.
-    fn check_caller(&self) -> PyResult<()> {
+    pub(crate) fn check_caller(&self) -> PyResult<()> {
         match &*self.0 {
-            Reader::Object(object) if object.turn.is_mine() => Err(SourceError::new_err(
-                "a file object's methods cannot use the decoder that reads it",
-            )),
+            Reader::Object(object) if object.turn.is_mine() => Err(SourceError::new_err(WITHIN)),
             _ => Ok(()),
         }
     }
@@ -124,7 +143,7 @@ impl Source {
 }
 
 /// A request that reads the source, and ends when dropped.
-struct Request(Source);
+pub(crate) struct Request(Source);
 
 impl Drop for Request {
     fn drop(&mut self) {
@@ -220,7 +239,15 @@ impl FileObject {
         }
         // This thread does not hold the interpreter lock while it waits, so the
         // one whose turn it is can take it.
-        let _turn = self.turn.wait();
+        let Some(_turn) = self.turn.wait() else {
+            return Err(ReadError::new(
+                SourceErrorKind::Io,
+                offset,
+                requested,
+                available,
+                WITHIN,
+            ));
+        };
         Python::attach(|py| match self.read(py, offset, destination) {
             Ok(ReadEnd::Filled) => Ok(()),
             Ok(ReadEnd::Short(read)) => Err(ReadError::new(
@@ -298,16 +325,22 @@ struct Turn {
 }
 
 impl Turn {
-    fn wait(&self) -> TurnGuard<'_> {
+    /// Wait for a turn. There is none for the thread whose turn it is, which
+    /// would wait for itself.
+    fn wait(&self) -> Option<TurnGuard<'_>> {
+        let own = std::thread::current().id();
         let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
-        while thread.is_some() {
+        while let Some(current) = *thread {
+            if current == own {
+                return None;
+            }
             thread = self
                 .free
                 .wait(thread)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        *thread = Some(std::thread::current().id());
-        TurnGuard(self)
+        *thread = Some(own);
+        Some(TurnGuard(self))
     }
 
     fn is_mine(&self) -> bool {
@@ -324,6 +357,25 @@ impl Drop for TurnGuard<'_> {
         *self.0.thread.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.0.free.notify_one();
     }
+}
+
+/// The limits on what opening a codestream keeps.
+pub(crate) fn index_limits(
+    max_header_bytes: Option<usize>,
+    max_markers: Option<usize>,
+    max_tile_parts: Option<usize>,
+) -> Part1SourceIndexLimits {
+    let mut limits = Part1SourceIndexLimits::default();
+    if let Some(bytes) = max_header_bytes {
+        limits = limits.with_header_bytes(bytes);
+    }
+    if let Some(markers) = max_markers {
+        limits = limits.with_markers(markers);
+    }
+    if let Some(tile_parts) = max_tile_parts {
+        limits = limits.with_tile_parts(tile_parts);
+    }
+    limits
 }
 
 /// A decoder over one raw Part 1 or HTJ2K codestream that it does not hold in
@@ -355,29 +407,8 @@ impl SourceDecoder {
         max_markers: Option<usize>,
         max_tile_parts: Option<usize>,
     ) -> PyResult<Self> {
-        let source = Source(Arc::new(if source.hasattr("read")? {
-            Reader::Object(FileObject::new(source).map_err(|cause| unopened(py, cause))?)
-        } else {
-            let path: PathBuf = source.extract().map_err(|_| {
-                PyTypeError::new_err("source must be a path or a binary file object")
-            })?;
-            let file = py
-                .detach(|| File::open(path))
-                .map_err(|cause| unopened(py, cause.into()))?;
-            Reader::File(
-                FileSource::new(file).map_err(|error| SourceError::new_err(error.to_string()))?,
-            )
-        }));
-        let mut limits = Part1SourceIndexLimits::default();
-        if let Some(bytes) = max_header_bytes {
-            limits = limits.with_header_bytes(bytes);
-        }
-        if let Some(markers) = max_markers {
-            limits = limits.with_markers(markers);
-        }
-        if let Some(tile_parts) = max_tile_parts {
-            limits = limits.with_tile_parts(tile_parts);
-        }
+        let source = Source::open(source)?;
+        let limits = index_limits(max_header_bytes, max_markers, max_tile_parts);
         let _request = source.request();
         let opened = py.detach(|| {
             CodecDecoder::open_with_limits(source.clone(), limits).map_err(|error| {
@@ -390,8 +421,7 @@ impl SourceDecoder {
             Err((_, true)) => Err(unsupported(
                 py,
                 "input_format",
-                "a SourceDecoder reads raw codestreams; give a Decoder the bytes of a JP2 or JPH \
-                 file"
+                "a SourceDecoder reads raw codestreams; a SourceFileDecoder reads JP2 and JPH files"
                     .into(),
             )),
             Err((error, false)) => Err(source.error(py, error)),
@@ -487,5 +517,26 @@ impl SourceDecoder {
     /// Release what is kept for later requests.
     fn release_retained(&self, py: Python<'_>) {
         py.detach(|| self.decoder.release_retained());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A thread that codes for one request may take up work of another within
+    /// a file object's method, where no check of the caller sees it.
+    #[test]
+    fn a_thread_has_no_second_turn_within_its_own() {
+        let turn = Turn::default();
+        let first = turn.wait().unwrap();
+        assert!(turn.is_mine());
+        assert!(turn.wait().is_none());
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| !turn.is_mine() && turn.wait().is_some());
+            drop(first);
+            assert!(other.join().unwrap());
+        });
+        assert!(turn.wait().is_some());
     }
 }

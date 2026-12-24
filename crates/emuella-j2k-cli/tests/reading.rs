@@ -1,90 +1,24 @@
 //! `info` and `decode` as a user runs them, on files that the codec writes.
 
+mod common;
+
+use common::{
+    HEIGHT, HT, WIDTH, components, fail, folder, grey_profile, interleaved, names, pixmap, plane,
+    planes, program, succeed,
+};
 use emuella_j2k_core::{
     ColorCodePoints, ComponentLayout, ComponentSelection, DecodeMode, DecodeOptions, FileColor,
     FileFormat, FileMetadata, FileWriteOptions, GeneralEncodeBlockCoder, GeneralEncodeComponent,
-    GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GridResolution, IccRenderingIntent, Image,
-    ImageData, PartialDecodeOptions, ProgressionOrder, Region, ResolutionInfo, ResolutionLevel,
-    TileSelection, decode, decode_partial, decode_rendered_partial, encode_general,
-    encode_general_file, encode_general_with,
+    GeneralEncodeControl, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GridResolution, IccRenderingIntent, Image, ImageData,
+    PartialDecodeOptions, ProgressionOrder, Region, ResolutionInfo, ResolutionLevel, TileSelection,
+    decode, decode_partial, decode_rendered_partial, encode_general, encode_general_file,
+    encode_general_with,
 };
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-
-/// An empty folder for one test.
-fn folder(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    if folder.exists() {
-        fs::remove_dir_all(&folder).unwrap();
-    }
-    fs::create_dir(&folder).unwrap();
-    folder
-}
-
-fn names(folder: &Path) -> Vec<String> {
-    let mut names = fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect::<Vec<_>>();
-    names.sort();
-    names
-}
-
-/// Run the program in `folder` with the words of `line`.
-fn program(folder: &Path, line: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_emuella-j2k"))
-        .args(line.split_whitespace())
-        .current_dir(folder)
-        .output()
-        .unwrap()
-}
-
-/// Run the program without a message, and return its standard output.
-fn succeed(folder: &Path, line: &str) -> String {
-    let output = program(folder, line);
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{line}: {errors}");
-    assert_eq!(errors, "", "{line}");
-    String::from_utf8(output.stdout).unwrap()
-}
-
-/// Run the program to a refusal, and return its message.
-fn fail(folder: &Path, line: &str) -> String {
-    let output = program(folder, line);
-    assert_eq!(output.status.code(), Some(2), "{line}");
-    assert!(output.stdout.is_empty(), "{line}");
-    String::from_utf8(output.stderr).unwrap()
-}
-
-const WIDTH: usize = 40;
-const HEIGHT: usize = 24;
-
-/// Samples that vary in both directions, so that a crop, a smaller size and
-/// the order of the components all show.
-fn plane(seed: usize) -> Vec<u8> {
-    (0..HEIGHT)
-        .flat_map(|y| (0..WIDTH).map(move |x| (x * 5 + y * 3 + seed * 60 + x * y % 7) as u8))
-        .collect()
-}
-
-/// The three planes of an 8-bit colour image.
-fn planes() -> [Vec<u8>; 3] {
-    [0, 1, 2].map(plane)
-}
-
-fn components(planes: &[Vec<u8>]) -> Vec<GeneralEncodeComponent<'_>> {
-    planes
-        .iter()
-        .map(|plane| GeneralEncodeComponent::new(8, false, plane, WIDTH))
-        .collect()
-}
-
-/// The block coder of a JPH file.
-const HT: GeneralEncodeBlockCoder =
-    GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Cleanup);
+use std::path::Path;
+use std::process::Command;
 
 fn options() -> GeneralEncodeOptions {
     GeneralEncodeOptions::default().with_decomposition_levels(2)
@@ -122,20 +56,6 @@ fn layered_codestream() -> Vec<u8> {
         &GeneralEncodeControl::default(),
     )
     .unwrap()
-}
-
-/// The samples of a PGM or PPM file of 8-bit samples.
-fn pixmap(path: &Path, magic: &str, width: u32, height: u32) -> Vec<u8> {
-    let file = fs::read(path).unwrap();
-    let header = format!("{magic}\n{width} {height}\n255\n");
-    assert!(file.starts_with(header.as_bytes()), "{}", path.display());
-    file[header.len()..].to_vec()
-}
-
-fn interleaved(planes: &[Vec<u8>]) -> Vec<u8> {
-    (0..planes[0].len())
-        .flat_map(|at| planes.iter().map(move |plane| plane[at]))
-        .collect()
 }
 
 fn planes_of(image: Image) -> Vec<Vec<u8>> {
@@ -292,42 +212,6 @@ fn numbered_files_carry_the_components_own_numbers() {
     );
 }
 
-/// An ICC s15Fixed16Number.
-fn fixed(value: f64) -> [u8; 4] {
-    ((value * 65536.0).round() as i32).to_be_bytes()
-}
-
-/// A synthetic version 4.3 greyscale input profile whose curve is a power of
-/// two.
-fn grey_profile() -> Vec<u8> {
-    let white = [0.9642, 1.0, 0.8249].map(fixed).concat();
-    let tags: [(&[u8; 4], Vec<u8>); 4] = [
-        (b"desc", [&b"desc"[..], &[0; 12]].concat()),
-        (b"cprt", b"text\0\0\0\0none".to_vec()),
-        (b"wtpt", [b"XYZ \0\0\0\0", &white[..]].concat()),
-        // One entry of a curve is its exponent as an u8Fixed8Number.
-        (b"kTRC", b"curv\0\0\0\0\0\0\0\x01\x02\0".to_vec()),
-    ];
-    let mut offset = 132 + 12 * tags.len();
-    let mut table = (tags.len() as u32).to_be_bytes().to_vec();
-    let mut elements = Vec::new();
-    for (signature, element) in &tags {
-        table.extend(*signature);
-        table.extend((offset as u32).to_be_bytes());
-        table.extend((element.len() as u32).to_be_bytes());
-        elements.extend(element);
-        elements.resize(elements.len().next_multiple_of(4), 0);
-        offset = 132 + 12 * tags.len() + elements.len();
-    }
-    let mut header = vec![0; 128];
-    header[..4].copy_from_slice(&(offset as u32).to_be_bytes());
-    header[8..10].copy_from_slice(&[4, 0x30]);
-    header[12..24].copy_from_slice(b"scnrGRAYXYZ ");
-    header[36..40].copy_from_slice(b"acsp");
-    header[68..80].copy_from_slice(&white);
-    [header, table, elements].concat()
-}
-
 #[test]
 fn any_icc_profile_is_rendered_when_an_intent_is_given() {
     let folder = folder("profile");
@@ -376,6 +260,12 @@ fn any_icc_profile_is_rendered_when_an_intent_is_given() {
     // So is a part of it.
     let error = fail(&folder, "decode in.jph b.png --region 2,3,8,4");
     assert!(error.contains("--icc-intent renders"), "{error}");
+    // No option gives what the image does not have.
+    for selection in ["--region 900,0,1,1", "--reduce 33"] {
+        let error = fail(&folder, &format!("decode in.jph b.png {selection}"));
+        assert!(!error.contains("--components"), "{error}");
+        assert!(!error.contains("--icc-intent"), "{error}");
+    }
     succeed(
         &folder,
         "decode in.jph b.ppm --region 2,3,8,4 --icc-intent relative",
@@ -882,6 +772,14 @@ fn a_part_2_codestream_is_described_by_the_extensions_it_uses() {
             .unwrap()
             .ends_with(&planes()[1])
     );
+    // It is rendered whole or not at all, and its components are served in
+    // part.
+    let refused = fail(&folder, "decode in.j2k b.ppm --region 0,0,8,8");
+    assert!(refused.contains("--components all decodes"), "{refused}");
+    succeed(
+        &folder,
+        "decode in.j2k b.pgx --region 0,0,8,8 --components all",
+    );
 }
 
 #[test]
@@ -891,6 +789,7 @@ fn help_is_printed_when_asked_for() {
         ("--help", "usage:"),
         ("info --help", "usage: emuella-j2k info"),
         ("decode --help", "usage: emuella-j2k decode"),
+        ("encode --help", "usage: emuella-j2k encode"),
     ] {
         assert!(succeed(&folder, line).starts_with(usage), "{line}");
     }

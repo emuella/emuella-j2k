@@ -2,16 +2,14 @@
 
 use crate::arguments::{Argument, Arguments, number, set};
 use crate::picture::{self, Channel, Color, Format, Picture};
-use crate::{parse_max_threads, print_text, read_input};
+use crate::{output, parse_max_threads, print_text, read_input};
 use emuella_j2k_core::{
     ColorModel, ComponentLayout, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions,
     FileColorInfo, IccRenderingIntent, Image, ImageData, J2kError, PartialDecodeOptions, Region,
-    ResolutionLevel, TileSelection, decode, decode_partial, decode_rendered_partial,
-    inspect_file_color,
+    ResolutionLevel, TileSelection, decode, decode_partial, decode_partial_component_info,
+    decode_rendered_partial, decode_rendered_partial_info, decode_shape, inspect_file_color,
 };
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 pub(crate) const HELP: &str = "\
@@ -69,7 +67,12 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     for (_, picture) in &pictures {
         picture::check(picture, request.format)?;
     }
-    write_files(&pictures, &request)
+    output::write(
+        &pictures,
+        &[&request.input],
+        request.force,
+        |picture, out| picture::write(picture, request.format, out),
+    )
 }
 
 /// The request, or `None` for `--help`.
@@ -226,13 +229,8 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
     }))
 }
 
-/// The lower-case extension of `path`.
-fn extension(path: &Path) -> Option<String> {
-    Some(path.extension()?.to_str()?.to_ascii_lowercase())
-}
-
 fn format_of(output: &Path) -> Result<Format, String> {
-    match extension(output).as_deref() {
+    match output::extension(output).as_deref() {
         Some("pgm" | "ppm" | "pnm") => Ok(Format::Pnm),
         Some("pgx") => Ok(Format::Pgx),
         Some("png") => Ok(Format::Png),
@@ -245,31 +243,23 @@ fn format_of(output: &Path) -> Result<Format, String> {
 
 /// Decode a request, and tell whether its colours are those of sRGB.
 fn decode_image(bytes: &[u8], source: &Source) -> Result<(Image, bool), String> {
-    let (rendered, intent) = match source {
+    let rendered = match source {
         Source::Components(options) => {
             return decode_partial(bytes, options)
                 .map(|image| (image, false))
                 .map_err(|error| error.to_string());
         }
-        Source::Rendered(options) => (decode(bytes, options), options.any_icc_profile),
-        Source::RenderedPartial(options) => (
-            decode_rendered_partial(bytes, options),
-            options.any_icc_profile,
-        ),
+        Source::Rendered(options) => decode(bytes, options),
+        Source::RenderedPartial(options) => decode_rendered_partial(bytes, options),
     };
-    let color = inspect_file_color(bytes);
     let image = rendered.map_err(|error| match error {
-        J2kError::Unsupported { .. } => {
-            let any_profile = matches!(color, Ok(Some(FileColorInfo::AnyIccProfile)));
-            let hint = if any_profile && intent.is_none() {
-                "--icc-intent renders through the file's ICC profile"
-            } else {
-                "--components all decodes the components as they are stored"
-            };
-            format!("{error}; {hint}")
-        }
+        J2kError::Unsupported { .. } => match hint(bytes, source) {
+            Some(hint) => format!("{error}; {hint}"),
+            None => error.to_string(),
+        },
         _ => error.to_string(),
     })?;
+    let color = inspect_file_color(bytes);
     // A raw codestream names no colour space.
     let srgb = matches!(
         color,
@@ -284,6 +274,45 @@ fn decode_image(bytes: &[u8], source: &Source) -> Result<(Image, bool), String> 
         ))
     );
     Ok((image, srgb))
+}
+
+/// What serves a rendered request that the codec does not, as far as the
+/// headers tell.
+fn hint(bytes: &[u8], source: &Source) -> Option<&'static str> {
+    let any_profile = matches!(
+        inspect_file_color(bytes),
+        Ok(Some(FileColorInfo::AnyIccProfile))
+    );
+    let intent = Some(IccRenderingIntent::Perceptual);
+    let (renders, components) = match source {
+        Source::Components(_) => return None,
+        Source::Rendered(options) => (
+            any_profile
+                && options.any_icc_profile.is_none()
+                && decode_shape(bytes, &options.clone().with_any_icc_profile(intent)).is_ok(),
+            PartialDecodeOptions::default().with_limits(options.limits),
+        ),
+        Source::RenderedPartial(options) => (
+            any_profile
+                && options.any_icc_profile.is_none()
+                && decode_rendered_partial_info(
+                    bytes,
+                    &options.clone().with_any_icc_profile(intent),
+                )
+                .is_ok(),
+            options
+                .clone()
+                .with_any_icc_profile(None)
+                .with_icc_black_point_compensation(false),
+        ),
+    };
+    if renders {
+        Some("--icc-intent renders through the file's ICC profile")
+    } else if decode_partial_component_info(bytes, &components).is_ok() {
+        Some("--components all decodes the components as they are stored")
+    } else {
+        None
+    }
 }
 
 /// The picture of each file to write.
@@ -335,7 +364,7 @@ fn pictures<'a>(
         }
     };
     if request.format == Format::Pnm {
-        let wanted = match extension(&request.output).as_deref() {
+        let wanted = match output::extension(&request.output).as_deref() {
             Some("pgm") => Some(Color::Grey),
             Some("ppm") => Some(Color::Rgb),
             _ => None,
@@ -365,187 +394,6 @@ fn numbered(output: &Path, index: usize) -> PathBuf {
         name.push(extension);
     }
     output.with_file_name(name)
-}
-
-/// One file being written.
-struct Target<'a> {
-    path: &'a Path,
-    /// The file that holds the picture until `path` is replaced.
-    temporary: Option<PathBuf>,
-    /// Whether this program made the file that it writes, and so may remove it.
-    made: bool,
-}
-
-/// Write every picture, or none: the files that this call made are removed when
-/// one fails, and a file that `--force` replaces stays whole until every
-/// picture is written beside it. The files are then replaced one by one, so a
-/// failure there leaves those before it replaced.
-fn write_files(pictures: &[(PathBuf, Picture<'_>)], request: &Request) -> Result<(), String> {
-    for (path, _) in pictures {
-        if !request.force && path.symlink_metadata().is_ok() {
-            return Err(exists(path));
-        }
-        if same_file(path, &request.input) {
-            return Err(format!("{} is the input", path.display()));
-        }
-    }
-    let mut targets = Vec::new();
-    let mut temporary_names = 0..=u32::from(u16::MAX);
-    let mut result = pictures.iter().try_for_each(|(path, picture)| {
-        let (file, target) = open(path, request.force, &mut temporary_names)?;
-        targets.push(target);
-        let mut out = BufWriter::new(file);
-        picture::write(picture, request.format, &mut out)
-            .map_err(|error| cannot_write(path, error))?;
-        out.flush().map_err(|error| cannot_write(path, error))
-    });
-    if result.is_ok() {
-        result = targets.iter_mut().try_for_each(|target| {
-            if let Some(temporary) = &target.temporary {
-                // Renaming replaces the name. What another name of the old
-                // file holds, or a link led to, stays as it is.
-                fs::rename(temporary, target.path)
-                    .map_err(|error| cannot_write(target.path, error))?;
-                target.temporary = None;
-                target.made = false;
-            }
-            Ok(())
-        });
-    }
-    if result.is_err() {
-        for target in targets.iter().filter(|target| target.made) {
-            // The first error is the one to report.
-            let _ = fs::remove_file(target.temporary.as_deref().unwrap_or(target.path));
-        }
-    }
-    result
-}
-
-/// Open a file for the picture that `path` is to hold, never one that exists
-/// unless it is a device, a pipe or a standard stream. `temporary_names` has the
-/// numbers of temporary files that this call has not tried.
-fn open<'a>(
-    path: &'a Path,
-    force: bool,
-    temporary_names: &mut impl Iterator<Item = u32>,
-) -> Result<(File, Target<'a>), String> {
-    let mut options = OpenOptions::new();
-    options.write(true);
-    let existing = if force { fs::metadata(path).ok() } else { None };
-    let direct = match &existing {
-        // The name leads to a file that this program was started with, such
-        // as /dev/stdout, so replacing the name would not reach it.
-        Some(metadata) if metadata.is_file() => standard_stream(metadata).map(Ok),
-        Some(_) => Some(options.open(path)),
-        None => None,
-    };
-    if let Some(file) = direct {
-        let file = file.map_err(|error| cannot_write(path, error))?;
-        let target = Target {
-            path,
-            temporary: None,
-            made: false,
-        };
-        return Ok((file, target));
-    }
-    options.create_new(true);
-    if !force {
-        // Another program may have made the file since it was looked for.
-        let file = options.open(path).map_err(|error| {
-            if error.kind() == ErrorKind::AlreadyExists {
-                exists(path)
-            } else {
-                cannot_write(path, error)
-            }
-        })?;
-        let target = Target {
-            path,
-            temporary: None,
-            made: true,
-        };
-        return Ok((file, target));
-    }
-    for number in temporary_names {
-        let name = format!(".emuella-j2k-{}-{number}.tmp", std::process::id());
-        let temporary = path.with_file_name(name);
-        let file = match options.open(&temporary) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(cannot_write(path, error)),
-        };
-        if let Some(metadata) = &existing
-            && let Err(error) = keep_mode(&file, metadata)
-        {
-            // The first error is the one to report.
-            let _ = fs::remove_file(temporary);
-            return Err(cannot_write(path, error));
-        }
-        let target = Target {
-            path,
-            temporary: Some(temporary),
-            made: true,
-        };
-        return Ok((file, target));
-    }
-    Err(cannot_write(
-        path,
-        "every name for a temporary file beside it is taken",
-    ))
-}
-
-/// The standard output or error stream, when it is the file of `metadata`. It
-/// is written from where the stream stands, or at the end of one that appends.
-#[cfg(unix)]
-fn standard_stream(metadata: &fs::Metadata) -> Option<File> {
-    use std::os::fd::AsFd;
-    use std::os::unix::fs::MetadataExt;
-    let (output, error) = (std::io::stdout(), std::io::stderr());
-    [output.as_fd(), error.as_fd()]
-        .into_iter()
-        .filter_map(|stream| stream.try_clone_to_owned().ok())
-        .map(File::from)
-        .find(|stream| {
-            stream.metadata().is_ok_and(|stream| {
-                (stream.dev(), stream.ino()) == (metadata.dev(), metadata.ino())
-            })
-        })
-}
-
-#[cfg(not(unix))]
-fn standard_stream(_: &fs::Metadata) -> Option<File> {
-    None
-}
-
-/// Let those read and write `file` who could the file that it replaces.
-#[cfg(unix)]
-fn keep_mode(file: &File, replaced: &fs::Metadata) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = |metadata: &fs::Metadata| metadata.permissions().mode() & 0o777;
-    // Some file systems have one mode for every file and take no other.
-    if mode(&file.metadata()?) == mode(replaced) {
-        return Ok(());
-    }
-    file.set_permissions(fs::Permissions::from_mode(mode(replaced)))
-}
-
-#[cfg(not(unix))]
-fn keep_mode(_: &File, _: &fs::Metadata) -> std::io::Result<()> {
-    Ok(())
-}
-
-fn cannot_write(path: &Path, error: impl std::fmt::Display) -> String {
-    format!("cannot write {}: {error}", path.display())
-}
-
-fn exists(path: &Path) -> String {
-    format!("{} exists; --force replaces it", path.display())
-}
-
-fn same_file(output: &Path, input: &Path) -> bool {
-    match (output.canonicalize(), input.canonicalize()) {
-        (Ok(output), Ok(input)) => output == input,
-        _ => false,
-    }
 }
 
 #[cfg(test)]

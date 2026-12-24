@@ -17,6 +17,9 @@ license-files = [
   "THIRD_PARTY_LICENSES/**/*",
 ]
 requires-python = ">=3.13"
+# Decoding returns numpy arrays. 2.1.0 is the first numpy release for Python
+# 3.13, and hosted CI runs the binding's tests with it.
+dependencies = ["numpy>=2.1.0"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Rust",
