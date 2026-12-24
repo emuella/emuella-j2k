@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 mod arguments;
 mod decode;
 mod encode;
+mod fetch;
 mod info;
 mod jpx;
 mod json;
@@ -22,6 +23,8 @@ mod measure;
 mod measure_jpx;
 mod output;
 mod picture;
+mod serve;
+mod signals;
 mod source;
 
 const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
@@ -35,7 +38,7 @@ const RENDERED_LIMIT_EXCEEDED: &str = "rendered samples exceed the comparison li
 const RENDERED_REFUSED: &str = "the codec refused the rendered comparison";
 
 fn usage() -> &'static str {
-    "usage:\n  emuella-j2k info [--jpx] [--json] INPUT\n  emuella-j2k decode [options] INPUT OUTPUT\n  emuella-j2k encode [options] INPUT... OUTPUT\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] [--general-only] [--max-threads N] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k measure-pgx [--max-threads N] INPUT REFERENCE...\n  emuella-j2k measure-jpx [--max-threads N] INPUT (REFERENCE|-)..."
+    "usage:\n  emuella-j2k info [--jpx] [--json] INPUT\n  emuella-j2k decode [options] INPUT OUTPUT\n  emuella-j2k encode [options] INPUT... OUTPUT\n  emuella-j2k serve [options] PATH...\n  emuella-j2k fetch [options] URL [PICTURE]\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] [--general-only] [--max-threads N] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k measure-pgx [--max-threads N] INPUT REFERENCE...\n  emuella-j2k measure-jpx [--max-threads N] INPUT (REFERENCE|-)..."
 }
 
 /// The full-image comparison of one reconstructed image component with an
@@ -681,6 +684,12 @@ fn print_text(text: &str) -> Result<(), String> {
     out.write_all(text.as_bytes())
         .and_then(|()| out.flush())
         .map_err(|error| format!("cannot write to standard output: {error}"))
+}
+
+/// Tell the user how a long command goes. That nobody listens is no reason to
+/// stop.
+fn say(text: &str) {
+    let _ = writeln!(std::io::stderr(), "emuella-j2k: {text}");
 }
 
 /// Read an input of `info`, `decode` or `encode` into memory.
@@ -2171,6 +2180,8 @@ fn run_arguments(arguments: Vec<OsString>) -> Result<(), String> {
         Some("info") => info::run(remaining),
         Some("decode") => decode::run(remaining),
         Some("encode") => encode::run(remaining),
+        Some("serve") => serve::run(remaining),
+        Some("fetch") => fetch::run(remaining),
         Some("inspect") if remaining.len() == 1 => run_inspect(Path::new(&remaining[0])),
         Some("compare-pgx") => run_compare(remaining),
         Some("measure-pgx") => measure::run(remaining),

@@ -51,13 +51,13 @@ options:
 ";
 
 #[derive(Debug, PartialEq, Eq)]
-struct Request {
+pub(crate) struct Request {
     input: PathBuf,
     output: PathBuf,
-    format: Format,
+    pub(crate) format: Format,
     force: bool,
     jpx: Option<Jpx>,
-    source: Source,
+    pub(crate) source: Source,
 }
 
 /// What to take from a JPX file, and the limits of reading it.
@@ -69,7 +69,7 @@ struct Jpx {
 
 /// Which decode serves a request.
 #[derive(Debug, PartialEq, Eq)]
-enum Source {
+pub(crate) enum Source {
     Components(PartialDecodeOptions),
     Rendered(DecodeOptions),
     /// A rendered part, resolution or quality.
@@ -189,7 +189,7 @@ fn write_frames(file: &JpxFile<'_>, thread: usize, request: &Request) -> Result<
 }
 
 /// The request, or `None` for `--help`.
-fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
+pub(crate) fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
     let mut arguments = Arguments::new(arguments);
     let mut paths = Vec::new();
     let mut format = None;
@@ -410,7 +410,7 @@ fn format_of(output: &Path) -> Result<Format, String> {
 }
 
 /// Decode a request, and tell whether its colours are those of sRGB.
-fn decode_image(bytes: &[u8], source: &Source) -> Result<(Image, bool), String> {
+pub(crate) fn decode_image(bytes: &[u8], source: &Source) -> Result<(Image, bool), String> {
     let rendered = match source {
         Source::Components(options) => {
             return decode_partial(bytes, options)
@@ -484,7 +484,7 @@ fn hint(bytes: &[u8], source: &Source) -> Option<&'static str> {
 }
 
 /// The picture of each file to write, for `output`.
-fn pictures<'a>(
+pub(crate) fn pictures<'a>(
     image: &'a Image,
     srgb: bool,
     request: &Request,

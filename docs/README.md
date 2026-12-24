@@ -7,8 +7,8 @@ requests remain bounded while the project prepares its first release.
 ## Choose an operation
 
 - [Command line](command-line.md) is the guide to the program that prints what a
-  file holds, as text or JSON, decodes it to PNM, PGX or PNG files, and encodes
-  those.
+  file holds, as text or JSON, decodes it to PNM, PGX or PNG files, encodes
+  those, and serves and fetches images over JPIP.
 - [Rust application API](rust-api.md) maps entry points, options, outputs,
   features and specialised layers, and gives local Rustdoc instructions.
 - [Getting started with the Rust facade](getting-started.md) demonstrates
@@ -66,7 +66,7 @@ requests remain bounded while the project prepares its first release.
 - [Colour code points](colour-code-points.md) lists every value of Rec. ITU-T H.273
   that a JPX or JPH file can give its colour by, whether it is rendered, and how
   it becomes sRGB.
-- [JPIP](jpip.md) describes how regions of an image are to be served and fetched
+- [JPIP](jpip.md) describes how regions of an image are served and fetched
   over a network, which package owns which part, what exists so far, every
   request field that is used, ignored or refused, how a client makes a codestream
   or a file of what it has received, the server and the client over HTTP and how to

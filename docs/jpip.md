@@ -23,7 +23,7 @@ JPIP program has been tried against it, and conformance to a profile of Annex J
 | Reconstruction: a codestream or file from what a client has received | `emuella-j2k-core`, through the facade | [Exists](#reconstruction) |
 | Server over HTTP | `emuella-jpip-http`, on the standard library alone | [Exists](#the-server) |
 | Client over HTTP | `emuella-jpip-http`, on the standard library alone | [Exists](#the-client) |
-| `serve` and `fetch` | `emuella-j2k-cli` | Planned |
+| [`serve`](command-line.md#serve) and [`fetch`](command-line.md#fetch), for the command line | `emuella-j2k-cli` | Exists |
 
 Each part knows only what it must:
 
@@ -516,6 +516,9 @@ later can help. Reason 255 may stand for a fault that passes.
 
 A client that knows nothing of an image can fetch a query without a window. That
 brings the headers, after which `Client::image_size` has the size.
+`Client::image_area` tells where the image is on its reference grid. The frame of a
+resolution runs from the start to the end of that area, each divided by the power of
+two and rounded up, and that is not always the size divided.
 
 `Client::picture` makes a file or codestream of what has come, as
 [reconstruction](#reconstruction) describes, or names the data-bin that must come
@@ -788,6 +791,20 @@ breaks connections, and servers with a script:
   stop or send a byte now and then, and each limit;
 - a sound response with one bit changed, at places all over it, which gives a
   picture or an error.
+
+The tests of `serve` and `fetch` run the two programs against each other on the
+loopback interface:
+
+- pictures of a whole image and of regions, sizes, layers and components of it, in
+  both forms of stream, against those that `decode` writes of the original, for
+  tiles and components that are not aligned with each other or the origin; and the
+  same pictures again from the file that `--save` writes;
+- names that a request has no right to, and directories with links, hidden files and
+  files that cannot be served;
+- each signal, the end of standard input, and every refusal of both commands;
+- servers that break off after so many bytes or are something else, a file that
+  changes while it is served, a disk that is full and an interrupt in the middle of
+  writing, after which no file is new or changed.
 
 No other JPIP program has read these data-bins, or talked to this server or this
 client.
