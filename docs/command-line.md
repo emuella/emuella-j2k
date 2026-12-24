@@ -733,7 +733,10 @@ directory it takes the files whose names end in `.jp2`, `.jph`, `.jpx`, `.jpf`,
 `.mj2`, `.mjp2`, `.j2k`, `.j2c`, `.jpc` or `.jhc`, in either case. It passes over
 other files, hidden ones and directories in it. A link in it, or a file that
 cannot be served, is named on standard error and left out. A PATH that is itself
-a file must be one that can be served, and may be a link.
+a file must be one that can be served, and may be a link. A named pipe is not a
+file that can be served. One that takes the place of a file while the program
+starts does not hold it up on Linux, Android, Apple's systems and the BSDs, but
+can on other Unix systems, until something writes to the pipe.
 
 A JPX or Motion JPEG 2000 file can be served only when it is a JP2 file of one
 codestream too. Clients then get that JP2 file, and not its layers, frames or
@@ -889,11 +892,13 @@ line feed alone, as on other systems.
 ### Commands that are interrupted
 
 An interrupt, quit, termination or hang-up signal ends `decode`, `encode` and
-`fetch` at any moment within a second or two, also while they wait for the reader
-of a pipe. They leave all of their files whole, or none of them and those that
-they were to replace as they were. Then they end as the signal ends any program,
-so a shell ends a loop of them too. More signals change nothing. A signal that the
-command was started to ignore, as `nohup` does, stays ignored.
+`fetch` at any moment, also while they wait for the reader of a pipe. That takes a
+second or two, or as long as a slow drive needs for the file that it is storing.
+They leave all of their files whole, or none of them and those that they were to
+replace as they were. Then they end as the signal ends any program, so a shell ends
+a loop of them too. One that comes when all is written can be too late for that, and
+the command succeeds. More signals change nothing. A signal that the command was
+started to ignore, as `nohup` does, stays ignored.
 
 On Windows the same holds for Ctrl+C, Ctrl+Break and the closing of the console's
 window, and the exit code is then 0xC000013A, which Windows gives to a program that
@@ -907,5 +912,7 @@ Some things cannot be prevented:
   OUTPUT that is cut off, or some files of a set. With it, OUTPUT is either the old
   file or the whole new one, but `.emuella-j2k-*.tmp` files can stay beside it, and
   of a set only some may be replaced. What is left over may be deleted.
+- A signal does the same when the system allows the command no thread to watch for
+  it.
 - What has gone to a device, a pipe or the file of standard output cannot be taken
   back.
