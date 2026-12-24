@@ -183,7 +183,7 @@ fn longer_segments_follow_annex_a() {
     let structure = [Horizontal, Both, Vertical, Whole, Vertical, Both, Whole];
     let own = [GeneralEncodePart2Component::default()
         .with_decomposition(
-            GeneralEncodeDecomposition::new(&splits).with_sub_levels(&[1, 3, 1], &structure),
+            GeneralEncodeDecomposition::new(&splits).with_sub_levels(&[1, 3, 3], &structure),
         )
         .with_kernel(wide)];
     let mut precincts = [(15, 15); 33];
@@ -212,7 +212,7 @@ fn longer_segments_follow_annex_a() {
             8,
             1,
             3,
-            0b01_11_01_00,
+            0b01_11_11_00,
             7,
             0b10_01_11_00,
             0b11_01_00_00,
