@@ -156,7 +156,7 @@ fn a_window_comes_in_either_form() {
             picture == DataBinRebuild::Waiting(DataBin::MainHeader)
                 || picture == DataBinRebuild::Waiting(DataBin::Metadata(0))
         }));
-        assert_eq!(client.image_size(), None);
+        assert_eq!((client.image_size(), client.image_area()), (None, None));
         let region = Region {
             x: 45,
             y: 5,
@@ -170,6 +170,8 @@ fn a_window_comes_in_either_form() {
         assert_eq!(fetched.bytes, client.bytes_received());
         assert_eq!(client.cache().identity(), Some(ID));
         assert_eq!(client.image_size(), Some([WIDTH, HEIGHT]));
+        let area = client.image_area().unwrap();
+        assert_eq!((area.start, area.end), ([0; 2], [WIDTH, HEIGHT]));
         let image = picture(&client);
         assert!(!image.is_complete());
         assert_eq!(

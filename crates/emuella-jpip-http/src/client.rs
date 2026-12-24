@@ -10,7 +10,7 @@ use emuella_j2k::{
 };
 use emuella_jpip::{
     Cache, CacheLimits, Close, DataMessage, Decoder, EndReason, Event, Field, FieldError,
-    ImageType, NewChannel, Query, Refusal, Reply, Statement, StreamKind,
+    ImageArea, ImageType, NewChannel, Query, Refusal, Reply, Statement, StreamKind,
 };
 use std::{
     cell::Cell,
@@ -440,17 +440,29 @@ impl Client {
     /// to come. A request without a window brings that.
     #[must_use]
     pub fn image_size(&self) -> Option<[u32; 2]> {
+        let ImageArea { start, end } = self.image_area()?;
+        Some([0, 1].map(|axis| end[axis] - start[axis]))
+    }
+
+    /// Where the image is on the reference grid, once [`Self::image_size`] is
+    /// known. An image that does not start at the origin has frames of other
+    /// sizes than its own size alone gives.
+    #[must_use]
+    pub fn image_area(&self) -> Option<ImageArea> {
         // SOC, and SIZ up to where its tiles are given.
         let header = self.held(DataBin::MainHeader)?.bytes.get(..24)?;
         let number = |at: usize| Some(u32::from_be_bytes(header[at..at + 4].try_into().ok()?));
         if header[..4] != [0xff, 0x4f, 0xff, 0x51] {
             return None;
         }
-        let size = [
-            number(8)?.checked_sub(number(16)?)?,
-            number(12)?.checked_sub(number(20)?)?,
-        ];
-        (!size.contains(&0)).then_some(size)
+        let area = ImageArea {
+            start: [number(16)?, number(20)?],
+            end: [number(8)?, number(12)?],
+        };
+        [0, 1]
+            .into_iter()
+            .all(|axis| area.start[axis] < area.end[axis])
+            .then_some(area)
     }
 
     /// What the client holds.
