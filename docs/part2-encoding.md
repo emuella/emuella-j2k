@@ -115,7 +115,12 @@ and the decoder's function `f` from coded values to samples:
 So a sample that the curve can give comes back unchanged when the component is
 coded without quantisation, and any other comes back as the nearest that the
 curve can give. The middle value leaves the most room for quantisation errors on
-both sides.
+both sides. That does not hold for the lowest and the highest sample, where the
+decoder clips an error that leads out of the range: the value at the end of the
+range would leave more room than the middle one, which the encoder codes there
+too. On a straight line from 11 bits to 8, an error of three coded values leads
+from the middle one to another sample at the ends, and none of fewer than four
+elsewhere.
 
 The search needs an `f` that never falls. A table must therefore not fall, and
 the second piece of a gamma curve must not start below the end of the first.

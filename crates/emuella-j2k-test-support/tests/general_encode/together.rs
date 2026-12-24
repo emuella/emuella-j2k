@@ -169,6 +169,66 @@ struct Choice {
     region: bool,
 }
 
+/// The straight line of a table from all codes of `bits + more` bits to all
+/// samples of `bits` bits.
+struct Line {
+    bits: u8,
+    more: u8,
+}
+
+impl Line {
+    /// The highest sample and the highest code.
+    fn tops(&self) -> [i64; 2] {
+        [self.bits, self.bits + self.more].map(|bits| (1 << bits) - 1)
+    }
+
+    /// The sample nearest to what the line has at `code`, or at the end of the
+    /// range that `code` is past. No code lies half-way between two samples.
+    fn sample(&self, code: i64) -> i64 {
+        let [samples, codes] = self.tops();
+        (2 * code.clamp(0, codes) * samples + codes) / (2 * codes)
+    }
+
+    /// The samples of codes up to `missed` from that of `sample`, which is the
+    /// middle one, or the lower of two, of those that give it. The lowest and the
+    /// highest sample have about half as many codes as the others, so fewer steps
+    /// from theirs lead to another sample.
+    fn around(&self, sample: i64, missed: i64) -> core::ops::RangeInclusive<i64> {
+        let [samples, codes] = self.tops();
+        // The first code of a sample is the first past the half-way point.
+        let first = |sample: i64| ((2 * sample - 1) * codes / (2 * samples) + 1).max(0);
+        let last = (first(sample + 1) - 1).min(codes);
+        let first = if sample == 0 { 0 } else { first(sample) };
+        let code = (first + last) / 2;
+        self.sample(code - missed)..=self.sample(code + missed)
+    }
+}
+
+/// The lowest and the highest sample of 8 bits have 5 codes of 11 bits, and most
+/// others have 8. Three steps from the middle lead to the next at the ends, and
+/// four elsewhere.
+#[test]
+fn a_line_has_fewer_codes_at_its_ends() {
+    let line = Line { bits: 8, more: 3 };
+    for (sample, missed, expected) in [
+        (0, 2, 0..=0),
+        (0, 3, 0..=1),
+        (255, 2, 255..=255),
+        (255, 3, 254..=255),
+        (100, 3, 100..=100),
+        (100, 4, 99..=100),
+        (100, 5, 99..=101),
+    ] {
+        assert_eq!(line.around(sample, missed), expected);
+    }
+    let codes = |sample| {
+        (0..2048)
+            .filter(|code| line.sample(*code) == sample)
+            .count()
+    };
+    assert_eq!([0, 100, 255].map(codes), [5, 8, 5]);
+}
+
 /// Images whose components draw their extensions, block coders, styles and
 /// levels each for itself, under any tile grid, progression, tile-parts, layers
 /// and markers. Every sample is held to what the steps, the synthesis filters,
@@ -177,11 +237,23 @@ struct Choice {
 /// sample.
 #[test]
 fn all_extensions_go_together() {
-    const CASES: u64 = 600;
+    const CASES: u64 = 2400;
+    let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
+    let found: Vec<Option<u32>> = std::thread::scope(|scope| {
+        let parts = (0..threads).map(|part| {
+            scope.spawn(move || {
+                let seeds = (part as u64..CASES).step_by(threads);
+                seeds.map(one_together).collect::<Vec<_>>()
+            })
+        });
+        let parts: Vec<_> = parts.collect();
+        let found = parts.into_iter().flat_map(|part| part.join().unwrap());
+        found.collect()
+    });
     let mut pairs = [[0_u32; NAMES.len()]; NAMES.len()];
     let (mut most, mut unfit) = (0, 0_u64);
-    for seed in 0..CASES {
-        let Some(used) = one_together(seed) else {
+    for used in found {
+        let Some(used) = used else {
             unfit += 1;
             continue;
         };
@@ -547,12 +619,17 @@ fn one_together(seed: u64) -> Option<u32> {
         errors[count - 1] = sine.abs() * first + cosine.abs() * second + 1.0 / 64.0;
     }
     for (index, (plane, found)) in planes.iter().zip(&found).enumerate() {
-        // What the curve makes of the error of a code, which is rounded first.
-        let slope = 0.5_f64.powi(choices[index].transform.unwrap_or(0).into());
-        let allowed = if errors[index] == 0.0 {
-            0
-        } else {
-            ((errors[index] + 0.5) * slope + 0.5).floor() as i64
+        // Codes are whole, so each is off by no more than this.
+        let missed_codes = match errors[index] {
+            0.0 => 0,
+            error => (error + 0.5).floor() as i64,
+        };
+        let line = match choices[index].transform {
+            Some(more) if more > 0 => Some(Line {
+                bits: plane.bits,
+                more,
+            }),
+            _ => None,
         };
         // A sign with a magnitude is compared as it is coded: next to the code of
         // zero is that of the lowest sample.
@@ -560,17 +637,22 @@ fn one_together(seed: u64) -> Option<u32> {
             Some(0) if *sample < 0 => -(1 << (plane.bits - 1)) - 1 - sample,
             _ => *sample,
         };
-        let missed = plane
+        for (found, sample) in plane
             .values(found)
             .iter()
             .zip(&plane.values(&plane.samples))
-            .map(|(one, other)| (folded(one) - folded(other)).abs())
-            .max();
-        assert!(
-            missed <= Some(allowed),
-            "component {index} is off by {missed:?}, over {allowed}: {}",
-            named()
-        );
+        {
+            let (found, sample) = (folded(found), folded(sample));
+            let allowed = match &line {
+                Some(line) => line.around(sample, missed_codes),
+                None => sample - missed_codes..=sample + missed_codes,
+            };
+            assert!(
+                allowed.contains(&found),
+                "component {index} has {found} for {sample}, outside {allowed:?}: {}",
+                named()
+            );
+        }
     }
 
     // A target of size, where errors can be weighed.
