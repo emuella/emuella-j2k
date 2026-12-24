@@ -15,6 +15,9 @@ A release candidate must be built from one reviewed commit. Before publishing:
    `.crate` archive. Do not add `--no-verify`: Cargo's default verification
    extracts and builds the generated package, checking that it can be built
    from the packaged source rather than the workspace checkout.
+   Use a new checkout, at a path where no other commit was packaged. Cargo keeps
+   its unpacked copies of our crates by path and version, and would build the
+   later commit with the crates of the earlier one.
 4. Exercise the packaged libraries in a clean temporary consumer with
    `python3 scripts/use-crates.py`. It unpacks the archives of step 3, and builds
    and runs programs that depend on them, outside the repository and without the
