@@ -415,7 +415,9 @@ emuella-j2k encode first.png second.png third.png pages.jpx
 A PGX file is thus a picture of one component here, not a component of a picture.
 An INPUT can also be a raw J2K or HTJ2K codestream, with [extensions of Part
 2](part2-encoding.md) or without them. It goes in byte for byte, and it needs
-`--color`. The options of [quality](#quality), [coding](#coding) and
+`--color`. A layer with more channels than that colour has, such as one of four
+with `--color srgb`, also needs `--channels`, which says what the others are. The
+options of [quality](#quality), [coding](#coding) and
 [packets](#image-tiles-and-packets) hold for every input that is a picture.
 
 Options of [files](#files) before the first `--layer` are of every layer, except

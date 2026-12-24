@@ -360,6 +360,16 @@ impl JpxOptions {
                 .iter()
                 .map(|number| inputs[usize::from(*number)].channels())
                 .sum();
+            // Without a definition, each channel is a colour, and a reader
+            // cannot show one that the colourspace does not have.
+            let colors = described_layer.colors.unwrap_or(usize::MAX);
+            if described_layer.channels.is_none() && described_layer.count > colors {
+                return Err(format!(
+                    "layer {index}, of {}, has {} channels, and its colourspace has {colors}; say with --channels what each channel is",
+                    first.path.display(),
+                    described_layer.count
+                ));
+            }
             described.push(described_layer);
         }
 
@@ -554,6 +564,8 @@ struct Layer<'a> {
     resolution: Option<JpxResolution>,
     /// How many channels it has.
     count: usize,
+    /// How many colours it has, where the name of its colourspace says so.
+    colors: Option<usize>,
 }
 
 impl<'a> Layer<'a> {
@@ -581,6 +593,11 @@ impl<'a> Layer<'a> {
             channels: (!channels.is_empty()).then_some(channels),
             resolution,
             count: 0,
+            colors: match description.color {
+                FileColor::Grayscale => Some(1),
+                FileColor::Srgb | FileColor::Sycc => Some(3),
+                _ => None,
+            },
         })
     }
 }
