@@ -37,13 +37,14 @@ pub fn jpx_color_fixtures(profile: &[u8]) -> Vec<JpxFixture> {
 /// A small file that says it has billions of layers: a layer extension that
 /// repeats one header, of a layer that is registered to a base codestream.
 pub fn jpx_many_layers(profile: &[u8]) -> Vec<u8> {
-    let presented = jpx_presented();
+    let write = |contents| emuella_j2k::write_jpx(&contents).unwrap();
+    let presented = write(jpx_presented());
     let composition = &presented[jpx_find(&presented, b"comp")];
     let info = [u32::MAX, 0, 1, 0, 0].map(u32::to_be_bytes).concat();
     let registration = jpx_box(b"creg", &[0, 1, 0, 1, 0, 0, 1, 1, 0, 0]);
     let header = jpx_box(b"jplh", &registration);
     let extension = jpx_box(b"jclx", &[jpx_box(b"jlxi", &info), header].concat());
-    [&jpx_described(profile)[..], composition, &extension].concat()
+    [&write(jpx_described(profile))[..], composition, &extension].concat()
 }
 
 /// What the facade says of the last layer of a file.

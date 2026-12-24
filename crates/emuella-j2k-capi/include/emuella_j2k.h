@@ -549,6 +549,13 @@
 #define EMUELLA_J2K_JPX_RULE_REQUIREMENTS_AFTER_FILE_TYPE 2
 
 /**
+ * Most entries of all lists of one JPX file to write, each counted as often as
+ * something names it; a C request limit, not codec admission. Bytes such as
+ * those of a codestream or a profile are not entries.
+ */
+#define EMUELLA_J2K_JPX_WRITE_MAX_ENTRIES (1 << 20)
+
+/**
  * Each layer value is the bytes of the codestream up to the layer.
  */
 #define EMUELLA_J2K_LAYERS_BYTES 2
@@ -2520,6 +2527,388 @@ typedef struct EmuellaJ2kJpxFrameInfoV0 {
 } EmuellaJ2kJpxFrameInfoV0;
 
 /**
+ * A codestream to write.
+ */
+typedef struct EmuellaJ2kJpxCodestreamSourceV0 {
+  /**
+   * One whole codestream, from its SOC marker to its EOC marker.
+   */
+  const uint8_t *data;
+  size_t data_bytes;
+  /**
+   * The lengths of the pieces that it is written in, which are together the
+   * whole codestream.
+   */
+  const uint32_t *pieces;
+  /**
+   * Pieces, or zero for a codestream in one box.
+   */
+  size_t piece_count;
+} EmuellaJ2kJpxCodestreamSourceV0;
+
+/**
+ * A Multiple Codestream box, or a codestream in one.
+ */
+typedef struct EmuellaJ2kJpxCodestreamItemV0 {
+  /**
+   * The codestream, or null for a box that groups the items which have it as
+   * their parent.
+   */
+  const struct EmuellaJ2kJpxCodestreamSourceV0 *codestream;
+  /**
+   * The number in this list of the box that this item is in, when
+   * `has_parent` is one. It is less than that of this item.
+   */
+  size_t parent;
+  /**
+   * One for an item in a box. A codestream is always in one.
+   */
+  uint8_t has_parent;
+  uint8_t reserved_bytes[7];
+} EmuellaJ2kJpxCodestreamItemV0;
+
+/**
+ * A piece of a codestream.
+ */
+typedef struct EmuellaJ2kJpxPieceV0 {
+  /**
+   * The number of the codestream, in the order of the file.
+   */
+  size_t codestream;
+  /**
+   * The number of the piece in it.
+   */
+  size_t piece;
+} EmuellaJ2kJpxPieceV0;
+
+/**
+ * What a file says of a codestream. The headers of a file are an array of
+ * these, all with the same `struct_size`, which is also the distance from one
+ * to the next. One with every field after `reserved` zero is filled in from
+ * the codestream itself.
+ */
+typedef struct EmuellaJ2kJpxCodestreamHeaderV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The format of each component, where they differ.
+   */
+  const struct EmuellaJ2kSampleFormatV0 *component_formats;
+  size_t component_format_count;
+  /**
+   * The format of each palette column.
+   */
+  const struct EmuellaJ2kSampleFormatV0 *palette_columns;
+  /**
+   * Palette columns, or zero for no palette.
+   */
+  size_t palette_column_count;
+  /**
+   * The entries of the palette, row by row, each value in as many bytes as
+   * its column needs, the most significant first.
+   */
+  const uint8_t *palette_values;
+  size_t palette_bytes;
+  /**
+   * What each channel is.
+   */
+  const struct EmuellaJ2kFileChannelSourceV0 *component_mapping;
+  /**
+   * Channels, or zero for no component mapping.
+   */
+  size_t component_mapping_count;
+  /**
+   * The size of the codestream, when `has_image_header` is one. Without an
+   * image header this and the fields up to `intellectual_property` are zero.
+   */
+  uint32_t width;
+  uint32_t height;
+  uint16_t component_count;
+  uint16_t palette_entry_count;
+  /**
+   * The format of every component, or zero bits where they differ.
+   */
+  struct EmuellaJ2kSampleFormatV0 sample_format;
+  uint8_t unknown_color_space;
+  uint8_t intellectual_property;
+  /**
+   * One where the image header is given. The library makes it otherwise, but
+   * not where a transform of Part 2 makes the components.
+   */
+  uint8_t has_image_header;
+  uint8_t reserved_byte;
+} EmuellaJ2kJpxCodestreamHeaderV0;
+
+/**
+ * A colour specification to write.
+ */
+typedef struct EmuellaJ2kJpxColorSourceV0 {
+  /**
+   * What it is, as reading gives it. A JPX file has to state its
+   * `approximation`, which is 1 for an exact one.
+   */
+  const struct EmuellaJ2kJpxColorV0 *color;
+  /**
+   * The `data_bytes` of the profile or the parameters.
+   */
+  const uint8_t *data;
+} EmuellaJ2kJpxColorSourceV0;
+
+/**
+ * What a file says of a compositing layer. The headers of a file are an array
+ * of these, all with the same `struct_size`, which is also the distance from
+ * one to the next. A list without entries, and no opacity or resolution, leave
+ * the layer what the header for all layers has.
+ */
+typedef struct EmuellaJ2kJpxLayerHeaderV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  const struct EmuellaJ2kJpxColorSourceV0 *colors;
+  size_t color_count;
+  const struct EmuellaJ2kFileChannelDefinitionV0 *channel_definitions;
+  size_t channel_definition_count;
+  /**
+   * How each of its codestreams lies on its grid.
+   */
+  const struct EmuellaJ2kJpxRegistrationV0 *registration;
+  /**
+   * Its codestreams, or zero for the one that has the number of the layer.
+   */
+  size_t registration_count;
+  const struct EmuellaJ2kJpxPixelFormatV0 *pixel_formats;
+  size_t pixel_format_count;
+  /**
+   * The transparent colour: a value for each channel, in as many bytes as
+   * its samples need, the most significant first.
+   */
+  const uint8_t *chroma_key;
+  size_t chroma_key_bytes;
+  /**
+   * Zero without `has_capture_resolution`.
+   */
+  struct EmuellaJ2kGridResolutionV0 capture_resolution;
+  /**
+   * Zero without `has_default_display_resolution`.
+   */
+  struct EmuellaJ2kGridResolutionV0 default_display_resolution;
+  /**
+   * Fractional points between two grid points of the layer, or zero without
+   * a registration.
+   */
+  uint16_t grid_x;
+  uint16_t grid_y;
+  /**
+   * An `EMUELLA_J2K_JPX_OPACITY_*` value.
+   */
+  uint8_t opacity;
+  /**
+   * The channels that the transparent colour has, or zero without one.
+   */
+  uint8_t chroma_key_channels;
+  uint8_t has_capture_resolution;
+  uint8_t has_default_display_resolution;
+} EmuellaJ2kJpxLayerHeaderV0;
+
+/**
+ * An Instruction Set box to write.
+ */
+typedef struct EmuellaJ2kJpxInstructionSetSourceV0 {
+  /**
+   * What it is, as reading gives it. Its `tick` is zero when no instruction
+   * has a `life`, a `next_use` or `persists`.
+   */
+  const struct EmuellaJ2kJpxInstructionSetV0 *set;
+  /**
+   * Its `instruction_count` instructions, all with the same `struct_size`,
+   * which is also the distance from one to the next.
+   */
+  const struct EmuellaJ2kJpxInstructionV0 *instructions;
+} EmuellaJ2kJpxInstructionSetSourceV0;
+
+/**
+ * A picture that instructions make of the layers.
+ */
+typedef struct EmuellaJ2kJpxCompositionV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  const struct EmuellaJ2kJpxInstructionSetSourceV0 *instruction_sets;
+  size_t instruction_set_count;
+  uint32_t width;
+  uint32_t height;
+  /**
+   * How many times it is repeated, at most 254.
+   */
+  uint8_t repeats;
+  /**
+   * One when it is repeated without end, and `repeats` is zero.
+   */
+  uint8_t repeats_forever;
+  uint8_t reserved_bytes[6];
+} EmuellaJ2kJpxCompositionV0;
+
+/**
+ * A compositing group of a layer extension.
+ */
+typedef struct EmuellaJ2kJpxGroupSourceV0 {
+  /**
+   * The headers of its layers, one at least.
+   */
+  const struct EmuellaJ2kJpxLayerHeaderV0 *layer_headers;
+  size_t layer_header_count;
+  /**
+   * What a presentation thread does with them.
+   */
+  const struct EmuellaJ2kJpxInstructionSetSourceV0 *instruction_sets;
+  /**
+   * Zero for no presentation thread, which only the last group can have.
+   */
+  size_t instruction_set_count;
+} EmuellaJ2kJpxGroupSourceV0;
+
+/**
+ * A Compositing Layer Extensions box to write. The extensions of a file are an
+ * array of these, all with the same `struct_size`, which is also the distance
+ * from one to the next.
+ */
+typedef struct EmuellaJ2kJpxExtensionSourceV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The headers of the codestreams of one repetition.
+   */
+  const struct EmuellaJ2kJpxCodestreamHeaderV0 *codestream_headers;
+  size_t codestream_header_count;
+  const struct EmuellaJ2kJpxGroupSourceV0 *groups;
+  size_t group_count;
+  /**
+   * How many times the box stands for its codestreams and layers, one at
+   * least.
+   */
+  uint32_t repetitions;
+  /**
+   * The pictures of each presentation thread, when `has_frames` is one. Only
+   * the last extension can leave them out.
+   */
+  uint32_t frames;
+  /**
+   * The millisecond at which each thread shows its first picture, or zero
+   * without a thread.
+   */
+  uint32_t start;
+  uint8_t has_frames;
+  uint8_t reserved_bytes[3];
+} EmuellaJ2kJpxExtensionSourceV0;
+
+/**
+ * A metadata box to write.
+ */
+typedef struct EmuellaJ2kJpxMetadataSourceV0 {
+  /**
+   * What it is, as reading gives it.
+   */
+  const struct EmuellaJ2kJpxMetadataV0 *metadata;
+  /**
+   * Its `data_bytes`.
+   */
+  const uint8_t *data;
+  /**
+   * Its `entity_count` entities.
+   */
+  const struct EmuellaJ2kJpxEntityV0 *entities;
+} EmuellaJ2kJpxMetadataSourceV0;
+
+/**
+ * A feature of a vendor that a reader needs.
+ */
+typedef struct EmuellaJ2kJpxVendorFeatureV0 {
+  uint8_t id[16];
+  /**
+   * One where the feature is needed to display the file, and not only to
+   * understand all of it.
+   */
+  uint8_t display;
+  uint8_t reserved_bytes[7];
+} EmuellaJ2kJpxVendorFeatureV0;
+
+/**
+ * What a JPX file is to have. Lists without entries and null pointers to
+ * single structures are left out, but for the headers of codestreams, which
+ * the library completes.
+ */
+typedef struct EmuellaJ2kJpxContentsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The codestreams that are in no group, one at least.
+   */
+  const struct EmuellaJ2kJpxCodestreamSourceV0 *codestreams;
+  size_t codestream_count;
+  /**
+   * The groups of codestreams, each with what is in it. Their codestreams
+   * have the numbers after the others.
+   */
+  const struct EmuellaJ2kJpxCodestreamItemV0 *codestream_groups;
+  /**
+   * Groups and the codestreams in them.
+   */
+  size_t codestream_group_count;
+  /**
+   * The order in which all pieces of codestreams are written.
+   */
+  const struct EmuellaJ2kJpxPieceV0 *piece_order;
+  /**
+   * Pieces, or zero for their own order.
+   */
+  size_t piece_order_count;
+  /**
+   * What the file says of every codestream without a header that differs, or
+   * null.
+   */
+  const struct EmuellaJ2kJpxCodestreamHeaderV0 *default_codestream_header;
+  /**
+   * What the file says of every layer without a header that differs, or
+   * null. A file needs a colour for each layer, here or in its own header.
+   */
+  const struct EmuellaJ2kJpxLayerHeaderV0 *default_layer_header;
+  const struct EmuellaJ2kJpxCodestreamHeaderV0 *codestream_headers;
+  /**
+   * None, or one for each codestream that no extension has.
+   */
+  size_t codestream_header_count;
+  const struct EmuellaJ2kJpxLayerHeaderV0 *layer_headers;
+  /**
+   * Layers, or zero for one of each codestream.
+   */
+  size_t layer_header_count;
+  /**
+   * The picture that the file shows, or null for its layers one by one.
+   */
+  const struct EmuellaJ2kJpxCompositionV0 *composition;
+  const struct EmuellaJ2kJpxExtensionSourceV0 *extensions;
+  size_t extension_count;
+  const struct EmuellaJ2kJpxMetadataSourceV0 *metadata;
+  size_t metadata_count;
+  /**
+   * Numbers of standard features that metadata need, which the library does
+   * not find itself.
+   */
+  const uint16_t *stated_features;
+  size_t stated_feature_count;
+  const struct EmuellaJ2kJpxVendorFeatureV0 *vendor_features;
+  size_t vendor_feature_count;
+  /**
+   * One to state that the file is of the JPX baseline, which is checked.
+   */
+  uint8_t baseline;
+  uint8_t reserved_bytes[7];
+} EmuellaJ2kJpxContentsV0;
+
+/**
  * The operation was given a cancellation handle, and saw its request.
  */
 #define EMUELLA_J2K_STATUS_CANCELLED 9
@@ -4346,6 +4735,38 @@ EmuellaJ2kStatus emuella_j2k_jpx_frames_next(const struct EmuellaJ2kJpxFrames *f
                                              struct EmuellaJ2kImage **output,
                                              struct EmuellaJ2kJpxFrameInfoV0 *info_output,
                                              struct EmuellaJ2kError **error_output);
+
+/**
+ * Write a JPX file of what `contents` describe.
+ *
+ * The codestreams are written as they are, from this library's encoder or from
+ * anywhere else, Part 2 included. The library makes their headers and the
+ * list of what a reader needs, checks the whole against the rules of the
+ * standard, and reads the file back before it returns it. `output` is null
+ * unless the whole file is there: `emuella_j2k_encoded_size`,
+ * `emuella_j2k_encoded_copy` and `emuella_j2k_encoded_write` give its bytes.
+ *
+ * The structures that reading fills in, for a colour, an instruction and its
+ * set, an entity and a metadata box, are taken as they are, but for what a
+ * file cannot have written, such as `EMUELLA_J2K_JPX_OTHER`. An unknown value,
+ * a value beside a choice that leaves it unused, more entries than
+ * `EMUELLA_J2K_JPX_WRITE_MAX_ENTRIES` and a description that contradicts itself
+ * are `INVALID_ARGUMENT`; one that breaks a rule of the standard or contradicts
+ * a codestream is that or `INVALID_INPUT`. The file is as large as all that is
+ * named, each time that it is.
+ *
+ * # Safety
+ * `contents` and every structure, array and string of bytes that it names, and
+ * that those name, must be readable and initialised in the counts and sizes
+ * that are stated, and unwritten during the call. `output` must provide
+ * writable storage for one handle and a non-null `error_output` for one error
+ * pointer, disjoint from each other and from the rest. The library keeps none
+ * of these pointers. The handle belongs to the caller and must be released
+ * exactly once with `emuella_j2k_encoded_destroy`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_write(const struct EmuellaJ2kJpxContentsV0 *contents,
+                                       struct EmuellaJ2kEncoded **output,
+                                       struct EmuellaJ2kError **error_output);
 
 /**
  * Return a library-owned NUL-terminated package version string.

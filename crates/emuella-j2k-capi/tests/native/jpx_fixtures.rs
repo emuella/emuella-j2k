@@ -66,7 +66,7 @@ fn jpx_grid(vertical: u16) -> emuella_j2k::JpxGridResolution {
 }
 
 /// One layer of red, green and blue, that a baseline reader can show.
-fn jpx_still() -> Vec<u8> {
+fn jpx_still() -> emuella_j2k::JpxContents<'static> {
     use emuella_j2k::{
         JpxCodestreamSource, JpxContents, JpxMetadata, JpxMetadataBox, JpxMetadataPlace,
     };
@@ -80,12 +80,12 @@ fn jpx_still() -> Vec<u8> {
         *b"xml ",
         JpxMetadata::Contents(b"<still/>"[..].into()),
     )];
-    emuella_j2k::write_jpx(&contents).unwrap()
+    contents
 }
 
 /// Layers with every kind of description, the last of a colour that nothing
 /// renders. `profile` is an ICC profile of one grey channel.
-fn jpx_described(profile: &[u8]) -> Vec<u8> {
+fn jpx_described(profile: &[u8]) -> emuella_j2k::JpxContents<'static> {
     use emuella_j2k::{
         JpxChannelDefinition, JpxChannelFormat, JpxChannelSource, JpxCodestreamHeader,
         JpxCodestreamSource, JpxColorMethod, JpxColorSpecification, JpxContents, JpxLayerHeader,
@@ -203,14 +203,14 @@ fn jpx_described(profile: &[u8]) -> Vec<u8> {
     fourth.opacity = Some(JpxOpacity::LastChannel);
     contents.layer_headers = vec![first, second, third, fourth, one(5, fifth), one(6, sixth)];
     contents.vendor_features = vec![JpxVendorFeature::new(*b"\x00project-featur\x02", true)];
-    emuella_j2k::write_jpx(&contents).unwrap()
+    contents
 }
 
 /// A composition that crops, turns, scales, keeps and drops layers, and two
 /// extensions that add presentation threads, with metadata throughout. The
 /// second thread has a picture fewer than the first extension says, which is
 /// refused after the pictures before it.
-fn jpx_presented() -> Vec<u8> {
+fn jpx_presented() -> emuella_j2k::JpxContents<'static> {
     use emuella_j2k::{
         JpxCodestreamHeader, JpxCodestreamSource, JpxComposition, JpxContents, JpxCrop, JpxEntity,
         JpxInstruction, JpxInstructionSet, JpxLayerExtension, JpxLayerHeader, JpxMetadata,
@@ -309,7 +309,7 @@ fn jpx_presented() -> Vec<u8> {
         label(headed, "a repeated layer"),
     ];
     contents.codestream_headers = codestreams(4);
-    emuella_j2k::write_jpx(&contents).unwrap()
+    contents
 }
 
 fn jpx_box(kind: &[u8; 4], contents: &[u8]) -> Vec<u8> {
@@ -361,7 +361,7 @@ fn jpx_move_fragments(mut file: Vec<u8>, by: u64, reference: u16) -> Vec<u8> {
 }
 
 /// One grey layer whose codestream is in two pieces, in order or not.
-fn jpx_pieces(swapped: bool) -> Vec<u8> {
+fn jpx_pieces(swapped: bool) -> emuella_j2k::JpxContents<'static> {
     use emuella_j2k::JpxContents;
     let stream = jpx_codestream((3, 3), &[8], |_, x, y| (80 * x + y) as u16);
     let stream = jpx_source_in_pieces(stream, &[40]);
@@ -369,13 +369,81 @@ fn jpx_pieces(swapped: bool) -> Vec<u8> {
     if swapped {
         contents.piece_order = vec![(0, 1), (0, 0)];
     }
-    emuella_j2k::write_jpx(&contents).unwrap()
+    contents
+}
+
+/// One layer whose components the arrays of Part 2 make of those that are
+/// coded, so that the contents state their depths.
+fn jpx_stages() -> emuella_j2k::JpxContents<'static> {
+    use emuella_j2k::{
+        GeneralEncodeComponent, GeneralEncodeComponentStage, GeneralEncodeControl,
+        GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePart2,
+        GeneralEncodeQuantization, GeneralEncodeStep, JpxCodestreamSource, JpxContents,
+        JpxImageHeader, JpxSampleFormat,
+    };
+    let (width, height) = (7, 5);
+    let bits = [8, 12, 8];
+    let mut planes = [const { Vec::new() }; 3];
+    for (x, y) in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+        let ramp = 20 * x + 13 * y;
+        planes[0].push((30 + ramp) as u8);
+        planes[1].extend(((3900 - 15 * ramp + x % 2) as u16).to_le_bytes());
+        planes[2].push((250 - ramp - y % 3) as u8);
+    }
+    let mut components = planes.iter().zip(bits).map(|(plane, bits)| {
+        let stride = plane.len() / height as usize;
+        GeneralEncodeComponent::new(bits, false, plane, stride)
+    });
+    let mut components: [_; 3] = std::array::from_fn(|_| components.next().unwrap());
+
+    let control = GeneralEncodeControl::default();
+    let image = GeneralEncodeImage::new(width, height, &components);
+    let part2 = GeneralEncodePart2::default();
+    let all = [0, 1, 2];
+    let arrays =
+        emuella_j2k::general_encode_decorrelation(&image, &part2, &all, 3, &control).unwrap();
+    let collections = [arrays.collection(&all, &all)];
+    let stages = [GeneralEncodeComponentStage::new(&collections)];
+    let part2 = part2.with_component_stages(&stages);
+    // Steps so fine that every sample comes back.
+    let depths = emuella_j2k::general_encode_component_depths(&image, &part2).unwrap();
+    for (component, depth) in components.iter_mut().zip(depths) {
+        let step = GeneralEncodeStep::new(depth + 7, 0).unwrap();
+        *component = component.with_quantization(GeneralEncodeQuantization::ScalarDerived(step));
+    }
+    let stream = emuella_j2k::encode_general_with(
+        &GeneralEncodeImage::new(width, height, &components),
+        &GeneralEncodeOptions::default().with_decomposition_levels(1),
+        &GeneralEncodeMarkers::default().with_part2(part2),
+        &control,
+    )
+    .unwrap();
+
+    let mut contents = JpxContents::new(vec![JpxCodestreamSource::new(stream)], jpx_color(16));
+    let header = &mut contents.default_codestream_header;
+    header.image = Some(JpxImageHeader::new(width, height, 3, None));
+    header.component_formats = Some(bits.map(|bits| JpxSampleFormat::new(bits, false)).to_vec());
+    contents
+}
+
+/// What the whole files are written from, each under the name of its file.
+/// `profile` is an ICC profile of one grey channel.
+pub fn jpx_contents(profile: &[u8]) -> [(&'static str, emuella_j2k::JpxContents<'static>); 5] {
+    [
+        ("described", jpx_described(profile)),
+        ("pieces", jpx_pieces(true)),
+        ("presented", jpx_presented()),
+        ("stages", jpx_stages()),
+        ("still", jpx_still()),
+    ]
 }
 
 /// Every file. `profile` is an ICC profile of one grey channel.
 pub fn jpx_fixtures(profile: &[u8]) -> Vec<JpxFixture> {
-    let still = jpx_still();
-    let presented = jpx_presented();
+    let write = |contents| emuella_j2k::write_jpx(&contents).unwrap();
+    let whole = jpx_contents(profile).map(|(_, contents)| write(contents));
+    let [described, pieces, presented, stages, still] = whole;
+    let in_order = write(jpx_pieces(false));
     let brands = jpx_find(&still, b"ftyp");
 
     // Without a break, and also a JP2 file.
@@ -397,7 +465,7 @@ pub fn jpx_fixtures(profile: &[u8]) -> Vec<JpxFixture> {
     .concat();
 
     // Feature 14 in place of 13.
-    let mut fragments_listed = jpx_pieces(false);
+    let mut fragments_listed = in_order.clone();
     let listed = jpx_find(&fragments_listed, b"rreq");
     let feature = fragments_listed[listed.clone()]
         .windows(2)
@@ -405,7 +473,7 @@ pub fn jpx_fixtures(profile: &[u8]) -> Vec<JpxFixture> {
         .unwrap();
     fragments_listed[listed.start + feature + 1] = 14;
 
-    let baseline = jpx_add(&jpx_pieces(true), b"ftyp", 12, b"jpxb");
+    let baseline = jpx_add(&pieces, b"ftyp", 12, b"jpxb");
     let fragment_order = jpx_move_fragments(baseline, 4, 0);
 
     // A reference to a box of this file, from the Composition box.
@@ -430,11 +498,11 @@ pub fn jpx_fixtures(profile: &[u8]) -> Vec<JpxFixture> {
     // Pieces that are in a file of another name.
     let url = jpx_box(b"url ", b"\0\0\0\0elsewhere.jpx\0");
     let references = jpx_box(b"dtbl", &[&[0, 1], &url[..]].concat());
-    let elsewhere = [jpx_move_fragments(jpx_pieces(false), 0, 1), references].concat();
+    let elsewhere = [jpx_move_fragments(in_order, 0, 1), references].concat();
 
     let fixture = |name, bytes| JpxFixture { name, bytes };
     vec![
-        fixture("described", jpx_described(profile)),
+        fixture("described", described),
         fixture("elsewhere", elsewhere),
         fixture("baseline_fragment_order", fragment_order),
         fixture("baseline_header_position", header_position),
@@ -444,9 +512,10 @@ pub fn jpx_fixtures(profile: &[u8]) -> Vec<JpxFixture> {
         fixture("in_doubt", in_doubt),
         fixture("jp2_too", jp2_too),
         fixture("minor_version", minor_version),
-        fixture("pieces", jpx_pieces(true)),
+        fixture("pieces", pieces),
         fixture("presented", presented),
         fixture("requirements_after_file_type", requirements),
+        fixture("stages", stages),
         fixture("still", still),
     ]
 }
