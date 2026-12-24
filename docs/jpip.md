@@ -22,7 +22,7 @@ JPIP program has been tried against it, and conformance to a profile of Annex J
 | Data-bins: which bytes of a codestream or file are in which bin, and the ordered bins of a view window | `emuella-j2k-core`, through the facade | [Exists](#the-data-bins) |
 | Reconstruction: a codestream or file from what a client has received | `emuella-j2k-core`, through the facade | [Exists](#reconstruction) |
 | Server over HTTP | `emuella-jpip-http`, on the standard library alone | [Exists](#the-server) |
-| Client over HTTP | `emuella-jpip-http` | Planned |
+| Client over HTTP | `emuella-jpip-http`, on the standard library alone | [Exists](#the-client) |
 | `serve` and `fetch` | `emuella-j2k-cli` | Planned |
 
 Each part knows only what it must:
@@ -285,7 +285,7 @@ them.
 ## Reconstruction
 
 `rebuild_codestream` makes a raw codestream of the data-bins that a client holds,
-and `rebuild_file` a JP2 or JPH file, or the raw codestream if that is what the
+and `rebuild_file` a JP2, JPH or JPX file, or the raw codestream if that is what the
 target was. The caller lends the start of each data-bin, up to the first byte
 that has not come, and says whether that is all of it. `Cache::held` gives
 exactly that. The result is a `RebuiltImage`, or the data-bin that must come
@@ -324,9 +324,9 @@ held. More data may improve it, and never contradicts it.
 that breaks the rules, a data-bin that is marked whole and ends inside a packet
 or has more than its packets, or a tile-part that is out of place. A data-bin
 that is not whole may end anywhere, but the bytes that it has must be the start of
-sound ones. A tile's header may replace marker segments of the main header. So
-when those do not agree, and the header of a tile has not come, the answer is that
-it must come, and no picture is given.
+sound ones. A tile's header may replace COD and QCD of the main header, though not
+SIZ. So when those two do not agree with the rest, and the header of a tile has
+not come, the answer is that it must come, and no picture is given.
 
 ### What the codestream has
 
@@ -412,12 +412,19 @@ headers (C.7.3, pages 61 and 62).
 | 202 | A later request on the channel took over before this one had its turn |
 | 404 | The catalogue has no such target |
 | 415 | None of the types asked for can be given, or the channel has the other form |
-| 500 | The image cannot be read, or the memory for packets and plans is too small for the request |
+| 500 | The image cannot be read, or the memory for packets and plans is too small for the request. Not on a channel that exists |
 | 501 | A field that is refused, or a preference with `/r` that cannot be met, which `JPIP-pref` names |
-| 503 | The channel does not exist or has ended, there are too many connections, or time ran out before there was any data |
+| 503 | The channel does not exist or has ended, there are too many connections, or time ran out before there was any data for a request that has no channel yet |
 
 HTTP's own faults have the statuses that HTTP gives them: 400, 405, 408, 411, 413,
 414, 415, 417, 421, 431, 501 and 505.
+
+A request that gets status 400 or above changes nothing that the server keeps, but
+for its `qid` (D.1.4, page 78). What it says of the client's cache is not taken in,
+and no channel is closed or opened. A request on a channel has made its changes by
+the time that the image is read, so when that fails it gets status 200 and a
+response without data, with reason 7 for a limit or 0 for an image that cannot be
+read.
 
 ### A response
 
@@ -451,11 +458,9 @@ that has lost an earlier response must.
 | Memory for the packets of tiles and the plans of windows | 256 MiB, with a half for each |
 | Tiles whose packets are found at the same time | 1 |
 
-A response that reaches a limit of time, bytes or steps ends with reason 7, or has
-status 503 if time is up before it has any data, and
-the same request on the channel goes on from there. Steps over what the client
-holds count too, so a window with more steps than the limit never ends with reason
-2. It must be asked for in smaller parts. So must one with more data-bins than the
+A response that reaches a limit of time, bytes or steps ends with reason 7, and the
+same request on the channel goes on from there. Steps over what the client holds
+count too, so a window with more steps than the limit never ends with reason 2. It must be asked for in smaller parts. So must one with more data-bins than the
 model of a session has room for, as those over it are forgotten and sent again.
 
 Packets of tiles are kept for as long as there is room, and those used longest ago
@@ -474,6 +479,90 @@ time above and then cuts them off. A response that needs the packets of another
 tile, and does not find them at hand, ends with reason 7 before that. It returns
 when every thread has ended, and one that is in the middle of finding the packets
 of a tile finishes that first.
+
+## The client
+
+`Client::new` takes the URL of one image and `ClientOptions`, which choose between
+the two forms of stream. `Client::fetch` asks for a window, waits until the
+response ends, and keeps what came. It blocks, and no thread stays behind.
+
+### Windows and pictures
+
+The caller gives the window as a `Query` with the fields that say what to send. The
+client refuses those that are its own work: the target, `tid`, channels, `qid`,
+`type`, `wait` and everything that states a cache. `stream` is refused too.
+
+`Fetched` has the server's reply, which says where the window served is another
+than the one asked for, why the response ended, and how many bytes came. A server
+may end a response before the window is complete. The same call then goes on from
+there. With `len` the caller chooses how large a step is.
+
+A client that knows nothing of an image can fetch a query without a window. That
+brings the headers, after which `Client::image_size` has the size.
+
+`Client::picture` makes a file or codestream of what has come, as
+[reconstruction](#reconstruction) describes, or names the data-bin that must come
+first. Every call does all of that work again, so it is not done when data arrives
+but when the caller asks for it. The limits on it are lower than those of the
+codec.
+
+### Sessions and lost connections
+
+The first request asks for a session over HTTP (C.3.3, pages 40 and 41), in which
+the server knows what the client holds. When a connection is lost, or a response
+cannot be read, the client cannot know whether the server took it back or counts
+it as sent. So it gives up the channel, opens another, closes the old one in the
+same request, and says with `model` what it holds. What had arrived is kept, with
+the bytes of a message that broke off, and is not sent again. The same follows when the server says that the session is over.
+
+One call of `fetch` tries that a few times. It does not try again when the server
+refuses the request or breaks the rules, as the next answer would be the same.
+
+A server that gives no channel, or one that the client cannot use, is told with each
+request what the client holds. A query over 4 KiB goes in the body of a POST. One
+over 60 KiB, or with more than 4,096 data-bins, leaves some of them out, headers
+last, and those are sent again.
+
+`Client::close` ends the session. A client that is dropped says nothing, and the
+server ends its session after a time.
+
+### When the image changes
+
+The client binds what it holds to the server's `tid`. A response with another `tid`
+is not read. The call returns `ClientError::Changed`, everything held is dropped,
+and the next call is for the new image. A server that gives `0`, or no `tid`, makes
+no promise beyond a session (C.2.4, page 40), so with such a server a new session
+starts from nothing.
+
+### Safety
+
+There is no encryption, and no check that a server is the one that was meant. The
+client connects to the host in its URL and to no other. A redirect is an error with
+its status, and a channel on another host, port or transport is not used. It
+follows a channel to another path on the same host and port.
+
+A response whose length could be read in two ways is refused. So is one that ends
+without a reason, has bytes after its last message, or contradicts what is held.
+
+`ClientLimits` has these limits, with these defaults:
+
+| Quantity | Default |
+|---|---|
+| Time for a connection to one address, and for more of a response to come | 10 s and 30 s |
+| Time for one call of `fetch`, with every attempt | 5 minutes |
+| Attempts, and the pause between them | 3 and 0.2 s |
+| Bytes of status lines and headers, number of headers, entries of a list | 32 KiB, 100 and 4,096 |
+| Bytes of a response, with headers and framing | 256 MiB |
+| Bytes held, and bytes of one data-bin or message | 128 MiB each |
+| Data-bins held, and separate runs of bytes of each | 65,536 and 16 |
+| Bytes of a picture's codestream or file | 128 MiB |
+| Packets of a picture, and bytes of packet state for them | 4,194,304 and 1 GiB |
+| Boxes read for a picture | 4,096 |
+
+Finding the address of a host is the system's work, and the client cannot limit its
+time. When the cache is full, `fetch` ends with an error and drops nothing.
+`Client::forget` empties it. The memory behind a data-bin that is still coming may
+be up to twice its bytes.
 
 ## Limits
 
@@ -507,7 +596,8 @@ quantity that the other side chooses has a limit that applies before it is used.
 Numbers are unsigned and of at most 64 bits. A larger one is refused, and is
 never cut short.
 
-The server over HTTP adds [limits of its own](#limits-of-the-server).
+The server over HTTP adds [limits of its own](#limits-of-the-server), and so does
+[the client](#safety).
 
 Names of channels are the only thing that keeps one client out of another's
 session, so a server must choose them so that they cannot be guessed. `emuella-jpip`
@@ -546,7 +636,12 @@ Where the text leaves something open, or could be read in two ways:
 - **A limit exceeded** in a request is answered with status 501, as a thing that
   this server does not do.
 - **Another host in `JPIP-cnew`.** `NewChannel` gives a client what the server
-  said. Whether to follow it to another host is for the client to decide.
+  said. Whether to follow it to another host is for the client to decide, and that of
+  `emuella-jpip-http` does not.
+- **A response without `JPIP-tid`.** The client takes it to be about the image that
+  it asked for. When it has asked with `tid=0` it takes the identifier to be `0`.
+- **A lost connection in a session.** The text does not say what a server then
+  believes of the client's cache. The client says what it holds in a new session.
 - **Markers that a precinct or a tile header may have.** SOD may be in a tile
   header data-bin or not (A.3.3, pages 27 and 28), and here it is not. Marker segments
   that describe tile-parts, such as TLM, PLM and PLT, stay as the codestream has
@@ -652,4 +747,21 @@ interface:
 - a stop while clients are idle, are half-way through a request, wait or do not
   read, and while the packets of many tiles are looked up.
 
-No other JPIP program has read these data-bins or talked to this server.
+The tests of the client use that server, a relay on the loopback interface that
+breaks connections, and servers with a script:
+
+- a region of a large image, a few thousand bytes at a time, over connections that
+  break: there is a picture at each step after the headers, the last has the samples
+  of the original in the region, and all that came, with headers and framing, is
+  less than an eighth of the size of the file;
+- a connection that breaks after each byte of a response, after which nothing that
+  came is sent again but headers;
+- sessions that expire, idle connections that are closed, servers without sessions,
+  an image that changes, and channels at other places;
+- responses in every framing that are right, and in many that are not, servers that
+  stop or send a byte now and then, and each limit;
+- a sound response with one bit changed, at places all over it, which gives a
+  picture or an error.
+
+No other JPIP program has read these data-bins, or talked to this server or this
+client.
