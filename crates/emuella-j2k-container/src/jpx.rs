@@ -138,6 +138,8 @@ pub enum JpxError {
         /// The limit's value.
         maximum: u64,
     },
+    /// Storage for this many bytes could not be had.
+    Allocation(usize),
 }
 
 impl From<ContainerError> for JpxError {
@@ -880,8 +882,9 @@ fn formats<'f>(
 /// list `jpx `, for a Cross-Reference box to another file, and for superboxes
 /// too deep in one another. [`ContainerError::InvalidBox`] or
 /// [`ContainerError::TruncatedInput`] for a file that is malformed or cut
-/// short, and [`JpxError::LimitExceeded`] for one that needs more than
-/// `limits` admits.
+/// short, [`JpxError::LimitExceeded`] for one that needs more than `limits`
+/// admits, and [`JpxError::Allocation`] for one that the system has no storage
+/// for.
 pub fn read_jpx<'a>(input: &'a [u8], limits: &JpxLimits) -> Result<JpxFile<'a>> {
     let mut reader = Reader::new(input, limits);
     let boxes = reader.children(&Item::file(input))?;
@@ -1626,7 +1629,8 @@ pub fn admit_samples(file: &JpxFile<'_>) -> Result<()> {
 /// states. The number is not compared for a codestream of Part 2, whose
 /// transformations can change it.
 /// [`JpxError::LimitExceeded`] when more bytes would have to be joined than the
-/// limits of the reading admit.
+/// limits of the reading admit, and [`JpxError::Allocation`] when the system has
+/// no storage for them.
 pub fn read_codestream<'a>(file: &JpxFile<'a>, index: usize) -> Result<Cow<'a, [u8]>> {
     admit_samples(file)?;
     let refused = |message: String| -> JpxError {

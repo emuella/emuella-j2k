@@ -41,8 +41,10 @@ pub(super) fn open(input: &[u8]) -> Result<Option<Part2Decoder<'_>>> {
     if !declared {
         return Ok(None);
     }
-    let Ok(Some(signalling)) = part2::parse_part2_signalling(input) else {
-        return Ok(None);
+    let signalling = match part2::parse_part2_signalling(input) {
+        Ok(Some(signalling)) => signalling,
+        Err(error) if error.is_allocation_failure() => return Err(map_codestream_error(error)),
+        Ok(None) | Err(_) => return Ok(None),
     };
     open_signalled(input, &signalling)
 }

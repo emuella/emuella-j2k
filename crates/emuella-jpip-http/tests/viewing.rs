@@ -320,6 +320,33 @@ fn an_image_that_cannot_be_read_is_an_error_of_the_server() {
     assert!(rebuild(&cache, StreamKind::Jpp).is_complete());
 }
 
+/// The time for a response may end after a request on its own has closed a
+/// channel. It is too late to refuse the request then, so it is answered with
+/// what there was time for.
+#[test]
+fn time_may_end_after_a_channel_was_closed() {
+    let shelf = Shelf::new(file());
+    let slow = shelf.slow.clone();
+    let server = serve_shelf(shelf, |limits| {
+        limits.response_time = Duration::from_millis(500);
+        limits.message_bytes = 20;
+    });
+    let mut client = Client::new(&server);
+    assert_eq!(client.get(WHOLE).status, 200);
+    let cid = channel(&client.get("cnew=http&len=0"));
+    slow.store(true, Ordering::SeqCst);
+    let part = client.get(&format!("cclose={cid}&{WHOLE}"));
+    slow.store(false, Ordering::SeqCst);
+    assert_eq!(part.status, 200);
+    let mut cache = empty_cache(StreamKind::Jpp);
+    let reason = take(&mut cache, StreamKind::Jpp, &part);
+    assert_eq!(reason, EndReason::ResponseLimit);
+    assert!(cache.bytes() > 0);
+    assert_eq!(client.get(&format!("cid={cid}&len=0")).status, 503);
+    let whole = client.get(WHOLE);
+    assert!(whole.body.len() > part.body.len());
+}
+
 /// What a refused request says of the client's cache, and the channels that it
 /// would close, count for nothing (D.1.4).
 #[test]

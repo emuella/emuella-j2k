@@ -347,12 +347,45 @@ pub enum TransformError {
     /// A bounded synthesis region, level, or coefficient layout is invalid.
     InvalidWindow,
     /// Bounded synthesis dimensions or storage requirements overflowed.
+    /// Storage that could not be had is
+    /// [`Self::is_allocation_failure`] instead.
     SizeOverflow,
+}
+
+impl TransformError {
+    /// The error of storage that could not be had.
+    ///
+    /// Tell it with [`Self::is_allocation_failure`]. The enum is exhaustive,
+    /// so the failure is a [`Self::ScratchTooSmall`] that no scratch buffer
+    /// gives: one that needs nothing.
+    #[must_use]
+    pub const fn allocation_failed() -> Self {
+        Self::ScratchTooSmall {
+            required: 0,
+            actual: 0,
+        }
+    }
+
+    /// Whether storage could not be had, as opposed to a size that overflowed
+    /// or a refused argument.
+    #[must_use]
+    pub const fn is_allocation_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::ScratchTooSmall {
+                required: 0,
+                actual: 0
+            }
+        )
+    }
 }
 
 impl fmt::Display for TransformError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            error if error.is_allocation_failure() => {
+                f.write_str("storage for a transform could not be allocated")
+            }
             Self::EmptyPlane => f.write_str("transform plane dimensions must be greater than zero"),
             Self::StrideTooSmall => {
                 f.write_str("transform stride must be at least the plane width")
@@ -2312,5 +2345,20 @@ mod irreversible_encode_tests {
         assert!(step.delta_f64(39, 0).is_err());
         assert!(step.delta_f64(0, 0).is_err());
         assert!(step.delta_f64(32, 3).is_err());
+    }
+    #[test]
+    fn storage_is_told_from_scratch_that_is_too_small() {
+        let failure = TransformError::allocation_failed();
+        assert!(failure.is_allocation_failure());
+        assert!(format!("{failure}").contains("could not be allocated"));
+        for other in [
+            TransformError::ArithmeticOverflow,
+            TransformError::ScratchTooSmall {
+                required: 1,
+                actual: 0,
+            },
+        ] {
+            assert!(!other.is_allocation_failure(), "{other:?}");
+        }
     }
 }

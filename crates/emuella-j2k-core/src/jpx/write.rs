@@ -188,10 +188,7 @@ fn map_write_error(error: boxes::JpxWriteError) -> J2kError {
         boxes::JpxWriteError::Refused { parameter, message } => {
             J2kError::InvalidParameter { parameter, message }
         }
-        boxes::JpxWriteError::Allocation(bytes) => J2kError::InvalidInput {
-            offset: None,
-            message: format!("could not allocate {bytes} bytes for a file"),
-        },
+        boxes::JpxWriteError::Allocation(bytes) => allocation_of(bytes),
         _ => J2kError::InternalInvariant {
             message: "an unknown error of writing a JPX file".into(),
         },

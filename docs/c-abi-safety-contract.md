@@ -826,13 +826,15 @@ by consumers. Expected invalid, unsupported, I/O and resource outcomes are
 ordinary errors and must never be implemented with panic.
 
 The status follows the kind of error that the facade gives, and the adapter does
-not judge a message. The facade reports a size that overflows its arithmetic, and
-an allocation that the system refuses, as invalid input: a stride, a step or
-dimensions whose products do not fit describe no image, and a description too
-large for memory is not told apart from one. A caller sees `INVALID_INPUT` for
-these, with the cause in the diagnostic, whether they come from a file or from
-its own arguments. `RESOURCE_LIMIT` is for a stated limit, and for an allocation
-that the adapter itself makes. `INVALID_ARGUMENT` is for what the adapter
+not judge a message. The facade reports a size that overflows its arithmetic as
+invalid input: a stride, a step or dimensions whose products do not fit describe
+no image. A caller sees `INVALID_INPUT` for these, with the cause in the
+diagnostic, whether they come from a file or from its own arguments.
+`RESOURCE_LIMIT` is for a stated limit, and for storage that the facade or the
+adapter could not have. `emuella_j2k_error_allocation_failed` tells those two
+apart: it copies one from a diagnostic about storage, and zero from every other.
+[Storage that cannot be had](error-handling.md#storage-that-cannot-be-had) says
+which allocations are checked. `INVALID_ARGUMENT` is for what the adapter
 refuses before the facade is called, and for a parameter that the facade names.
 
 Detailed diagnostics use an optional immutable Rust-owned error handle returned
@@ -896,10 +898,12 @@ separate binary ABI.
 ## Initial unsafe budget
 
 All existing codec, parser, container, transform, entropy, facade and CLI crates
-retain `unsafe_code = "deny"`. Among library and application crates, two
-contain project-authored unsafe code; the only other occurrences are in the
-test-only allocation-meter examples of `emuella-j2k-test-support` and the fuzz
-targets that call the C interface, which are never linked into codec libraries.
+retain `unsafe_code = "deny"`, but for the `signals` module of the CLI. It has
+the C library note a signal to stop, no library links it, and it is outside this
+budget, its inventory and its audit. Among library crates, two contain
+project-authored unsafe code; the only other occurrences are in the test-only
+allocation-meter examples of `emuella-j2k-test-support` and the fuzz targets that
+call the C interface, which are never linked into codec libraries.
 `emuella-j2k-capi` holds the C boundary that this budget governs. The internal
 `emuella-j2k-accel` crate predates this record and holds acceleration kernels
 behind checked safe wrappers; the [architecture](architecture.md) describes it.

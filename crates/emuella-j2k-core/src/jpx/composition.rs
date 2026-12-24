@@ -429,7 +429,7 @@ fn transparent(samples: usize) -> Result<Vec<u16>> {
     let mut canvas = Vec::new();
     canvas
         .try_reserve_exact(samples)
-        .map_err(|_| sample_size_overflow())?;
+        .map_err(|_| allocation_failed())?;
     canvas.resize(samples, 0);
     Ok(canvas)
 }
@@ -984,7 +984,7 @@ impl JpxFrames<'_, '_> {
             let mut plane = Vec::new();
             plane
                 .try_reserve_exact(samples.len() * bytes)
-                .map_err(|_| sample_size_overflow())?;
+                .map_err(|_| allocation_failed())?;
             for sample in samples {
                 plane.extend_from_slice(&sample.to_le_bytes()[..bytes]);
             }

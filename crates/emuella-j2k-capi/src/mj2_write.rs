@@ -492,6 +492,14 @@ fn read_edit(raw: &EmuellaJ2kMj2EditV0) -> Result<Mj2Edit, AbiFailure> {
     Ok(Mj2Edit::new(raw.duration, content))
 }
 
+fn read_edits(raw: &[EmuellaJ2kMj2EditV0]) -> Result<Vec<Mj2Edit>, AbiFailure> {
+    let mut edits = list_of(raw.len(), "edit list")?;
+    for one in raw {
+        edits.push(read_edit(one)?);
+    }
+    Ok(edits)
+}
+
 /// # Safety
 /// The caller supplies null or an exact live writer handle for the borrow.
 unsafe fn take_file<'a>(
@@ -836,7 +844,7 @@ pub unsafe extern "C" fn emuella_j2k_mj2_writer_set_edits(
         let call = ForeignCall;
         // SAFETY: The export supplies `edit_count` structures.
         let set = unsafe { call.slice(edits, edit_count, "edits") }
-            .and_then(|edits| edits.iter().map(read_edit).collect::<Result<Vec<_>, _>>())
+            .and_then(read_edits)
             .and_then(|edits| {
                 let set = open.file.set_edits(track, &edits);
                 set.map_err(AbiFailure::from)

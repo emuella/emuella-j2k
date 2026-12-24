@@ -160,7 +160,7 @@ pub fn call(operation: impl FnOnce(*mut *mut EmuellaJ2kError) -> EmuellaJ2kStatu
         pointer: error,
         destroy: emuella_j2k_error_destroy,
     };
-    let (mut length, mut feature) = (0, 0);
+    let (mut length, mut feature, mut storage) = (0, 0, UNWRITTEN);
     // SAFETY: The handle is live, and each destination has the size given.
     let message = unsafe {
         assert_eq!(emuella_j2k_error_status(error.get()), status);
@@ -173,10 +173,14 @@ pub fn call(operation: impl FnOnce(*mut *mut EmuellaJ2kError) -> EmuellaJ2kStatu
             emuella_j2k_error_unsupported_feature(error.get(), &mut feature),
             ok
         );
+        let copied = emuella_j2k_error_allocation_failed(error.get(), &mut storage);
+        assert_eq!(copied, ok);
         message
     };
     let message = String::from_utf8(message.into_vec()).expect("a message in UTF-8");
     assert!(!message.is_empty());
+    // The limits refuse what is too large before any storage is asked for.
+    assert_eq!(storage, 0, "{message}");
     assert!(
         !matches!(
             status,

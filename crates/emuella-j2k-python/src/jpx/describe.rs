@@ -10,7 +10,7 @@ use emuella_j2k_core::{
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
-use crate::dict::{dict, list};
+use crate::dict::{copied, dict, list};
 use crate::general::{grid_dict, internal, invalid};
 
 pub(super) fn departures<'py>(py: Python<'py>, file: &JpxFile<'_>) -> PyResult<Bound<'py, PyList>> {
@@ -247,7 +247,7 @@ fn palette<'py>(py: Python<'py>, one: &JpxPalette<'_>) -> PyResult<Bound<'py, Py
     Ok(dict!(py, {
         "entries": one.entries,
         "columns": columns,
-        "values": PyBytes::new(py, &one.values),
+        "values": copied(py, &one.values)?,
     }))
 }
 
@@ -330,25 +330,25 @@ fn grid<'py>(
 }
 
 fn color<'py>(py: Python<'py>, one: &JpxColorSpecification<'_>) -> PyResult<Bound<'py, PyDict>> {
-    let bytes = |bytes: &[u8]| PyBytes::new(py, bytes);
+    let bytes = |bytes: &[u8]| copied(py, bytes);
     let dict = match &one.method {
         JpxColorMethod::Enumerated { space, parameters } => dict!(py, {
             "method": "enumerated",
             "space": space,
-            "parameters": bytes(parameters),
+            "parameters": bytes(parameters)?,
         }),
         JpxColorMethod::RestrictedIcc(profile) => dict!(py, {
             "method": "restricted_icc",
-            "profile": bytes(profile),
+            "profile": bytes(profile)?,
         }),
         JpxColorMethod::AnyIcc(profile) => dict!(py, {
             "method": "any_icc",
-            "profile": bytes(profile),
+            "profile": bytes(profile)?,
         }),
         JpxColorMethod::Vendor { id, parameters } => dict!(py, {
             "method": "vendor",
-            "id": bytes(id),
-            "parameters": bytes(parameters),
+            "id": bytes(id)?,
+            "parameters": bytes(parameters)?,
         }),
         JpxColorMethod::Parameterized {
             primaries,
@@ -378,7 +378,7 @@ fn opacity<'py>(py: Python<'py>, one: &JpxOpacity<'_>) -> PyResult<Bound<'py, Py
         JpxOpacity::ChromaKey { channels, values } => dict!(py, {
             "kind": "chroma_key",
             "channels": channels,
-            "values": PyBytes::new(py, values),
+            "values": copied(py, values)?,
         }),
         _ => return Err(internal("the facade found an unknown opacity")),
     })
@@ -398,7 +398,7 @@ fn registration<'py>(py: Python<'py>, one: &JpxRegistration) -> PyResult<Bound<'
 
 pub(super) fn metadata<'py>(py: Python<'py>, file: &JpxFile<'_>) -> PyResult<Bound<'py, PyList>> {
     list(py, &file.metadata, |one| {
-        let bytes = |bytes: &[u8]| PyBytes::new(py, bytes);
+        let bytes = |bytes: &[u8]| copied(py, bytes);
         let contents = match &one.contents {
             JpxMetadata::Association => ("association",).into_pyobject(py)?.into_any(),
             JpxMetadata::Group => ("group",).into_pyobject(py)?.into_any(),
@@ -406,16 +406,16 @@ pub(super) fn metadata<'py>(py: Python<'py>, file: &JpxFile<'_>) -> PyResult<Bou
                 .into_pyobject(py)?
                 .into_any(),
             JpxMetadata::Label(text) => ("label", text).into_pyobject(py)?.into_any(),
-            JpxMetadata::Identified { id, data } => ("identified", bytes(id), bytes(data))
+            JpxMetadata::Identified { id, data } => ("identified", bytes(id)?, bytes(data)?)
                 .into_pyobject(py)?
                 .into_any(),
-            JpxMetadata::Contents(data) => ("contents", bytes(data)).into_pyobject(py)?.into_any(),
+            JpxMetadata::Contents(data) => ("contents", bytes(data)?).into_pyobject(py)?.into_any(),
             _ => return Err(internal("the facade found metadata of an unknown kind")),
         };
         Ok(dict!(py, {
             "place": place(py, one.place)?,
             "parent": one.parent,
-            "type": bytes(&one.box_type),
+            "type": bytes(&one.box_type)?,
             "box": contents,
         })
         .into_any())

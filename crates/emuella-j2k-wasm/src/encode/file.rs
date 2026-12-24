@@ -7,7 +7,7 @@ use emuella_j2k::{
 };
 use wasm_bindgen::prelude::*;
 
-use crate::errors::{invalid, resource_limit};
+use crate::errors::{allocation_failed, invalid};
 use crate::fields::{Fields, choose, list, narrow, narrow_signed};
 use crate::options::MAX_COMPONENTS;
 use crate::values::{bytes, format, resolution, text, uuid};
@@ -95,7 +95,9 @@ impl Palette {
                     )));
                 }
                 if values.try_reserve(entry.len()).is_err() {
-                    return Err(resource_limit("the module has no memory for the palette"));
+                    return Err(allocation_failed(
+                        "the module has no memory for the palette",
+                    ));
                 }
                 values.extend(entry);
                 Ok(())

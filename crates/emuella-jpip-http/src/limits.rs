@@ -35,7 +35,8 @@ impl Default for ServerOptions {
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct ServerLimits {
-    /// Connections open at once, each with a thread of its own.
+    /// Connections that are served at once, each with a thread of its own. Up to
+    /// eight more that were turned away stay open, so that their answer arrives.
     pub connections: usize,
     /// Requests on one connection.
     pub requests: usize,

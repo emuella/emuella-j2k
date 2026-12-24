@@ -242,6 +242,8 @@ def main() -> int:
         "emuella-j2k-container": "../../emuella-j2k-container",
         "emuella-j2k-ht": "../../emuella-j2k-ht",
         "emuella-j2k-icc": "../../emuella-j2k-icc",
+        "emuella-jpip": "../../emuella-jpip",
+        "emuella-jpip-http": "../../emuella-jpip-http",
     }
     for dependency, expected_path in expected_fuzz_paths.items():
         specification = fuzz_dependencies.get(dependency, {})

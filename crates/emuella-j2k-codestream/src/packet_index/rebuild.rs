@@ -166,7 +166,7 @@ impl Written {
         let more = usize::try_from(more).map_err(|_| CodestreamError::SizeOverflow)?;
         self.bytes
             .try_reserve(more)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         Ok(())
     }
 
@@ -930,7 +930,10 @@ impl PacketByteSource for HeldPackets<'_, '_> {
     fn leave_packet(&self, _packet: PacketKey, result: Result<()>) -> Result<()> {
         self.left.set(&[]);
         let reading = &mut *self.reading.borrow_mut();
-        if result.is_err() && self.short.get() && reading.failure.is_none() {
+        let damaged = result
+            .as_ref()
+            .is_err_and(|error| !error.is_allocation_failure());
+        if damaged && self.short.get() && reading.failure.is_none() {
             return self.pass_absent(reading);
         }
         result
@@ -988,7 +991,7 @@ pub fn rebuild_codestream<'a>(
     let mut tiles = Vec::new();
     tiles
         .try_reserve_exact(count as usize)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     // Where each tile's header starts, and where the last one ends.
     let mut starts = alloc::vec![headers.bytes.len()];
     for tile in 0..count {
@@ -1177,7 +1180,7 @@ fn precinct_runs<'a>(
 ) -> Result<Vec<Run<'a>>> {
     let mut runs = Vec::new();
     runs.try_reserve_exact(grid.precincts)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     let components = grid.components.len() as u64;
     for (component, places) in grid.components.iter().enumerate() {
         let count: u32 = places.resolutions.iter().map(|one| one.count).sum();

@@ -102,8 +102,7 @@ fn prepare_forward53_with_maximum(
     };
     let mut slots = workers.min(8);
     while slots >= minimum_slots {
-        let plan = transform::Forward53Plan::new(&levels, backend, panel_width, slots)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+        let plan = transform::Forward53Plan::new(&levels, backend, panel_width, slots)?;
         if plan.backend() == transform::Forward53Backend::Reference {
             return Ok(None);
         }
@@ -321,7 +320,7 @@ pub(super) fn reserve_output(
         let target = needed.max(output.capacity().saturating_mul(2).min(maximum));
         output
             .try_reserve_exact(target - output.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         // Capacity is part of the contract, even on an allocator/library that
         // chooses a larger capacity for an exact request.
         if output.capacity() > maximum {
@@ -600,7 +599,7 @@ fn encode_lossless_d2_impl<const PROFILE: bool, const BYPASS: bool>(
         let mut values = Vec::new();
         values
             .try_reserve_exact(count)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         if values.capacity() != count {
             return Err(CodestreamError::SizeOverflow);
         }
@@ -653,8 +652,7 @@ fn encode_lossless_d2_impl<const PROFILE: bool, const BYPASS: bool>(
     let mut transform_components = || -> Result<()> {
         for plane in &mut coefficients {
             if let Some((plan, workspace)) = prepared_transform.as_mut() {
-                transform::forward_reversible_5_3_planned_bounded(plane, plan, workspace)
-                    .map_err(|_| CodestreamError::SizeOverflow)?;
+                transform::forward_reversible_5_3_planned_bounded(plane, plan, workspace)?;
             } else {
                 forward_reversible_5_3_levels_with_scratch(
                     width,

@@ -22,6 +22,8 @@ emuella-j2k-container = { version = "0.1.0", path = "../../emuella-j2k-container
 emuella-j2k-core = { version = "0.1.0", path = "../../emuella-j2k-core" }
 emuella-j2k-ht = { version = "0.1.0", path = "../../emuella-j2k-ht", features = ["test-support"] }
 emuella-j2k-icc = { version = "0.1.0", path = "../../emuella-j2k-icc" }
+emuella-jpip = { version = "0.1.0", path = "../../emuella-jpip" }
+emuella-jpip-http = { version = "0.1.0", path = "../../emuella-jpip-http", features = ["test-support"] }
 libfuzzer-sys = "0.4"
 png = "0.18.1"
 
@@ -126,6 +128,62 @@ bench = false
 [[bin]]
 name = "cli_picture_read"
 path = "fuzz_targets/cli_picture_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpip_request"
+path = "fuzz_targets/jpip_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpip_sessions"
+path = "fuzz_targets/jpip_sessions.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpip_stream"
+path = "fuzz_targets/jpip_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpip_data_bins"
+path = "fuzz_targets/jpip_data_bins.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpip_rebuild"
+path = "fuzz_targets/jpip_rebuild.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpip_http"
+path = "fuzz_targets/jpip_http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpip_server"
+path = "fuzz_targets/jpip_server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpip_client"
+path = "fuzz_targets/jpip_client.rs"
 test = false
 doc = false
 bench = false

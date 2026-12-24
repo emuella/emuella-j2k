@@ -78,6 +78,8 @@ dependencies = [
  "emuella-j2k-core",
  "emuella-j2k-ht",
  "emuella-j2k-icc",
+ "emuella-jpip",
+ "emuella-jpip-http",
  "libfuzzer-sys",
  "png",
 ]
@@ -115,6 +117,18 @@ name = "emuella-j2k-transform"
 version = "0.1.0"
 dependencies = [
  "emuella-j2k-accel",
+]
+
+[[package]]
+name = "emuella-jpip"
+version = "0.1.0"
+
+[[package]]
+name = "emuella-jpip-http"
+version = "0.1.0"
+dependencies = [
+ "emuella-j2k",
+ "emuella-jpip",
 ]
 
 [[package]]
