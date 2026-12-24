@@ -2505,15 +2505,15 @@ EmuellaJ2kStatus emuella_j2k_file_metadata_info(const struct EmuellaJ2kFileMetad
  * JPH file, at its top level and in its JP2 Header box, in file order.
  *
  * It gives every such box or fails, and does not judge the codestream, whose
- * contents it never reads. `limits` bounds the boxes that the file has at its
- * top level and those returned, and the bytes that are kept; past either, the
- * reading fails with `RESOURCE_LIMIT`. It may be null for the defaults. A
- * file without such boxes gives a handle to none.
+ * contents it never reads. `limits` bounds the boxes and brands that its
+ * `max_boxes` counts, and the bytes that are kept; past either, the reading
+ * fails with `RESOURCE_LIMIT`. It may be null for the defaults. A file without
+ * such boxes gives a handle to none.
  *
  * The handle keeps a copy of what was read, so this call can briefly hold
- * about twice the `max_bytes` of `limits`, and up to 30 times the length of a
- * JP2 Header box that is made of empty boxes. Allow for that where memory is
- * scarce or the file is not trusted.
+ * about twice the `max_bytes` of `limits`, besides what `max_boxes` allows for
+ * each box and brand. Allow for that where memory is scarce or the file is not
+ * trusted.
  *
  * The contents are the file's, and are not to be trusted: the library parses
  * no XML and follows no URL.

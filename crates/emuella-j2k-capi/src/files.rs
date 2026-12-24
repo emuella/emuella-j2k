@@ -36,14 +36,12 @@ pub struct EmuellaJ2kBoxLimitsV0 {
     pub abi_version: u32,
     pub reserved: u32,
     /// Most bytes in the contents of the boxes that are kept, together, or zero
-    /// for 256 MiB. The contents of a codestream box are never kept. Those of a
-    /// JP2 Header box can take up to 30 times their length in memory, if they
-    /// are nothing but empty boxes.
+    /// for 256 MiB. The contents of a codestream box are never kept.
     pub max_bytes: u64,
-    /// Most boxes at the top level of the file, and most that
-    /// `emuella_j2k_file_metadata_read` returns, or zero for 65536. The other
-    /// boxes in the JP2 Header box are not counted, nor are the brands in the
-    /// File Type box.
+    /// Most boxes at the top level of the file and directly in its JP2 Header
+    /// box, with the compatible brands in its File Type box, all together, or
+    /// zero for 65536. Each takes up to 400 bytes of memory besides its
+    /// contents.
     pub max_boxes: u32,
     pub reserved_word: u32,
 }
@@ -503,15 +501,15 @@ impl FileMetadataState {
 /// JPH file, at its top level and in its JP2 Header box, in file order.
 ///
 /// It gives every such box or fails, and does not judge the codestream, whose
-/// contents it never reads. `limits` bounds the boxes that the file has at its
-/// top level and those returned, and the bytes that are kept; past either, the
-/// reading fails with `RESOURCE_LIMIT`. It may be null for the defaults. A
-/// file without such boxes gives a handle to none.
+/// contents it never reads. `limits` bounds the boxes and brands that its
+/// `max_boxes` counts, and the bytes that are kept; past either, the reading
+/// fails with `RESOURCE_LIMIT`. It may be null for the defaults. A file without
+/// such boxes gives a handle to none.
 ///
 /// The handle keeps a copy of what was read, so this call can briefly hold
-/// about twice the `max_bytes` of `limits`, and up to 30 times the length of a
-/// JP2 Header box that is made of empty boxes. Allow for that where memory is
-/// scarce or the file is not trusted.
+/// about twice the `max_bytes` of `limits`, besides what `max_boxes` allows for
+/// each box and brand. Allow for that where memory is scarce or the file is not
+/// trusted.
 ///
 /// The contents are the file's, and are not to be trusted: the library parses
 /// no XML and follows no URL.
