@@ -1,6 +1,8 @@
-//! The Motion JPEG 2000 files of `movies.rs`, and what the facade says of each
-//! in `movies.json`: the samples of its tracks, its frames and their fields
-//! decoded in several ways, what a track shows at a time, and damaged copies.
+//! The Motion JPEG 2000 files of `movies.rs` in `movies`, and what the facade
+//! says of each in `movies.json`: the samples of its tracks, its frames and their
+//! fields decoded in several ways, what a track shows at a time, and damaged
+//! copies. The files that the C and Python bindings share, which
+//! `python_binding_fixtures` has written, have the same answers there.
 //! What `info` of the command line says of the files is not here: its tests
 //! have that written down, and those of the package read it there.
 
@@ -36,23 +38,34 @@ fn grey_profile() -> Vec<u8> {
 
 pub fn write(directory: &Path) {
     let profile = grey_profile();
-    std::fs::write(directory.join("movie-profile.icc"), &profile).unwrap();
-    let mut movies = Vec::new();
-    let mut film = Vec::new();
+    std::fs::create_dir_all(directory.join("movies")).unwrap();
+    std::fs::write(directory.join("movies/profile.icc"), &profile).unwrap();
+    let mut files = Vec::new();
     for fixture in movie_fixtures(&profile) {
-        let file = format!("{}.mj2", fixture.name);
+        let file = format!("movies/{}.mj2", fixture.name);
         std::fs::write(directory.join(&file), &fixture.bytes).unwrap();
-        let movie = Mj2Movie::read(&fixture.bytes).unwrap();
-        let tracks = movie.tracks.iter().map(track).collect::<Vec<_>>();
-        movies.push(json!({"file": file, "tracks": tracks}));
-        if fixture.name == "film" {
-            film = fixture.bytes;
-        }
+        files.push(file);
     }
+    let shared = super::read(directory, "mj2.json");
+    for fixture in shared["fixtures"].as_array().unwrap() {
+        files.push(format!("{}.mj2", fixture["name"].as_str().unwrap()));
+    }
+    let movies = files.iter().map(|file| {
+        let bytes = std::fs::read(directory.join(file)).unwrap();
+        match Mj2Movie::read(&bytes) {
+            Ok(movie) => {
+                let tracks = movie.tracks.iter().map(track).collect::<Vec<_>>();
+                json!({"file": file, "tracks": tracks})
+            }
+            Err(error) => json!({"file": file, "refusal": refusal(&error)}),
+        }
+    });
+    let movies = movies.collect::<Vec<_>>();
+    let film = std::fs::read(directory.join("movies/film.mj2")).unwrap();
     let answers = json!({
         "maxOutputSamples": MAX_OUTPUT_SAMPLES,
         "movies": movies,
-        "damaged": {"file": "film.mj2", "cases": damaged(&film)},
+        "damaged": {"file": "movies/film.mj2", "cases": damaged(&film)},
     });
     let answers = serde_json::to_string(&answers).unwrap();
     std::fs::write(directory.join("movies.json"), answers).unwrap();
@@ -85,8 +98,10 @@ fn track(track: &Mj2Track<'_>) -> Value {
     let mut frames = Vec::new();
     if matches!(track.media, Mj2Media::Video { .. }) {
         for index in 0..count.unwrap() {
-            let frame = track.frame(index).unwrap().unwrap();
-            frames.push(json!({"index": index, "cases": pictures(&frame)}));
+            frames.push(match track.frame(index) {
+                Ok(frame) => json!({"index": index, "cases": pictures(&frame.unwrap())}),
+                Err(error) => json!({"index": index, "refusal": refusal(&error)}),
+            });
         }
     }
     let mut times = Vec::new();

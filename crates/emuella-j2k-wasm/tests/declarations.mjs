@@ -188,7 +188,7 @@ await run({
     assert.equal(written.decode(1, 0, options).width, 8);
     const { mode: _, ...rendering } = options;
     assert.equal(written.decodeRgba(1, 0, rendering).width, 8);
-    const fields = new codec.Mj2Movie(fixture("fields.mj2"));
+    const fields = new codec.Mj2Movie(fixture("movies/fields.mj2"));
     const { info } = written;
     const [described] = fields.info.tracks[0].media.descriptions;
     for (const [name, value] of [

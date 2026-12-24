@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { answers, assertThrows, fixture, hash, load, renamed, run, thrown } from "./support.mjs";
 
 const codec = await load();
-const { maxOutputSamples, movies, damaged } = answers("movies.json");
+const { maxOutputSamples, movies: files, damaged } = answers("movies.json");
+const movies = files.filter(({ tracks }) => tracks);
 const invalid = (call) => assertThrows(call, "InvalidArgumentError");
 const NO_TRACK = "the movie has no track of this number";
 
@@ -78,7 +79,7 @@ await run({
   "a movie is described as the command line describes it"() {
     assert.equal(described.length, 3);
     for (const [index, name] of ["film", "fields", "unread"].entries()) {
-      withMovie(fixture(`${name}.mj2`), (movie) => {
+      withMovie(fixture(`movies/${name}.mj2`), (movie) => {
         const { format, bytes, ...expected } = described[index];
         assert.equal(format, "mj2");
         assert.deepEqual(counted(movie.info), expected, name);
@@ -90,10 +91,10 @@ await run({
   },
 
   "a frame's description has its bytes"() {
-    withMovie(fixture("profile.mj2"), (movie) => {
+    withMovie(fixture("movies/profile.mj2"), (movie) => {
       const [description] = movie.track(1).media.descriptions;
       const header = Buffer.from(description.jp2Header);
-      assert.ok(header.includes(fixture("movie-profile.icc")));
+      assert.ok(header.includes(fixture("movies/profile.icc")));
       assert.ok(description.prefix instanceof Uint8Array && description.prefix.length === 0);
       header.fill(0);
       assert.notDeepEqual(movie.track(1).media.descriptions[0].jp2Header, header);
@@ -214,7 +215,11 @@ await run({
     for (const { file, tracks } of movies) {
       withMovie(fixture(file), (movie) => {
         for (const { id, frames } of tracks) {
-          for (const { index, cases } of frames) {
+          for (const { index, cases, refusal } of frames) {
+            if (refusal) {
+              assert.deepEqual(outcome(() => movie.decode(id, index)), refusal, file);
+              continue;
+            }
             for (const { picture, options, answer } of cases) {
               const all = { ...options, picture, maxOutputSamples };
               const given = outcome(() => movie.decode(id, index, all), decoded);
@@ -229,7 +234,7 @@ await run({
   },
 
   "a frame is rendered for a canvas"() {
-    withMovie(fixture("palette.mj2"), (movie) => {
+    withMovie(fixture("movies/palette.mj2"), (movie) => {
       const { planes } = movie.decode(1, 1, { mode: "rendered" });
       const { data, width, height } = movie.decodeRgba(1, 1);
       assert.ok(data instanceof Uint8ClampedArray);
@@ -242,11 +247,11 @@ await run({
       const part = { region: { x: 5, y: 4, width: 7, height: 3 } };
       assert.deepEqual([movie.decodeRgba(1, 1, part).width], [7]);
     });
-    withMovie(fixture("fields.mj2"), (movie) => {
+    withMovie(fixture("movies/fields.mj2"), (movie) => {
       const field = movie.decodeRgba(1, 0, { picture: "top_field" });
       assert.deepEqual([field.width, field.height], [24, 9]);
     });
-    withMovie(fixture("any-profile.mj2"), (movie) => {
+    withMovie(fixture("movies/any-profile.mj2"), (movie) => {
       assertThrows(() => movie.decodeRgba(1, 0), "UnsupportedError", "color_model");
       assert.equal(movie.decodeRgba(1, 0, { anyIccProfile: "perceptual" }).width, 24);
     });
@@ -275,8 +280,16 @@ await run({
     }
   },
 
+  "files that are not read are refused as the facade does"() {
+    const refusals = files.filter(({ refusal }) => refusal);
+    assert.equal(refusals.length, 7);
+    for (const { file, refusal } of refusals) {
+      assert.deepEqual(outcome(() => new codec.Mj2Movie(fixture(file))), refusal, file);
+    }
+  },
+
   "what a movie does not have is refused"() {
-    withMovie(fixture("film.mj2"), (movie) => {
+    withMovie(fixture("movies/film.mj2"), (movie) => {
       for (const call of [
         () => movie.track(4),
         () => movie.track(0),
@@ -299,11 +312,11 @@ await run({
       );
     });
     assertThrows(() => new codec.Mj2Movie(fixture("container-rgb.jp2")), "InvalidInputError");
-    assertThrows(() => new codec.Decoder(fixture("film.mj2")), "UnsupportedError", "input_format");
+    assertThrows(() => new codec.Decoder(fixture("movies/film.mj2")), "UnsupportedError", "input_format");
   },
 
   "an argument of another kind is refused"() {
-    withMovie(fixture("film.mj2"), (movie) => {
+    withMovie(fixture("movies/film.mj2"), (movie) => {
       const wrong = [undefined, null, -1, 1.5, NaN, "1", 2 ** 32, 2n ** 32n, {}, [1]];
       for (const value of wrong) {
         for (const call of [
@@ -343,7 +356,7 @@ await run({
   },
 
   "the movie is a copy, and what it gives is the caller's"() {
-    const bytes = fixture("film.mj2");
+    const bytes = fixture("movies/film.mj2");
     const movie = new codec.Mj2Movie(bytes);
     const first = movie.sampleData(1, 0);
     const kept = first.slice();
@@ -357,7 +370,7 @@ await run({
   },
 
   "a script may change the options, and its own movie, while they are read"() {
-    const movie = new codec.Mj2Movie(fixture("film.mj2"));
+    const movie = new codec.Mj2Movie(fixture("movies/film.mj2"));
     // A getter that uses the same object meets no lock and no other state.
     const options = {
       get reduce() {

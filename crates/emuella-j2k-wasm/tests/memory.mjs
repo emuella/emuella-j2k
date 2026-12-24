@@ -23,7 +23,7 @@ const large = answers("wasm.json").large.map(({ file, answer }) => ({
 }));
 const small = fixture("container-premultiplied.jp2");
 const presented = fixture("presented.jpx");
-const film = fixture("film.mj2");
+const film = fixture("movies/film.mj2");
 /** The first of the large files as a JPX file, whose colour is an exact one. */
 const largeJpx = (() => {
   const still = Buffer.from(fixture("still.jpx"));

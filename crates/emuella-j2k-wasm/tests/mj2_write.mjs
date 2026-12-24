@@ -4,7 +4,17 @@
 
 import assert from "node:assert/strict";
 
-import { assertThrows, fixture, load, run, thrown } from "./support.mjs";
+import {
+  answers,
+  assertThrows,
+  fileOptions,
+  fixture,
+  load,
+  named,
+  run,
+  thrown,
+  value,
+} from "./support.mjs";
 
 const codec = await load();
 const invalid = (call) => assertThrows(call, "InvalidArgumentError");
@@ -117,34 +127,94 @@ function film(write) {
   return movie.file();
 }
 
+const size = ([width, height]) => ({ width, height });
+const separate = ([horizontal, vertical]) => ({ horizontal, vertical });
+
+/** The calls of `mj2.json`, which the Python binding makes too. */
+const CALLS = {
+  add_video_track(writer, { file, ...track }) {
+    // A track has no options for the rest of a file.
+    const { header: _, metadata: __, ...picture } = fileOptions(file);
+    const options = { ...picture, ...named(track) };
+    const { cleanAperture, displaySize, graphicsMode, pixelAspectRatio: ratio } = options;
+    return writer.addVideoTrack({
+      ...options,
+      cleanAperture: cleanAperture && named(cleanAperture),
+      displaySize: displaySize && size(displaySize),
+      graphicsMode: { 0: "copy", 0x24: "transparent" }[graphicsMode],
+      pixelAspectRatio: ratio && { horizontalSpacing: ratio[0], verticalSpacing: ratio[1] },
+    });
+  },
+  add_audio_track: (writer, track) => writer.addAudioTrack(named(track)),
+  write_frame: (writer, { track, codestreams, duration }) =>
+    writer.writeFrame(track, codestreams.map(value), duration),
+  encode_frame(writer, { track, image, levels, duration }) {
+    const components = image.planes.map(({ samples, separation }) => ({
+      samples: value(samples),
+      separation: separate(separation),
+    }));
+    const coding = { decompositionLevels: levels };
+    return writer.encodeFrame(track, { ...size(image.size), components }, duration, { coding });
+  },
+  write_audio: (writer, { track, samples }) => writer.writeAudio(track, value(samples)),
+  set_edits(writer, { track, edits }) {
+    const read = ({ duration, content: [content, time] }) => ({ duration, content, time });
+    return writer.setEdits(track, edits.map(read));
+  },
+};
+
 await run({
+  "the calls of the other bindings write the same bytes"() {
+    const { films } = answers("mj2.json");
+    assert.equal(films.length, 5);
+    const made = new Set();
+    for (const { name, options, steps } of films) {
+      const movie = new Movie(named(options));
+      let tracks = 0;
+      for (const [method, given] of steps) {
+        const result = CALLS[method](movie.writer, given);
+        made.add(method);
+        if (method.startsWith("add_")) {
+          tracks += 1;
+          assert.equal(result, tracks);
+        } else if (method === "set_edits") {
+          assert.equal(result, undefined);
+        } else {
+          movie.put(result);
+        }
+      }
+      same(movie.file(), fixture(`${name}.mj2`));
+    }
+    assert.equal(made.size, Object.keys(CALLS).length);
+  },
+
   "frames, sound and edits make the file that the facade makes"() {
     same(
       film((writer, track, frame, duration) =>
         writer.encodeFrame(track, whole(frame, 3), duration),
       ),
-      fixture("film.mj2"),
+      fixture("movies/film.mj2"),
     );
   },
 
   "frames that are coded already make it too"() {
-    const movie = new codec.Mj2Movie(fixture("film.mj2"));
+    const movie = new codec.Mj2Movie(fixture("movies/film.mj2"));
     same(
       film((writer, track, frame, duration) =>
         // The frame's one box, whose header has eight bytes.
         writer.writeFrame(track, [movie.sampleData(1, frame).subarray(8)], duration),
       ),
-      fixture("film.mj2"),
+      fixture("movies/film.mj2"),
     );
     movie.free();
   },
 
   "a sample entry has everything that is asked of it"() {
-    same(oneTrack(FIELDS, [whole(0, 1), whole(1, 1)]), fixture("fields.mj2"));
+    same(oneTrack(FIELDS, [whole(0, 1), whole(1, 1)]), fixture("movies/fields.mj2"));
   },
 
   "what reading says can be written"() {
-    const movie = new codec.Mj2Movie(fixture("fields.mj2"));
+    const movie = new codec.Mj2Movie(fixture("movies/fields.mj2"));
     const { matrix, layer, width, height, timescale, media } = movie.track(1);
     const [{ fields, originalFormat, pixelAspectRatio, cleanAperture }] = media.descriptions;
     const { graphicsMode, opcolor } = media;
@@ -153,10 +223,10 @@ await run({
       ...{ cleanAperture, graphicsMode, opcolor, displaySize: { width, height }, matrix, layer },
       inMovie: false,
     };
-    same(oneTrack(again, [whole(0, 1), whole(1, 1)]), fixture("fields.mj2"));
+    same(oneTrack(again, [whole(0, 1), whole(1, 1)]), fixture("movies/fields.mj2"));
     movie.free();
 
-    const edited = new codec.Mj2Movie(fixture("film.mj2"));
+    const edited = new codec.Mj2Movie(fixture("movies/film.mj2"));
     const { edits } = edited.track(1);
     edited.free();
     const copy = new Movie({ timescale: 600 });
@@ -191,11 +261,11 @@ await run({
     }));
     same(
       oneTrack({ timescale: 10, color: "srgb", palette, channels }, indices),
-      fixture("palette.mj2"),
+      fixture("movies/palette.mj2"),
     );
-    const profile = fixture("movie-profile.icc");
+    const profile = fixture("movies/profile.icc");
     const color = { kind: "restricted_icc", profile };
-    same(oneTrack({ timescale: 5, color }, [whole(0, 1)]), fixture("profile.mj2"));
+    same(oneTrack({ timescale: 5, color }, [whole(0, 1)]), fixture("movies/profile.mj2"));
   },
 
   "components of fewer samples and high throughput are taken"() {
@@ -215,7 +285,7 @@ await run({
       oneTrack({ timescale: 30_000, color: "sycc" }, images, {
         coding: { blockCoder: "high_throughput" },
       }),
-      fixture("chroma.mj2"),
+      fixture("movies/chroma.mj2"),
     );
   },
 
@@ -270,7 +340,7 @@ await run({
     refusals();
     movie.put(writer.encodeFrame(track, whole(1, 1), 1));
     refusals();
-    same(movie.file(), fixture("fields.mj2"));
+    same(movie.file(), fixture("movies/fields.mj2"));
   },
 
   "nothing follows the end of the file"() {
@@ -399,6 +469,6 @@ await run({
         },
       }),
     );
-    same(movie.file(), fixture("fields.mj2"));
+    same(movie.file(), fixture("movies/fields.mj2"));
   },
 });

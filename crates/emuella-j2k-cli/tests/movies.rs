@@ -24,6 +24,12 @@ mod movies {
     include!("../../emuella-j2k-test-support/examples/support/movies.rs");
 }
 
+#[allow(dead_code)]
+mod shared {
+    use emuella_j2k_core as emuella_j2k;
+    include!("../../emuella-j2k-capi/tests/native/mj2_fixtures.rs");
+}
+
 /// Put every file in `folder`.
 fn fixtures(folder: &Path) -> Vec<movies::MovieFixture> {
     let fixtures = movies::movie_fixtures(&grey_profile());
@@ -118,18 +124,46 @@ fn frames_are_decoded_as_the_library_decodes_them() {
         }))
         .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 });
     let mut compared = 0;
-    for fixture in fixtures(&folder) {
-        let movie = Mj2Movie::read(&fixture.bytes).unwrap();
+    let own = fixtures(&folder).into_iter();
+    // Those that the C interface and the Python binding are compared over too.
+    let shared = shared::mj2_fixtures(&grey_profile()).into_iter();
+    let shared = shared.map(|fixture| {
+        let name = format!("shared-{}", fixture.name);
+        fs::write(folder.join(format!("{name}.mj2")), &fixture.bytes).unwrap();
+        (name, fixture.bytes)
+    });
+    let mut refused = 0;
+    for (name, bytes) in own
+        .map(|fixture| (fixture.name.to_owned(), fixture.bytes))
+        .chain(shared)
+    {
+        let movie = match Mj2Movie::read(&bytes) {
+            Ok(movie) => movie,
+            Err(error) => {
+                let message = fail(&folder, &format!("info --mj2 {name}.mj2"));
+                assert!(message.contains(&error.to_string()), "{name}: {message}");
+                refused += 1;
+                continue;
+            }
+        };
         for track in &movie.tracks {
             if !matches!(track.media, Mj2Media::Video { .. }) {
                 continue;
             }
             for index in 0..track.sample_count().unwrap() {
-                let frame = track.frame(index).unwrap().unwrap();
+                let frame = match track.frame(index) {
+                    Ok(frame) => frame.unwrap(),
+                    Err(error) => {
+                        let line = format!("decode --frame {index} {name}.mj2 out.pgx");
+                        compare(&folder, &line, "out", Err(error));
+                        refused += 1;
+                        continue;
+                    }
+                };
                 for (field, picture) in PICTURES {
                     let line = format!(
-                        "decode --track {} --frame {index}{field} {}.mj2 out.pgx",
-                        track.id, fixture.name
+                        "decode --track {} --frame {index}{field} {name}.mj2 out.pgx",
+                        track.id
                     );
                     compare(&folder, &line, "out", frame.decode(picture, &rendered()));
                     let of = format!("{line} --components all");
@@ -150,7 +184,7 @@ fn frames_are_decoded_as_the_library_decodes_them() {
             }
         }
     }
-    assert_eq!(compared, 4 * 5 * 14);
+    assert_eq!((compared, refused), (4 * 5 * (14 + 18), 7));
 }
 
 /// Sample for sample, so that the library is not the only judge.
