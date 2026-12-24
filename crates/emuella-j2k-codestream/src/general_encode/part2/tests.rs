@@ -6,9 +6,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
+use super::super::geometry::Orientation;
 use super::super::{
     GeneralEncodeBlockCoder, GeneralEncodeHtPasses, GeneralEncodeMarkers, GeneralEncodeStep,
-    check_grid, encode_with_markers, load_plane, parts, quantize, requirements, widen,
+    Settings, check_grid, encode_with_markers, load_plane, parts, quantize, requirements, widen,
 };
 use super::*;
 
@@ -46,6 +47,8 @@ const NOTHING: GeneralEncodePart2Component<'static> = GeneralEncodePart2Componen
     point_transform: GeneralEncodePointTransform::None,
     deadzone: GeneralEncodeDeadzone::Standard,
     trellis: false,
+    decomposition: None,
+    kernel: None,
 };
 
 const SIGN_MAGNITUDE: GeneralEncodePart2Component<'static> = GeneralEncodePart2Component {
@@ -601,7 +604,7 @@ fn offsets_are_subtracted() {
         let options = one_level();
         part2.check(&image, &options, GeneralEncodeLayers::One)?;
         let grid = check_grid(&image, &options)?;
-        let part = parts(&image, &options, part2, &grid, grid.image)
+        let part = parts(&image, &Settings::plain(&options), part2, &grid, grid.image)
             .next()
             .unwrap();
         let plane = load_plane(&part, &Execution::unlimited())?;
@@ -682,7 +685,7 @@ fn deadzones_follow_annex_c() {
         let part2 = GeneralEncodePart2::default().with_components(&own);
         let options = one_level();
         let grid = check_grid(&image, &options).unwrap();
-        let part = parts(&image, &options, part2, &grid, grid.image)
+        let part = parts(&image, &Settings::plain(&options), part2, &grid, grid.image)
             .next()
             .unwrap();
         quantize(&part, &values, 2).unwrap()
@@ -716,7 +719,7 @@ fn expounded_deadzones_reach_their_sub_bands() {
         (2, Orientation::Lh),
         (2, Orientation::Hh),
     ]
-    .map(|(resolution, orientation)| own.adjustment(resolution, orientation));
+    .map(|(resolution, orientation)| own.adjustment(&SubBand::dyadic(2, resolution, orientation)));
     assert_eq!(found, [1, 2, 3, 4, 5, 6, 7]);
 }
 

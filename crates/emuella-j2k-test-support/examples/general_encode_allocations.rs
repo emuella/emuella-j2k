@@ -17,11 +17,13 @@ mod allocation_meter;
 use emuella_j2k::{
     GeneralEncodeArray, GeneralEncodeBlockCoder as Coder, GeneralEncodeCodeBlockStyle as Style,
     GeneralEncodeComponent, GeneralEncodeComponentCollection, GeneralEncodeComponentStage,
-    GeneralEncodeControl, GeneralEncodeHtPasses as Passes, GeneralEncodeImage, GeneralEncodeLayers,
+    GeneralEncodeControl, GeneralEncodeDecomposition, GeneralEncodeHtPasses as Passes,
+    GeneralEncodeImage, GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
     GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
     GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
-    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts,
-    J2kError, encode_general_into, encode_general_with, general_encode_requirements,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeSplit as Split, GeneralEncodeStep,
+    GeneralEncodeTileParts, J2kError, encode_general_into, encode_general_with,
+    general_encode_requirements,
 };
 
 /// Words of an xorshift generator, cut to samples of `bits` in `bytes` each.
@@ -136,6 +138,21 @@ fn run() -> Result<u64, J2kError> {
         |count| none.with_part2(GeneralEncodePart2::default().with_components(&point[..count]));
     let trellis = [GeneralEncodePart2Component::default().with_trellis(true); 3];
     let trellis = |count| GeneralEncodePart2::default().with_components(&trellis[..count]);
+    // As many sub-bands as a level can have, and a kernel that takes lines of
+    // floating point.
+    let deep = GeneralEncodeDecomposition::new(&[Split::Both; 3])
+        .with_sub_levels(&[3], &[Split::Both; 15]);
+    let across = GeneralEncodeDecomposition::new(&[Split::Horizontal; 4]);
+    let kernel = GeneralEncodeKernel::Irreversible(GeneralEncodeIrreversibleKernel::new(
+        false,
+        1.12,
+        &[&[-0.4], &[0.25, 0.05]],
+    ));
+    let of = GeneralEncodePart2Component::default();
+    let deep_alone = [of.with_decomposition(deep); 3];
+    let shaped = [of.with_decomposition(deep).with_kernel(kernel); 3];
+    let across = [of.with_decomposition(across); 3];
+    let own = |own| GeneralEncodePart2::default().with_components(own);
     // Three planes are held at once here, and there the arrays of 120 small
     // ones take more than all else.
     let array = [1, 1, 0, 1, 0, 1, 1, -1, -1];
@@ -353,6 +370,42 @@ fn run() -> Result<u64, J2kError> {
             derived,
             colour,
             good.with_part2(trellis(3)),
+        ),
+        (
+            "decomposition",
+            192,
+            3,
+            16,
+            reversible,
+            base.with_decomposition_levels(3),
+            none.with_part2(own(&deep_alone)),
+        ),
+        (
+            "decomposition across alone",
+            384,
+            1,
+            8,
+            reversible,
+            base.with_decomposition_levels(4),
+            none.with_part2(own(&across[..1])),
+        ),
+        (
+            "decomposition, kernel and target qualities",
+            256,
+            1,
+            16,
+            derived,
+            base.with_decomposition_levels(3),
+            good.with_part2(own(&shaped[..1])),
+        ),
+        (
+            "decomposition, kernel and tiles",
+            192,
+            3,
+            16,
+            derived,
+            base.with_decomposition_levels(3).with_tile_size(96, 80),
+            pointers.with_part2(own(&shaped)),
         ),
         (
             "component stages",

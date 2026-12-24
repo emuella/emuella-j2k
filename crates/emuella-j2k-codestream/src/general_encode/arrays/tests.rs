@@ -8,10 +8,10 @@ use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 use super::super::{
-    GeneralEncodeControl, GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeFrameRate,
-    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeQuantization,
-    GeneralEncodeRegion, GeneralEncodeStep, encode_with_control, encode_with_markers, parts,
-    requirements,
+    GeneralEncodeComment, GeneralEncodeControl, GeneralEncodeDcOffsets, GeneralEncodeDeadzone,
+    GeneralEncodeFrameRate, GeneralEncodeLayers, GeneralEncodePointTable,
+    GeneralEncodePointTransform, GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep,
+    Settings, encode_into, encode_with_control, encode_with_markers, parts, requirements,
 };
 use super::*;
 use GeneralEncodeArray::{Float32, Float64, Signed16, Signed32};
@@ -256,9 +256,15 @@ fn forward(
     let (image, markers) = plan.coded(&markers);
     let grid = check_grid(&image, &options)?;
     let mut planes = Planes::new(&plan, &grid, grid.image, &execution)?;
-    let found = parts(&image, &options, markers.part2, &grid, grid.image)
-        .map(|part| Ok(planes.next(&part)?[0]))
-        .collect::<Result<_>>()?;
+    let found = parts(
+        &image,
+        &Settings::plain(&options),
+        markers.part2,
+        &grid,
+        grid.image,
+    )
+    .map(|part| Ok(planes.next(&part)?[0]))
+    .collect::<Result<_>>()?;
     planes.finish()?;
     let depths = image.components.iter().map(|own| own.bits_per_sample);
     Ok((found, depths.collect()))
@@ -915,4 +921,88 @@ fn storage_is_counted() {
         run(need.working_bytes - 1),
         Err(GeneralEncodeError::LimitExceeded { .. })
     ));
+}
+
+/// Comments can borrow one buffer many times over, so what they come to is
+/// refused before any is copied, beside component stages too. None of it
+/// counts as working storage.
+#[test]
+fn comments_that_share_a_buffer_stand_beside_stages() {
+    static TEXT: [u8; 65_000] = [b'x'; 65_000];
+    const COMMENTS: usize = 64;
+    // The marker, Lcom and Rcom come before each text.
+    const BYTES: usize = COMMENTS * (2 + 2 + 2 + TEXT.len());
+    let comments = [GeneralEncodeComment::Latin(&TEXT); COMMENTS];
+    let indices: Vec<u16> = (0..60).collect();
+    let mut elements = vec![1_i16; 3600];
+    (0..60).for_each(|own| elements[61 * own] = 80);
+    let collections = [Collection::new(&indices, &indices).with_array(Signed16(&elements))];
+    let stages = [Stage::new(&collections)];
+    let components = vec![plane(8, true); 60];
+    let image = GeneralEncodeImage::new(4, 4, &components);
+    let options = options();
+    let target = [BYTES as u64 + 140_000];
+    for layers in [
+        GeneralEncodeLayers::default(),
+        GeneralEncodeLayers::Bytes(&target),
+    ] {
+        let plain = with(staged(&stages)).with_quality_layers(layers);
+        let markers = plain.with_comments(&comments);
+        let need = requirements(&image, &options, &plain).unwrap();
+        assert_eq!(requirements(&image, &options, &markers), Ok(need));
+
+        let control = GeneralEncodeControl::default()
+            .with_max_threads(1)
+            .with_max_working_bytes(need.working_bytes + (1 << 16));
+        for limit in [0, BYTES as u64 - 1] {
+            assert_eq!(
+                encode_with_control(
+                    &image,
+                    &options,
+                    &markers,
+                    &control.with_max_output_bytes(limit)
+                ),
+                Err(GeneralEncodeError::LimitExceeded {
+                    resource: "output bytes",
+                    requested: BYTES as u64,
+                    limit,
+                })
+            );
+        }
+
+        // The output is that without comments, with them at the end of the
+        // main header.
+        let bare = encode_with_markers(&image, &options, &plain).unwrap();
+        let whole = bare.len() + BYTES;
+        let mut output = Vec::with_capacity(whole);
+        encode_into(&image, &options, &markers, &control, &mut output).unwrap();
+        assert_eq!(output.len(), whole);
+        let header = 4 + 38 + 3 * 60 + before_cod(&bare, 60).len();
+        let sot = header
+            + bare[header..]
+                .windows(4)
+                .position(|bytes| bytes == [0xff, 0x90, 0, 10])
+                .unwrap();
+        assert_eq!(output[..sot], bare[..sot]);
+        for comment in output[sot..sot + BYTES].chunks(BYTES / COMMENTS) {
+            assert_eq!(comment[..6], [0xff, 0x64, 0xfd, 0xec, 0, 1]);
+            assert_eq!(comment[6..], TEXT);
+        }
+        assert_eq!(output[sot + BYTES..], bare[sot..]);
+
+        let exact = GeneralEncodeControl::default().with_max_output_bytes(whole as u64);
+        assert_eq!(
+            encode_with_control(&image, &options, &markers, &exact).as_ref(),
+            Ok(&output)
+        );
+        for control in [
+            exact.with_max_output_bytes(whole as u64 - 1),
+            control.with_max_working_bytes(need.working_bytes - 1),
+        ] {
+            assert!(matches!(
+                encode_with_control(&image, &options, &markers, &control),
+                Err(GeneralEncodeError::LimitExceeded { .. })
+            ));
+        }
+    }
 }

@@ -237,8 +237,10 @@ decoders read: see [HT code-blocks in several
 layers](general-encode.md#ht-code-blocks-in-several-layers).
 
 `GeneralEncodeMarkers::with_part2` takes a `GeneralEncodePart2`: component
-stages or a DC offset for each component, and for each a point transform and a
-deadzone or a trellis. `general_encode_decorrelation` derives an array for a
+stages or a DC offset for each component, and for each a point transform, a
+deadzone or a trellis, a decomposition into sub-bands and a wavelet kernel.
+`GeneralEncodeDecomposition::sub_band_gains` tells the sub-bands, each of which
+needs a step where steps are not derived. `general_encode_decorrelation` derives an array for a
 component stage from an image, and `general_encode_component_depths` tells the
 depths of the components that the stages leave to be coded, by which steps are
 chosen. The codestream is then one of ISO/IEC 15444-2, which few decoders read

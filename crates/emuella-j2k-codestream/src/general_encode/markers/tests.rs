@@ -4,6 +4,7 @@
 
 use alloc::vec;
 
+use super::super::Settings;
 use super::*;
 use crate::general_encode::{
     GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeOptions, GeneralEncodeTileParts,
@@ -218,11 +219,18 @@ fn scheduled(
     let execution = Execution::unlimited();
     let mut schedules = Schedules::new(markers, &image, options, 1, &execution).unwrap();
     let schedule = schedules.tile(tile as u16).unwrap();
-    plan_packets(&image, options, &Layers::One, schedule, rect, &execution)
-        .unwrap()
-        .iter()
-        .map(|packet| (packet.component, packet.resolution, packet.precinct.0))
-        .collect()
+    plan_packets(
+        &image,
+        &Settings::plain(options),
+        &Layers::One,
+        schedule,
+        rect,
+        &execution,
+    )
+    .unwrap()
+    .iter()
+    .map(|packet| (packet.component, packet.resolution, packet.precinct.0))
+    .collect()
 }
 
 /// The packets of the first tile of [`off_origin_options`], scheduled by
