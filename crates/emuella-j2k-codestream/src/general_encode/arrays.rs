@@ -442,6 +442,12 @@ impl<'e> Plan<'e> {
                 if own.trellis {
                     return refuse("trellis", NO_COMPONENT);
                 }
+                if own.decomposition.is_some() {
+                    return refuse("decomposition", NO_COMPONENT);
+                }
+                if own.kernel.is_some() {
+                    return refuse("kernel", NO_COMPONENT);
+                }
             }
         }
         if count < image.components.len()
@@ -468,7 +474,10 @@ impl<'e> Plan<'e> {
             components: &self.components,
             ..self.image
         };
-        let part2 = GeneralEncodePart2::default().with_components(&self.extensions);
+        let part2 = GeneralEncodePart2 {
+            bypass_start: self.part2.bypass_start,
+            ..GeneralEncodePart2::default().with_components(&self.extensions)
+        };
         (image, markers.with_part2(part2))
     }
 

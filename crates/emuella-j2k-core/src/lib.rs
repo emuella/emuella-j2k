@@ -80,15 +80,17 @@ pub use file_writer::{
     encode_general_file_into, read_file_metadata, wrap_codestream, wrap_codestream_into,
 };
 pub use general_encode::{
-    GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeComponentCollection,
-    GeneralEncodeComponentStage, GeneralEncodeControl, GeneralEncodeDcOffsets,
-    GeneralEncodeDeadzone, GeneralEncodeDecorrelation, GeneralEncodeFrameRate, GeneralEncodeGamma,
-    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
+    GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeBypassStart,
+    GeneralEncodeCodeBlockStyle, GeneralEncodeCoding, GeneralEncodeComment, GeneralEncodeComponent,
+    GeneralEncodeComponentCollection, GeneralEncodeComponentStage, GeneralEncodeControl,
+    GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeDecomposition,
+    GeneralEncodeDecorrelation, GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
     GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
     GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeRegion,
-    GeneralEncodeRequirements, GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
+    GeneralEncodeRequirements, GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep,
+    GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
     GeneralEncodeTileProgression, GeneralEncodeVolume, encode_general, encode_general_into,
     encode_general_with, general_encode_component_depths, general_encode_components,
     general_encode_decorrelation, general_encode_requirements,
@@ -12099,9 +12101,10 @@ fn reduced_span_is_empty(start: u32, end: u32, separation: u8, levels: u8) -> bo
 ///
 /// A region or tile is decoded from the tiles and code-blocks it needs. A
 /// reduction may discard at most the fewest decomposition levels among the
-/// selected tile-components (ISO/IEC 15444-1 B.5). Output geometry projects
-/// the full-resolution area onto every component's own grid with the
-/// ceiling divisions of B-2 and B-14.
+/// selected tile-components (ISO/IEC 15444-1 B.5), and none past a level that
+/// splits one direction alone. Output geometry projects the full-resolution
+/// area onto every component's own grid with the ceiling divisions of B-2 and
+/// B-14.
 fn plan_general_part1_partial(
     input: &[u8],
     metadata: &Metadata,
@@ -12184,14 +12187,15 @@ fn plan_admitted_general_part1_partial<'a>(
             region: region.as_ref().ok().copied().filter(|_| !whole_image),
             ..codestream::GeneralPart1Request::default()
         };
-        let levels =
-            codestream::general_part1_decomposition_levels(input, &parsed, &admission, request)
-                .map_err(map_codestream_error)?;
-        if discard_levels > levels {
-            return Err(unsupported(
-                UnsupportedFeature::PartialDecodeMode,
-                "a reduction cannot discard more levels than the fewest decomposition levels of the selected tile-components",
-            ));
+        let limit = codestream::general_part1_reduction_limit(input, &parsed, &admission, request)
+            .map_err(map_codestream_error)?;
+        if discard_levels > limit.levels {
+            let detail = if discard_levels <= limit.decomposition_levels {
+                "a reduction past a decomposition level that splits one direction scales the two directions unequally"
+            } else {
+                "a reduction cannot discard more levels than the fewest decomposition levels of the selected tile-components"
+            };
+            return Err(unsupported(UnsupportedFeature::PartialDecodeMode, detail));
         }
     }
     if before_component_transform

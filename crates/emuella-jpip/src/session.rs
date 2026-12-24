@@ -201,6 +201,9 @@ impl Session {
 /// [`turn`](Self::turn) until it says to start, then make the response with
 /// [`model`](Self::model) while asking [`interruption`](Self::interruption)
 /// between messages, and at last [`finish`](Self::finish), whatever happened.
+/// A request that is refused must not change what a session knows (D.1.4), so
+/// what may fail is best done when [`due`](Self::due) says that the turn is
+/// there, and before `turn` takes it.
 pub struct Sessions {
     limits: SessionLimits,
     sessions: BTreeMap<u64, Session>,
@@ -427,6 +430,43 @@ impl Sessions {
             }
         }
     }
+    /// What [`turn`](Self::turn) would say now, without a change to anything
+    /// that the session knows of the client.
+    ///
+    /// An error is final, and the ticket is then of no more use.
+    pub fn due(&mut self, ticket: &Ticket, now: u64) -> Result<Turn, SessionError> {
+        self.expire(now);
+        let (session, cid) = self.find(ticket)?;
+        let channel = session.channels.get_mut(cid).ok_or(SessionError::Channel)?;
+        if channel.running == Some(ticket.number) {
+            return Ok(Turn::Start);
+        }
+        let mine = |entry: &Entry| entry.number == ticket.number;
+        if !channel.queue.iter().any(mine) {
+            return Err(SessionError::Channel);
+        }
+        if channel.running.is_some() {
+            return Ok(Turn::Wait);
+        }
+        let at = match channel.line_up() {
+            Some(at) if mine(&channel.queue[at]) => at,
+            _ => return Ok(Turn::Wait),
+        };
+        // Try it, and put everything back.
+        let before = (channel.next, channel.unnumbered, channel.refused.clone());
+        let entry = channel.queue.remove(at);
+        if let Some(qid) = entry.qid {
+            channel.pass(qid);
+        }
+        let overtaken = channel.overtaken();
+        channel.queue.insert(at, entry);
+        (channel.next, channel.unnumbered, channel.refused) = before;
+        Ok(if overtaken {
+            Turn::Superseded
+        } else {
+            Turn::Start
+        })
+    }
     /// Whether the request may start. When it may, or is superseded, the
     /// session takes in what it says of the client: `cap`, `pref`, `model` and
     /// `tpmodel`, the last two only for the target with its `tid`.
@@ -527,7 +567,8 @@ impl Sessions {
         channel.overtaken().then_some(EndReason::WindowChange)
     }
     /// The request is done with: it was answered, or its client has gone,
-    /// before its turn or after. Channels that it closes are now closed.
+    /// before its turn or after. Channels that it closes are now closed, and so
+    /// is one that it was to open when its turn has not come.
     pub fn finish(&mut self, ticket: &Ticket, now: u64) {
         let most = self.limits.waiting;
         let Ok((session, cid)) = self.find(ticket) else {
@@ -547,9 +588,9 @@ impl Sessions {
             .position(|entry| entry.number == ticket.number)
         {
             let entry = channel.queue.remove(at);
-            if let Some(qid) = entry.qid
-                && !channel.refuse(qid, most)
-            {
+            // Nobody has been told the name of a channel whose opening request
+            // is given up.
+            if entry.opens || entry.qid.is_some_and(|qid| !channel.refuse(qid, most)) {
                 self.close(&ticket.channel);
             }
         }

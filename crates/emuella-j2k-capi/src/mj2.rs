@@ -200,7 +200,7 @@ pub struct EmuellaJ2kMj2TrackV0 {
     pub has_media_duration: u8,
     /// Zero for a track whose samples cannot be read.
     pub has_samples: u8,
-    pub reserved_byte: u8,
+    pub reserved_bytes: [u8; 5],
 }
 
 #[repr(C)]

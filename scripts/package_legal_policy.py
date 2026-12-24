@@ -171,6 +171,7 @@ PACKAGE_POLICY: Mapping[str, PackageLegalPolicy] = {
         ),
     ),
     "emuella-jpip": apache_only_policy(),
+    "emuella-jpip-http": apache_only_policy(),
 }
 
 

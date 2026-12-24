@@ -348,8 +348,9 @@ puts them together, `"first_field"` and `"second_field"` are in the order of the
 file, and `"top_field"` and `"bottom_field"` are by their lines.
 
 Samples of a file may share their bytes, so `sample_data` refuses to return more
-bytes than the whole file has. Each request reads the boxes again and runs without
-the global interpreter lock, so threads may share a movie.
+bytes than the whole file has. Each request reads the boxes again, and holds the
+global interpreter lock only to make what it returns, so threads may share a
+movie.
 
 ### Writing a Motion JPEG 2000 file
 
@@ -385,8 +386,9 @@ A `with` block finishes the file, or discards it after an exception.
   had. The frames go to a temporary file in the same folder, whose name starts
   with `.emuella-j2k-`. It is removed when the file is discarded, when a write
   fails and when an unfinished writer is deleted; a process that is killed leaves
-  it. A link stays, and the file that it leads to is replaced. A device or a pipe
-  is written directly.
+  it. `finish` has the system store the file before it gets its name, and raises
+  the `OSError` where that fails. A link stays, and the file that it leads to is
+  replaced, or made where there is none. A device or a pipe is written directly.
 - **A file object** gets at most 1 MiB in each call of `write`, which returns how
   many bytes it took. The writer does not flush or close it, and cannot take back
   what it has written when the file is discarded.

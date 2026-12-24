@@ -106,7 +106,7 @@ pub struct EmuellaJ2kMj2VideoOptionsV0 {
     pub has_clean_aperture: u8,
     pub has_display_size: u8,
     pub has_matrix: u8,
-    pub reserved_bytes: [u8; 7],
+    pub reserved_bytes: [u8; 11],
 }
 
 #[repr(C)]
@@ -157,7 +157,7 @@ input_structure!(EmuellaJ2kMj2TrackOptionsV0, "mj2_track_options", |value| {
     value.reserved_byte == 0
 });
 input_structure!(EmuellaJ2kMj2VideoOptionsV0, "mj2_video_options", |value| {
-    value.reserved_bytes == [0; 7]
+    value.reserved_bytes == [0; 11]
 });
 input_structure!(EmuellaJ2kMj2AudioOptionsV0, "mj2_audio_options", |value| {
     value.reserved_bytes == [0; 2]

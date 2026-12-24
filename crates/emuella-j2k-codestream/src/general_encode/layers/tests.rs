@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use super::super::{
     Execution, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent, GeneralEncodeControl,
     GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodeTileParts,
-    GeneralEncodeVolume, MAX_PACKETS, Schedules, check_grid, encode, encode_layers_into,
+    GeneralEncodeVolume, MAX_PACKETS, Schedules, Settings, check_grid, encode, encode_layers_into,
     encode_with_markers, plan_packets, requirements,
 };
 use super::*;
@@ -93,11 +93,18 @@ fn planned(
     let mut schedules =
         Schedules::new(markers, &image, options, layers.count(), &execution).unwrap();
     let schedule = schedules.tile(0).unwrap();
-    plan_packets(&image, options, &layers, schedule, tile, &execution)
-        .unwrap()
-        .iter()
-        .map(|packet| (packet.layer, packet.resolution, packet.component))
-        .collect()
+    plan_packets(
+        &image,
+        &Settings::plain(options),
+        &layers,
+        schedule,
+        tile,
+        &execution,
+    )
+    .unwrap()
+    .iter()
+    .map(|packet| (packet.layer, packet.resolution, packet.component))
+    .collect()
 }
 
 /// The loops of B.12.1 (PDF pages 96 to 98) run by hand over two layers.
