@@ -1144,7 +1144,9 @@ pub struct GeneralEncodeRequirements {
     /// The working bytes, on one thread, of planes, transforms, block coding,
     /// packet order and the search for quality layers of a target size or
     /// quality. The coded data of one tile adds to them, or that of all tiles
-    /// where the layers have targets, so an encode needs a larger
+    /// where the layers have targets, and so do the marker segments of the
+    /// main header, with any tables of point transforms and arrays of
+    /// component stages. So an encode needs a larger
     /// [`max_working_bytes`](GeneralEncodeControl::max_working_bytes) than
     /// this.
     pub working_bytes: u64,
