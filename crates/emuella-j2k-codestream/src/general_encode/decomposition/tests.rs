@@ -556,7 +556,7 @@ fn kernels_that_annex_g_does_not_allow_are_refused() {
     assert_eq!(real(false, 0.5 + 0.5 / 1025.0, &own), "");
     assert_eq!(real(false, 0.5 + 0.5 / 1000.0, &own), gain);
     assert_eq!(real(false, f64::MAX, &[&[f64::MAX], &[f64::MAX]]), gain);
-    let half = GeneralEncodeReversibleStep::new(3, 0, &[-5, 1]);
+    let half = GeneralEncodeReversibleStep::new(3, 0, &[-7, 3]);
     let quarter = GeneralEncodeReversibleStep::new(5, 0, &[7, 1]);
     assert_eq!(rounded(false, &[half, quarter]), "");
     assert_eq!(rounded(true, &[half, quarter]), gain);
@@ -579,8 +579,8 @@ fn kernels_that_annex_g_does_not_allow_are_refused() {
 fn kernels_are_equal_when_their_bits_are() {
     let kernel =
         |steps: &'static [&'static [f64]]| GeneralEncodeIrreversibleKernel::new(false, 1.0, steps);
-    assert_eq!(kernel(&[&[0.5, 0.25]]), kernel(&[&[0.5, 0.25]]));
-    assert_ne!(kernel(&[&[0.5, 0.25]]), kernel(&[&[0.5], &[0.25]]));
+    assert_eq!(kernel(&[&[0.7, 0.2]]), kernel(&[&[0.7, 0.2]]));
+    assert_ne!(kernel(&[&[0.7, 0.2]]), kernel(&[&[0.7], &[0.2]]));
     assert_ne!(kernel(&[&[0.0]]), kernel(&[&[-0.0]]));
     let nan: &[&[f64]] = &[&[f64::NAN]];
     assert_eq!(kernel(nan), kernel(nan));

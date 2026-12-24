@@ -24,7 +24,7 @@ const KERNELS: [GeneralEncodeKernel<'static>; 4] = [
         true,
         &[
             GeneralEncodeReversibleStep::new(2, 1, &[-3, 1]),
-            GeneralEncodeReversibleStep::new(2, 2, &[1]),
+            GeneralEncodeReversibleStep::new(2, 1, &[3]),
             GeneralEncodeReversibleStep::new(0, 0, &[1, -1]),
         ],
     )),
@@ -81,18 +81,17 @@ fn forward<T: Sample>(filter: &Filter, line: &[T], starts_odd: bool) -> Vec<T> {
 #[test]
 fn steps_follow_annex_g() {
     // Odd samples gain (-3 * (3 + 1) + 1 + 1 + 1) / 4 and
-    // (-3 * (1 + 1) + 3 + 3 + 1) / 4, rounded down: -3 and 0. Even ones gain a
-    // quarter of their neighbours and two: (4 + 4 + 2) / 4 and
-    // (4 + 8 + 2) / 4. Then odd ones gain the near neighbours less the far
-    // ones: 5 + 4 - 4 - 4 and 4 + 4 - 5 - 5.
+    // (-3 * (1 + 1) + 3 + 3 + 1) / 4, rounded down: -3 and 0. Even ones gain
+    // (3 * (4 + 4) + 1) / 4 and (3 * (4 + 8) + 1) / 4. Then odd ones gain the
+    // near neighbours less the far ones: 9 + 10 - 10 - 10 and 10 + 10 - 9 - 9.
     let found = forward(&filter(&KERNELS[0]), &[3, 7, 1, 8], false);
-    assert_eq!(found, [5, 5, 4, 6]);
+    assert_eq!(found, [9, 3, 10, 10]);
     // From an odd coordinate, the first and third change first:
     // 3 + (-3 * (7 + 7) + 8 + 8 + 1) / 4 and 1 + (-3 * (7 + 8) + 7 + 7 + 1) / 4.
-    // Then 7 + (-4 - 7 + 2) / 4 and 8 + (-7 - 7 + 2) / 4. Then
-    // -4 + 4 + 4 - 5 - 5 and -7 + 4 + 5 - 4 - 4.
+    // Then 7 + (3 * (-4 - 7) + 1) / 4 and 8 + (3 * (-7 - 7) + 1) / 4. Then
+    // -4 - 1 - 1 + 3 + 3 and -7 - 1 - 3 + 1 + 1.
     let found = forward(&filter(&KERNELS[0]), &[3, 7, 1, 8], true);
-    assert_eq!(found, [-6, 4, -6, 5]);
+    assert_eq!(found, [0, -1, -9, -3]);
     // Odd samples lose 0.6 of both neighbours, and even ones gain 0.3 of
     // theirs. The low-pass half is divided by 0.88 and the other multiplied.
     let found = forward(&filter(&KERNELS[2]), &[10.0, 20.0, 0.0], false);

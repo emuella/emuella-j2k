@@ -471,7 +471,7 @@ fn rounded_kernels() -> Vec<(bool, Steps)> {
             false,
             Steps::Rounded(vec![
                 (9, 511, vec![300, -300]),
-                (3, 4, vec![-5, 1]),
+                (3, 4, vec![-7, 3]),
                 (5, -3, vec![4, 2, 1]),
             ]),
         ),
@@ -480,7 +480,7 @@ fn rounded_kernels() -> Vec<(bool, Steps)> {
         // A step without coefficients, which adds its residue.
         (
             true,
-            Steps::Rounded(vec![(3, 1, vec![-5, 1]), (0, 1, vec![]), (0, -2, vec![])]),
+            Steps::Rounded(vec![(3, 1, vec![-7, 3]), (0, 1, vec![]), (0, -2, vec![])]),
         ),
     ]
 }

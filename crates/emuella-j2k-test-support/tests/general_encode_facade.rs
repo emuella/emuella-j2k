@@ -882,7 +882,7 @@ fn decompositions_and_kernels_come_through_the_facade() {
     // The finest level's one is split both ways.
     assert_eq!(shape.sub_band_gains().unwrap(), [0, 1, 1, 1, 2, 1, 2, 2, 3]);
     let steps = [
-        GeneralEncodeReversibleStep::new(3, 0, &[-5, 1]),
+        GeneralEncodeReversibleStep::new(3, 0, &[-7, 3]),
         GeneralEncodeReversibleStep::new(3, 4, &[1, 1]),
     ];
     let kernel = GeneralEncodeKernel::Reversible(GeneralEncodeReversibleKernel::new(false, &steps));
