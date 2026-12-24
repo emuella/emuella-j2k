@@ -16455,6 +16455,8 @@ fn validate_jph_codestreams(
     container: &container::Container,
 ) -> Result<Option<codestream::Codestream>> {
     let mut first = None;
+    #[cfg(feature = "std")]
+    let mut signalling = codestream::Part15PacketSignalling::new();
     for (index, record) in container.codestreams.iter().enumerate() {
         let end = record
             .data_offset
@@ -16490,7 +16492,8 @@ fn validate_jph_codestreams(
             });
         }
         #[cfg(feature = "std")]
-        codestream::validate_part15_packet_signalling(bytes, &parsed)
+        signalling
+            .validate(bytes, &parsed)
             .map_err(|error| map_codestream_error_at(error, record.data_offset))?;
         if first.is_none() {
             first = Some(parsed);

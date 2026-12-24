@@ -18837,6 +18837,17 @@ fn walk_tile_packets(
         .tile_part_order_positions(tile_rect.tile_index)
         .len()
         .checked_sub(1);
+    // Whether each component is among `selected_components`, which is asked for
+    // every packet.
+    let requested_components = selected_components.map(|selected| {
+        let mut requested = alloc::vec![false; component_styles.len()];
+        for index in selected {
+            if let Some(requested) = requested.get_mut(usize::from(*index)) {
+                *requested = true;
+            }
+        }
+        requested
+    });
     let scheduled_packet_count = visit_progression_volumes_with(
         &codestream.siz,
         tile_rect.tile_index,
@@ -18930,8 +18941,9 @@ fn walk_tile_packets(
                     "packet-length marker offset disagrees with the parsed packet progression",
                 ));
             }
-            let unrequested_component = selected_components
-                .is_some_and(|selected| !selected.contains(&packet_cursor.component));
+            let unrequested_component = requested_components
+                .as_ref()
+                .is_some_and(|requested| !requested[usize::from(packet_cursor.component)]);
             let declared_packet_end = if let Some(declared_packet_len) = declared_packet_len {
                 let end = packet_start
                     .checked_add(declared_packet_len)
@@ -32873,6 +32885,53 @@ pub fn htj2k_lossless_profile_unsupported_construct(
 /// (ISO/IEC 15444-2 A.3.3 and A.3.4). Decoding a tile checks its own packets.
 #[cfg(feature = "std")]
 pub fn validate_part15_packet_signalling(input: &[u8], codestream: &Codestream) -> Result<()> {
+    Part15PacketSignalling::new().validate(input, codestream)
+}
+
+/// The checks of [`validate_part15_packet_signalling`] over several
+/// codestreams, such as those of one file, whose packet state is bounded by
+/// their length together.
+#[cfg(feature = "std")]
+#[derive(Debug)]
+pub struct Part15PacketSignalling {
+    budget: packet_state::SignallingBudget,
+}
+
+#[cfg(feature = "std")]
+impl Default for Part15PacketSignalling {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "std")]
+impl Part15PacketSignalling {
+    /// Checks that have set up no packet state yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            budget: packet_state::SignallingBudget::new(0),
+        }
+    }
+
+    /// Check one more codestream, as [`validate_part15_packet_signalling`]
+    /// does. Tiles beyond what the codestreams so far allow together are not
+    /// checked.
+    ///
+    /// # Errors
+    /// As [`validate_part15_packet_signalling`].
+    pub fn validate(&mut self, input: &[u8], codestream: &Codestream) -> Result<()> {
+        self.budget.add(input.len());
+        validate_part15_packet_signalling_within(input, codestream, &mut self.budget)
+    }
+}
+
+#[cfg(feature = "std")]
+fn validate_part15_packet_signalling_within(
+    input: &[u8],
+    codestream: &Codestream,
+    budget: &mut packet_state::SignallingBudget,
+) -> Result<()> {
     if ht_tile_window::envelope(codestream) {
         return ht_tile_window::validate_signalling(input, codestream);
     }
@@ -32913,7 +32972,6 @@ pub fn validate_part15_packet_signalling(input: &[u8], codestream: &Codestream) 
     let Ok(styles) = packet_component_styles(codestream, packet_organisation) else {
         return Ok(());
     };
-    let mut budget = packet_state::SignallingBudget::new(input.len());
     for tile_rect in tile_rects {
         let Ok(payload) = scope.tile_payload_spans(tile_rect) else {
             continue;
