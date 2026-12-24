@@ -21,11 +21,14 @@ original/export integrity and owned output/cleanup. Unpacked archives run full;
 no environment, JSON verdict, label or message selects docs.
 
 CI independently binds a PR head or recognised synthetic merge to its event
-base. Push binds `after` to actual checkout and uses its own `before`. Missing
-or unsupported event/history evidence selects full; identity disagreement
-fails. Each phase recomputes the original candidate/tree/base, policy/helper
-and event binding. The required job remains `test`; missing, skipped, failed
-or cancelled selected results fail.
+base. The recorded base can be older than the commit that GitHub merged with
+the head. That merge is recognised if the commit follows the recorded base on
+the base branch, and the comparison is then with the commit that was merged.
+Push binds `after` to actual checkout and uses its own `before`. Missing or
+unsupported event/history evidence selects full; identity disagreement fails.
+Each phase recomputes the original candidate/tree/base, policy/helper and event
+binding. The required job remains `test`; missing, skipped, failed or cancelled
+selected results fail.
 
 ## Explicit documentation obligations
 

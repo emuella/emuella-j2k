@@ -73,7 +73,7 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(runner.run(profile, ["--workspace"], self.source), 0)
         for profile in ("workspace", "native-parallel"):
             self.assertTrue((self.reports / profile / "junit.xml").is_file())
-        self.assertEqual(list(self.reports.glob("*.toml")), [])
+        self.assertEqual(list(self.reports.rglob("*.toml")), [])
         self.assertEqual((self.source / ".config/nextest.toml").read_bytes(), self.config)
         self.assertEqual(sorted(str(p.relative_to(self.source)) for p in self.source.rglob("*")),
                          [".config", ".config/nextest.toml"])

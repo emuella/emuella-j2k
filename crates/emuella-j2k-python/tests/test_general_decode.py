@@ -31,7 +31,7 @@ def load_manifest():
     if not FIXTURES:
         raise unittest.SkipTest("EMUELLA_PYTHON_FIXTURES is not set")
     root = pathlib.Path(FIXTURES)
-    return root, json.loads((root / "manifest.json").read_text())
+    return root, json.loads((root / "manifest.json").read_text(encoding="utf-8"))
 
 
 def request_kwargs(request):

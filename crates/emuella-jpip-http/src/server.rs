@@ -223,6 +223,10 @@ enum End {
     Late,
 }
 
+/// Windows does not wake a thread that waits for a connection when another one
+/// shuts it. There a thread looks for itself this often.
+pub(crate) const LOOK: Duration = Duration::from_millis(50);
+
 /// Read what there is, until `deadline`.
 fn read_more(stream: &TcpStream, buffer: &mut Vec<u8>, deadline: Instant) -> Result<(), End> {
     let mut bytes = [0; 4096];
@@ -231,8 +235,16 @@ fn read_more(stream: &TcpStream, buffer: &mut Vec<u8>, deadline: Instant) -> Res
         if left.is_zero() {
             return Err(End::Late);
         }
-        stream.set_read_timeout(Some(left)).map_err(|_| End::Gone)?;
-        match (&mut &*stream).read(&mut bytes) {
+        let wait = if cfg!(windows) { left.min(LOOK) } else { left };
+        stream.set_read_timeout(Some(wait)).map_err(|_| End::Gone)?;
+        let read = if cfg!(windows) {
+            // A read there that ends with its time may lose what comes just then.
+            // This takes nothing, and the read after it does not wait.
+            stream.peek(&mut [0])
+        } else {
+            Ok(1)
+        };
+        match read.and_then(|_| (&mut &*stream).read(&mut bytes)) {
             Ok(0) => return Err(End::Gone),
             Ok(count) => {
                 buffer.extend_from_slice(&bytes[..count]);

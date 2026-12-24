@@ -6,6 +6,7 @@ use crate::{
     limits::ServerLimits,
     names::channel_name,
     plan::{Parts, Wanted},
+    server::LOOK,
     store::{Failure, Planned, Store},
     view::{Answers, Survey, View},
 };
@@ -109,8 +110,7 @@ impl Outlet<'_> {
             if left.is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            self.stream.set_write_timeout(Some(left))?;
-            match (&mut &*self.stream).write(bytes) {
+            match self.some(bytes, left) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(count) => bytes = &bytes[count..],
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -118,6 +118,33 @@ impl Outlet<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Some of `bytes` within `time`.
+    fn some(&self, bytes: &[u8], time: Duration) -> io::Result<usize> {
+        let mut stream = self.stream;
+        if !cfg!(windows) {
+            stream.set_write_timeout(Some(time))?;
+            return stream.write(bytes);
+        }
+        // Another thread may shut the connection, which does not wake this one
+        // there.
+        let start = Instant::now();
+        stream.set_nonblocking(true)?;
+        let written = loop {
+            match stream.write(bytes) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    let left = time.saturating_sub(start.elapsed());
+                    if left.is_zero() {
+                        break Err(error);
+                    }
+                    std::thread::sleep(left.min(LOOK / 10));
+                }
+                written => break written,
+            }
+        };
+        stream.set_nonblocking(false)?;
+        written
     }
 
     /// A response without a body.

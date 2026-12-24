@@ -649,6 +649,20 @@ static EmuellaJ2kJpxFile *jpx_open(const uint8_t *bytes, size_t length,
   return file;
 }
 
+/* All that was written to a temporary file, which this closes. Such a file is
+ * binary, so no line ending changes. */
+static char *jpx_text(FILE *text, size_t *length) {
+  assert(!ferror(text) && fseek(text, 0, SEEK_END) == 0);
+  long end = ftell(text);
+  assert(end > 0 && fseek(text, 0, SEEK_SET) == 0);
+  char *bytes = (char *)malloc((size_t)end);
+  assert(bytes != NULL);
+  assert(fread(bytes, 1, (size_t)end, text) == (size_t)end);
+  assert(fclose(text) == 0);
+  *length = (size_t)end;
+  return bytes;
+}
+
 /* Compare what was written with the answers of the facade. */
 static void jpx_same_text(const char *name, const char *actual, size_t actual_length,
                           const uint8_t *expected, size_t expected_length) {
@@ -673,8 +687,7 @@ static void test_jpx_answers(const char *directory, const char *name) {
   /* The handle owns what it read. */
   free(bytes);
 
-  char *actual = NULL;
-  FILE *text = open_memstream(&actual, &actual_length);
+  FILE *text = tmpfile();
   assert(text != NULL);
   jpx_file(text, file, &info);
   for (size_t index = 0; index < info.codestream_count; ++index)
@@ -688,7 +701,7 @@ static void test_jpx_answers(const char *directory, const char *name) {
     jpx_thread(text, file, thread, NULL);
     jpx_thread(text, file, thread, &icc);
   }
-  assert(fclose(text) == 0);
+  char *actual = jpx_text(text, &actual_length);
   jpx_same_text(name, actual, actual_length, expected, expected_length);
   free(actual);
   free(expected);
@@ -704,11 +717,10 @@ static void test_jpx_many_layers(const char *directory) {
   EmuellaJ2kJpxFile *file = jpx_open(bytes, length, &info);
   free(bytes);
   assert(info.layer_count > UINT32_MAX);
-  char *actual = NULL;
-  FILE *text = open_memstream(&actual, &actual_length);
+  FILE *text = tmpfile();
   assert(text != NULL);
   jpx_layer(text, file, info.layer_count - 1);
-  assert(fclose(text) == 0);
+  char *actual = jpx_text(text, &actual_length);
   jpx_same_text("many_layers", actual, actual_length, expected, expected_length);
   free(actual);
   free(expected);

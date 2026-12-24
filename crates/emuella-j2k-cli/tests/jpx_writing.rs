@@ -666,6 +666,9 @@ fn what_makes_no_file_is_refused_and_leaves_none() {
 }
 
 /// What is said of every layer counts for each of them.
+/// This is for Unix alone: Windows starts no program with more than 32,767
+/// characters, which are too few to ask for so many entries.
+#[cfg(unix)]
 #[test]
 fn a_file_has_a_bounded_number_of_entries() {
     let folder = with_pictures("jpx-write-entries");
