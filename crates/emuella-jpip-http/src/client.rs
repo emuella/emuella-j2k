@@ -52,7 +52,8 @@ pub struct ClientLimits {
     /// For one call of [`Client::fetch`], with every attempt that it makes.
     pub fetch_time: Duration,
     /// How often one call sends its request before a lost connection or session
-    /// is an error.
+    /// is an error. One that is refused only because an earlier session, which
+    /// it was to end, is gone already does not count.
     pub attempts: u32,
     /// Between two attempts, after a lost connection.
     pub pause: Duration,
@@ -129,12 +130,16 @@ pub enum ClientError {
     /// The image is no longer the one that the client holds data of. That data
     /// is gone, and the next request is for the image that is there now.
     Changed,
-    /// The cache has no room for more. [`Client::forget`] empties it.
+    /// The cache has no room for more bytes or data-bins.
+    /// [`Client::forget`] empties it.
     CacheFull,
-    /// The server ended its response before the window was complete, and has
-    /// brought nothing that was not held already. The same request would go on
-    /// like that. A window with fewer data-bins may do, or, if the reason is no
-    /// limit, another try after some time.
+    /// The server ends its responses before the window is complete, and brings
+    /// nothing that was not held already.
+    ///
+    /// The reason is the one that the last response gave. After `Unspecified`
+    /// or `ResponseLimit` another try later may help, since a server that is
+    /// busy may have had no time for the window. After any of them a window
+    /// with fewer data-bins may do.
     Stalled(EndReason),
     /// A limit of [`ClientLimits`] on this was reached.
     Limit(&'static str),
@@ -190,7 +195,8 @@ pub struct Fetched {
     /// Every byte that came for this request, with headers, framing and what
     /// lost connections had brought.
     pub bytes: u64,
-    /// How often the request was sent.
+    /// How often the request was sent, with those that
+    /// [`ClientLimits::attempts`] does not count.
     pub attempts: u32,
 }
 
@@ -219,13 +225,17 @@ struct Progress {
     again: bool,
     /// This call brought something new.
     grew: bool,
-    /// What came since then and was held already, with one for each message that
-    /// had no bytes.
+    /// What came since then and was held already, now or before the client had
+    /// to start from nothing, with one for each message that had no bytes.
     repeated: usize,
     /// The last response had messages.
     any: bool,
-    /// The bytes that were held when this call had to start from nothing.
-    emptied: usize,
+    /// This call had to start from nothing.
+    emptied: bool,
+    /// The most bytes that were held whenever a call for this window had to
+    /// start from nothing. Only what comes beyond them is new, or a server
+    /// whose sessions keep ending could send the same for ever.
+    most: usize,
 }
 
 impl Progress {
@@ -235,10 +245,34 @@ impl Progress {
                 wanted: Some(wanted.clone()),
                 ..Self::default()
             };
+            return;
+        }
+        // The last call may have ended with an error after that.
+        if self.grew {
+            self.repeated = 0;
+        }
+        (self.again, self.grew, self.emptied) = (true, false, false);
+    }
+
+    /// A message with `size` bytes came. `changed` is whether the cache did
+    /// not have all of it, and `held` how many bytes there are now.
+    fn note(&mut self, size: usize, changed: bool, held: usize) {
+        self.any = true;
+        if changed && (self.most == 0 || held > self.most) {
+            self.grew = true;
         } else {
-            (self.again, self.grew, self.emptied) = (true, false, 0);
+            self.repeated = self.repeated.saturating_add(size.max(1));
         }
     }
+}
+
+/// Whether a request that failed is worth sending once more.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Again {
+    No,
+    Yes,
+    /// It is, and that does not count as an attempt.
+    Free,
 }
 
 #[derive(Debug)]
@@ -314,7 +348,12 @@ impl Client {
     /// A server may end a response before the window is complete, and does so
     /// after `len` bytes. The same call then goes on from there. When nothing new
     /// comes any more it is an error, so calls until the window is complete come
-    /// to an end.
+    /// to an end. That does not hold for a `len` of 0, which asks for headers
+    /// alone: such a call never completes a window, and never is that error.
+    ///
+    /// An image without an identifier is held for one session only, and the
+    /// client starts from nothing when that ends. Calls then come to an end too:
+    /// what was held before is new only once.
     ///
     /// # Errors
     /// Every kind but `Url` and `Image`. The client can be used again after any
@@ -323,7 +362,7 @@ impl Client {
         check(wanted).map_err(ClientError::Request)?;
         let deadline = Instant::now() + self.limits.fetch_time;
         let before = self.received;
-        let mut attempts = 1;
+        let (mut attempts, mut counted) = (1, 1);
         self.progress.start(wanted);
         loop {
             let (error, again) = match self.attempt(wanted, deadline) {
@@ -341,13 +380,15 @@ impl Client {
                 Err(fault) => fault,
             };
             let left = deadline.saturating_duration_since(Instant::now());
-            if !again || attempts >= self.limits.attempts || left.is_zero() {
+            let free = again == Again::Free;
+            if again == Again::No || left.is_zero() || !free && counted >= self.limits.attempts {
                 return Err(error);
             }
             if matches!(error, ClientError::Io(_)) {
                 thread::sleep(self.limits.pause.min(left));
             }
             attempts += 1;
+            counted += u32::from(!free);
         }
     }
 
@@ -355,18 +396,19 @@ impl Client {
     /// like this.
     fn is_stalled(&mut self, end: EndReason, len: Option<u64>) -> bool {
         let progress = &mut self.progress;
-        if is_complete(end) || progress.grew {
+        if is_complete(end) {
             progress.repeated = 0;
+            return false;
         }
-        if is_complete(end) || len == Some(0) {
+        if len == Some(0) {
             return false;
         }
         // Without a session or an identifier, each call starts from nothing.
-        if progress.emptied > 0 && self.channel.is_none() {
-            return progress.again && self.cache.bytes() <= progress.emptied;
+        if progress.emptied && self.channel.is_none() {
+            return progress.again && self.cache.bytes() <= progress.most;
         }
         // A server that was not told of everything may send all of it once more.
-        let held = self.cache.bytes() + self.cache.bin_count();
+        let held = self.cache.bytes().max(progress.most) + self.cache.bin_count();
         !progress.grew && (!progress.any || progress.repeated >= held)
     }
 
@@ -479,11 +521,11 @@ impl Client {
         &mut self,
         wanted: &Query,
         deadline: Instant,
-    ) -> Result<(Reply, EndReason), (ClientError, bool)> {
-        let text = self.query(wanted).map_err(|error| (error, false))?;
+    ) -> Result<(Reply, EndReason), (ClientError, Again)> {
+        let text = self.query(wanted).map_err(|error| (error, Again::No))?;
         let connection = match self.connect(deadline) {
             Ok(connection) => connection,
-            Err(error) => return Err((error.into(), true)),
+            Err(error) => return Err((error.into(), Again::Yes)),
         };
         let given_up = self.given_up.take();
         let error = match self.exchange(connection, &text, wanted.len, deadline) {
@@ -493,19 +535,25 @@ impl Client {
         match error {
             // The session is over, or the channel to close was.
             ClientError::Status(503) => {
-                let again = given_up.is_some() || self.channel.is_some();
+                // There is a channel to close only while there is no other, and
+                // it is named in one request, so this comes once for each.
+                let again = match (&given_up, &self.channel) {
+                    (Some(_), _) => Again::Free,
+                    (None, Some(_)) => Again::Yes,
+                    (None, None) => Again::No,
+                };
                 self.give_up();
                 Err((error, again))
             }
             // A request that is refused changes nothing (D.1.4).
             ClientError::Status(_) => {
                 self.given_up = given_up;
-                Err((error, false))
+                Err((error, Again::No))
             }
             _ => {
                 self.give_up();
-                let again = matches!(error, ClientError::Io(_));
-                Err((error, again))
+                let lost = matches!(error, ClientError::Io(_));
+                Err((error, if lost { Again::Yes } else { Again::No }))
             }
         }
     }
@@ -603,7 +651,8 @@ impl Client {
         let progress = &mut self.progress;
         progress.any = false;
         if self.cache.bytes() < held {
-            progress.emptied = progress.emptied.max(held);
+            progress.emptied = true;
+            progress.most = progress.most.max(held);
         }
         if let Some(new) = reply.cnew.as_ref().filter(|_| self.channel.is_none()) {
             self.channel = reachable(new, url);
@@ -631,14 +680,11 @@ impl Client {
                         };
                         let before = known(cache);
                         let result = cache.insert(data);
-                        progress.any = true;
-                        if known(cache) != before {
-                            progress.grew = true;
-                        } else {
-                            progress.repeated = progress.repeated.saturating_add(size.max(1));
-                        }
+                        progress.note(size, known(cache) != before, cache.bytes());
                         if result == Err(emuella_jpip::Error::Limit) {
-                            why = Some(ClientError::CacheFull);
+                            // There was room, so an empty cache is no help.
+                            let what = "the length or the number of pieces of a data-bin";
+                            why = Some(ClientError::Limit(what));
                         }
                         return result;
                     }

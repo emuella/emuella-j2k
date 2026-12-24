@@ -502,10 +502,17 @@ there. With `len` the caller chooses how large a step is.
 Not every window can be completed. This project's server, for one, forgets data-bins
 that its [model of a session](#limits-of-the-server) has no room for, and sends them
 again. So `fetch` ends with `ClientError::Stalled` when a response ends early and
-brings no data, when as much has come again as the client holds and nothing new was
-in it, or when each call for a window starts from nothing and gets no further. A loop
-that calls `fetch` until the window is complete therefore ends. What has come is
-kept, and smaller windows may still be complete.
+brings no data, or when as much has come again as the client holds and nothing new
+was in it. When a server gives no identifier that holds beyond a session, the client
+starts from nothing each time that one ends. It then remembers the most that it held
+for the window, and only what goes beyond that is new. A loop that calls `fetch`
+until the window is complete therefore ends, unless it asks with a `len` of 0, which
+brings no data and completes nothing. What has come is kept, and smaller windows may
+still be complete.
+
+The error has the reason that the last response gave. Reason 7, a limit of the
+response, may also mean that the server was busy and out of time, so another try
+later can help. Reason 255 may stand for a fault that passes.
 
 A client that knows nothing of an image can fetch a query without a window. That
 brings the headers, after which `Client::image_size` has the size.
@@ -523,9 +530,12 @@ the server knows what the client holds. When a connection is lost, or a response
 cannot be read, the client cannot know whether the server took it back or counts
 it as sent. So it gives up the channel, opens another, closes the old one in the
 same request, and says with `model` what it holds. What had arrived is kept, with
-the bytes of a message that broke off, and is not sent again. The same follows when the server says that the session is over.
+the bytes of a message that broke off, and is not sent again. The same follows when
+the server says that the session is over. It may say so once more of the channel to
+close.
 
-One call of `fetch` tries that a few times. It does not try again when the server
+One call of `fetch` sends its request a few times, and does not count one that is
+refused for the channel to close alone. It does not try again when the server
 refuses the request or breaks the rules, as the next answer would be the same.
 
 A server that gives no channel, or one that the client cannot use, is told with each
@@ -572,7 +582,8 @@ without a reason, has bytes after its last message, or contradicts what is held.
 
 Finding the address of a host is the system's work, and the client cannot limit its
 time. When the cache is full, `fetch` ends with an error and drops nothing.
-`Client::forget` empties it. The memory behind a data-bin that came in several
+`Client::forget` empties it. A data-bin that is too long, or in too many separate
+runs, is an error of its own, since an empty cache would not change that. The memory behind a data-bin that came in several
 messages may be up to twice its bytes.
 
 ## Limits
@@ -758,7 +769,8 @@ interface:
   and each limit;
 - random changes to a request, after which the server still answers;
 - a stop while clients are idle, are half-way through a request, wait or do not
-  read, and while the packets of many tiles are looked up.
+  read, and while the packets of many tiles are looked up;
+- a time limit that comes when a request has already closed a channel.
 
 The tests of the client use that server, a relay on the loopback interface that
 breaks connections, and servers with a script:
@@ -770,7 +782,8 @@ breaks connections, and servers with a script:
 - a connection that breaks after each byte of a response, after which nothing that
   came is sent again but headers;
 - sessions that expire, idle connections that are closed, servers without sessions,
-  an image that changes, channels at other places, and windows that never complete;
+  an image that changes, channels at other places, windows that never complete, and
+  sessions without an identifier that end again and again;
 - responses in every framing that are right, and in many that are not, servers that
   stop or send a byte now and then, and each limit;
 - a sound response with one bit changed, at places all over it, which gives a
