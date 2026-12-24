@@ -46,6 +46,8 @@ mod one_direction;
 mod point_stage;
 mod reuse;
 mod threads;
+#[cfg(feature = "std")]
+mod tile_queue;
 
 use crate::part2::component_transform::{
     self, CodedPlanes, ComponentTransforms, MAX_COMPONENT_TRANSFORM_OPERATIONS, Selections,
@@ -68,6 +70,8 @@ pub(crate) use reuse::SourceReuse;
 pub use reuse::{GENERAL_PART1_RETAINED_PLAN_BYTES, GENERAL_PART1_RETAINED_WORKSPACE_BYTES};
 use reuse::{PlanKey, Pooled, Scratch, TilePlan};
 use threads::{Level, Shared, Threads};
+#[cfg(feature = "std")]
+use tile_queue::TileQueue;
 
 #[cfg(test)]
 std::thread_local! {
@@ -76,6 +80,9 @@ std::thread_local! {
     static DECODED_TILES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     pub(crate) static DECODED_TILE_INDICES: core::cell::RefCell<Vec<u16>> =
         const { core::cell::RefCell::new(Vec::new()) };
+    /// Tiles whose packet state this thread counted.
+    #[cfg(feature = "std")]
+    static COUNTED_TILES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     /// Packets whose headers a decode on this thread parsed.
     pub(crate) static PARSED_PACKETS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     static DECODED_CODE_BLOCKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
@@ -993,7 +1000,7 @@ pub(crate) fn decode_admitted_controlled_into(
         masks: tiles.masks,
         stop: &stop,
         selections: &resolved.selections,
-        selected: &resolved.selected,
+        selected: &resolved.outputs,
         request,
         region: resolved.region,
         reuse: TileReuse {
@@ -2661,7 +2668,7 @@ fn decode_admitted_with_work(
         masks: tiles.masks,
         stop,
         selections: &selections,
-        selected: &selected,
+        selected: &outputs,
         request,
         region,
         reuse,
@@ -2679,12 +2686,24 @@ fn decode_admitted_with_work(
     decoded
         .try_reserve_exact(selected.len())
         .map_err(|_| CodestreamError::SizeOverflow)?;
-    for (position, index) in selected.iter().enumerate() {
+    // How often the request still names each component.
+    let mut wanted = Vec::new();
+    wanted
+        .try_reserve_exact(outputs.len())
+        .map_err(|_| CodestreamError::SizeOverflow)?;
+    wanted.resize(outputs.len(), 0_usize);
+    for index in &selected {
         let slot = outputs
             .binary_search(index)
             .map_err(|_| CodestreamError::SizeOverflow)?;
-        let repeated = selected[position + 1..].contains(index);
-        let plane = if repeated {
+        wanted[slot] += 1;
+    }
+    for index in &selected {
+        let slot = outputs
+            .binary_search(index)
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        wanted[slot] -= 1;
+        let plane = if wanted[slot] > 0 {
             planes[slot].clone()
         } else {
             planes[slot].take()
@@ -2709,13 +2728,14 @@ fn decode_admitted_with_work(
     ))
 }
 
-/// Where `samples` holds component `index`: at `slot` where a tile returns the
-/// components of a request in their order, which may be many.
+/// Where `samples`, which a tile returns in the order of their components,
+/// hold component `index`: at `slot` where they are those of the request, which
+/// may be many.
 fn component_position(samples: &[(u16, Vec<u8>)], slot: usize, index: u16) -> Option<usize> {
     if samples.get(slot).is_some_and(|(held, _)| *held == index) {
         return Some(slot);
     }
-    samples.iter().position(|(held, _)| *held == index)
+    samples.binary_search_by_key(&index, |(held, _)| *held).ok()
 }
 
 /// An output plane of `len` zero bytes.
@@ -2867,6 +2887,19 @@ impl<'a, 'b> TargetRows<'a, 'b> {
                 });
             }
         }
+        // Where the request names each component, by component.
+        let mut positions = Vec::new();
+        positions
+            .try_reserve_exact(resolved.selected.len())
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        positions.extend(
+            resolved
+                .selected
+                .iter()
+                .enumerate()
+                .map(|(at, index)| (*index, at)),
+        );
+        positions.sort_unstable();
         let mut target = self;
         for tile_rows in &rows {
             let index = resolved.outputs[tile_rows.slot];
@@ -2875,10 +2908,11 @@ impl<'a, 'b> TargetRows<'a, 'b> {
                 .get(usize::from(index))
                 .ok_or(CodestreamError::SizeOverflow)?;
             let sample = sample_bytes(component);
-            for (position, selected) in resolved.selected.iter().enumerate() {
-                if *selected != index {
-                    continue;
-                }
+            let first = positions.partition_point(|(named, _)| *named < index);
+            let named = positions[first..]
+                .iter()
+                .take_while(|(named, _)| *named == index);
+            for &(_, position) in named {
                 match &mut target {
                     Self::Planes(planes) => {
                         let plane = planes
@@ -3183,6 +3217,7 @@ struct TileDecode<'a> {
     masks: Option<&'a VisualMasks>,
     selections: &'a Selections,
     stop: &'a Stop<'a>,
+    /// The components of the request, sorted and each once.
     selected: &'a [u16],
     request: GeneralPart1Request<'a>,
     region: ReferenceGridRect,
@@ -3198,7 +3233,8 @@ struct TileReuse<'a> {
     storage: Option<&'a SourceReuse>,
 }
 
-/// One tile's samples, by component, and the work of decoding them.
+/// One tile's samples, in the order of their components, and the work of
+/// decoding them.
 type TileSamples = (Vec<(u16, Vec<u8>)>, GeneralPart1Work);
 
 impl TileDecode<'_> {
@@ -3214,9 +3250,10 @@ impl TileDecode<'_> {
     /// Each worker holds one tile's working set at a time, and
     /// [`Self::worker_limit`] holds the whole coefficient planes of the tiles
     /// decoded at once to [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`]; a
-    /// tile that holds bands instead holds no more than them. It holds the
-    /// state of their packets, which each tile keeps while they are parsed,
-    /// to the bound of one tile, `packet_state::MAX_PACKET_STATE_BYTES`. A
+    /// tile that holds bands instead holds no more than them. [`TileQueue`]
+    /// holds the state of their packets, which each tile keeps while they are
+    /// parsed, to the bound of one tile,
+    /// `packet_state::MAX_PACKET_STATE_BYTES`. A
     /// tile whose whole planes exceed the bound is decoded with no other, and
     /// holds the bands of one component's window at a time, within
     /// [`MAX_GENERAL_PART1_WINDOW_SAMPLES`]. Beyond that a tile worker adds
@@ -3247,7 +3284,7 @@ impl TileDecode<'_> {
         let scope = CodestreamPacketScope::new(self.input, self.codestream, None);
         #[cfg(feature = "std")]
         if tiles.len() > 1 {
-            let workers = threads.acquire(self.worker_limit(&scope, threads, tiles)? - 1);
+            let workers = threads.acquire(self.worker_limit(tiles)? - 1);
             if workers > 0 {
                 return self.run_threaded(&scope, tiles, threads, workers, stitch);
             }
@@ -3259,44 +3296,26 @@ impl TileDecode<'_> {
         Ok(())
     }
 
-    /// The most of `tiles`, at least one, to decode at once, so that the
-    /// whole coefficient planes held at once stay within
-    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`] and the state of their
-    /// packets within `packet_state::MAX_PACKET_STATE_BYTES`. A tile whose
-    /// plan a source has kept parses no packets, but counts all the same.
-    /// Packet state is counted only where `threads` has a thread for another
-    /// tile.
+    /// The packet state that a decode of `tile` holds.
     #[cfg(feature = "std")]
-    fn worker_limit(
-        &self,
-        scope: &CodestreamPacketScope<'_>,
-        threads: &Threads,
-        tiles: &[GeneralPart1Tile],
-    ) -> Result<usize> {
-        let limit = self.plane_worker_limit(tiles)?;
-        if limit == 1 || !threads.any_spare() {
-            return Ok(limit);
-        }
+    fn packet_state(&self, scope: &CodestreamPacketScope<'_>, tile: TileRect) -> u64 {
+        #[cfg(test)]
+        COUNTED_TILES.with(|tiles| tiles.set(tiles.get() + 1));
         let siz = &self.codestream.siz;
-        Ok(limit.min(super::packet_state::tile_workers(
-            siz,
-            tiles.iter().map(|tile| tile.rect),
-            |tile| {
-                // A decode told to stop counts no further, and stops at its
-                // first tile.
-                self.stop.check()?;
-                let state = &scope.effective_headers()?.state;
-                Ok((
-                    tile_component_styles(state, siz.component_count(), tile.tile_index)?,
-                    TileDecompositions::new(state.decompositions.as_ref(), tile.tile_index),
-                ))
-            },
-        )))
+        let structure = scope.effective_headers().and_then(|headers| {
+            Ok((
+                tile_component_styles(&headers.state, siz.component_count(), tile.tile_index)?,
+                TileDecompositions::new(headers.state.decompositions.as_ref(), tile.tile_index),
+            ))
+        });
+        super::packet_state::held_by_tile(siz, tile, structure)
     }
 
-    /// The part of [`Self::worker_limit`] that the coefficient planes set.
+    /// The most of `tiles`, at least one, to decode at once, so that the
+    /// whole coefficient planes held at once stay within
+    /// [`MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES`].
     #[cfg(feature = "std")]
-    fn plane_worker_limit(&self, tiles: &[GeneralPart1Tile]) -> Result<usize> {
+    fn worker_limit(&self, tiles: &[GeneralPart1Tile]) -> Result<usize> {
         let (mut total, mut largest) = (0_u64, 1_u64);
         for tile in tiles {
             let samples = weighted_decode_samples(
@@ -3347,39 +3366,31 @@ impl TileDecode<'_> {
         workers: usize,
         stitch: impl FnMut(GeneralPart1Tile, TileSamples) -> Result<()> + Send,
     ) -> Result<()> {
-        use core::sync::atomic::AtomicUsize;
         use std::sync::{Mutex, PoisonError};
 
         let stitch = Mutex::new(stitch);
-        // Tiles are taken in order. After a failure no worker takes a tile
-        // beyond the earliest failing one, but every tile before it is still
-        // decoded, so the earliest failure in `tiles` order is the one found.
-        let next = AtomicUsize::new(0);
-        let earliest_failure = AtomicUsize::new(usize::MAX);
-        let failure = Mutex::new(None::<(usize, CodestreamError)>);
+        let queue = TileQueue::new(tiles.len(), super::packet_state::MAX_PACKET_STATE_BYTES);
+        // Each worker counts the packet state of the tiles that it takes, so
+        // that the count is shared as the tiles are and ends where they do. A
+        // tile whose plan a source has kept parses no packets, but counts all
+        // the same.
+        let decode = |packets: &CodestreamPacketScope<'_>, position: usize| {
+            self.stop.check()?;
+            let tile = tiles[position];
+            let Some(held) = queue.hold(position, self.packet_state(packets, tile.rect)) else {
+                return Ok(false);
+            };
+            let samples = self.tile(packets, threads, tile)?;
+            drop(held);
+            (stitch.lock().unwrap_or_else(PoisonError::into_inner))(tile, samples)?;
+            Ok(true)
+        };
         let work = |packets: &CodestreamPacketScope<'_>| {
-            loop {
-                let position = next.fetch_add(1, Ordering::SeqCst);
-                if position >= tiles.len() || position > earliest_failure.load(Ordering::SeqCst) {
-                    break;
-                }
-                let tile = tiles[position];
-                let result = self
-                    .stop
-                    .check()
-                    .and_then(|()| self.tile(packets, threads, tile))
-                    .and_then(|samples| {
-                        (stitch.lock().unwrap_or_else(PoisonError::into_inner))(tile, samples)
-                    });
-                if let Err(error) = result {
-                    let mut failure = failure.lock().unwrap_or_else(PoisonError::into_inner);
-                    if failure
-                        .as_ref()
-                        .is_none_or(|(earliest, _)| position < *earliest)
-                    {
-                        *failure = Some((position, error));
-                    }
-                    earliest_failure.fetch_min(position, Ordering::SeqCst);
+            while let Some(position) = queue.take() {
+                match decode(packets, position) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(error) => queue.fail(position, error),
                 }
             }
         };
@@ -3395,8 +3406,9 @@ impl TileDecode<'_> {
             // operating system refuses only lowers the parallelism: no
             // further thread is requested and the workers already running,
             // with the calling thread, take every tile. A worker that finds
-            // no tile left returns its thread at once, so that the workers
-            // still decoding may share their tiles' work on it.
+            // no tile left, or whose tile went back, returns its thread at
+            // once, so that the workers still decoding may share their tiles'
+            // work on it.
             for started in 0..workers {
                 if !threads.spawn_returning(threads_scope, work_alone) {
                     threads.release(workers - started);
@@ -3404,11 +3416,9 @@ impl TileDecode<'_> {
                 }
             }
             work(scope);
+            threads.release_caller();
         });
-        match failure.into_inner().unwrap_or_else(PoisonError::into_inner) {
-            Some((_, error)) => Err(error),
-            None => Ok(()),
-        }
+        queue.finish()
     }
 
     fn tile(
@@ -3518,10 +3528,11 @@ impl SourceTilePayload {
     }
 }
 
-/// Decode one tile and return the packed samples of each distinct selected
-/// component at the requested resolution inside `region`'s projection, in
-/// the order [`ReducedWindow::placement`] places them, with the work of
-/// decoding them. Each component keeps its own effective coding style,
+/// Decode one tile and return the packed samples of each component of
+/// `selected`, which is sorted and holds each once, at the requested
+/// resolution inside `region`'s projection, in the order
+/// [`ReducedWindow::placement`] places them, with the work of decoding them.
+/// Each component keeps its own effective coding style,
 /// quantisation and Maxshift value. A tile whose plan `reuse` kept
 /// for this request's layers and components takes its coding styles,
 /// topologies and code-block contributions from that plan; it still reads
@@ -3824,7 +3835,7 @@ fn decode_tile(
                 && component.bits_per_sample <= MAX_NARROW_PRECISION
                 && array_transform.is_none()
                 && offset(*index).is_none()
-                && selected.contains(index)
+                && selected.binary_search(index).is_ok()
                 && !(component_transform && decode_set.starts_with(&[0, 1, 2]) && slot < 3),
         );
     }
@@ -3913,7 +3924,7 @@ fn decode_tile(
     }
 
     if let Some(transform) = array_transform {
-        let samples = transform.apply(
+        let mut samples = transform.apply(
             CodedPlanes {
                 reversible: &reversible,
                 irreversible: &wide,
@@ -3941,6 +3952,7 @@ fn decode_tile(
                 reuse.give_plane::<f64>(plane);
             }
         }
+        samples.sort_unstable_by_key(|(index, _)| *index);
         return Ok((samples, work));
     }
 
@@ -3970,7 +3982,7 @@ fn decode_tile(
         .zip(packed.drain(..))
         .rev()
     {
-        if selected.contains(index) {
+        if selected.binary_search(index).is_ok() {
             let component = siz
                 .components
                 .get(usize::from(*index))
@@ -4012,6 +4024,7 @@ fn decode_tile(
         }
         release(reversible, irreversible, wide);
     }
+    samples.reverse();
     Ok((samples, work))
 }
 
@@ -11242,26 +11255,25 @@ mod tests {
         ] {
             let bytes = large_headers(tile, 2, formats);
             let selected = (0..formats.len() as u16).collect::<Vec<_>>();
-            let limit = worker_limit(&bytes, &selected, GeneralPart1Request::default(), 4);
+            let (limit, _) = held_at_once(&bytes, &selected, GeneralPart1Request::default());
             assert_eq!(limit, expected, "{tile} {formats:?}");
         }
     }
 
-    /// The most of a codestream's tiles that decode at once for `request` on
-    /// `threads` threads.
-    fn worker_limit(
+    /// The most of a codestream's tiles whose planes decode at once for
+    /// `request`, and the packet state that each tile holds.
+    fn held_at_once(
         bytes: &[u8],
         selected: &[u16],
         request: GeneralPart1Request<'_>,
-        threads: usize,
-    ) -> usize {
+    ) -> (usize, Vec<u64>) {
         let source = crate::GeneralPart1Source::open(
             crate::source::SliceSource::new(bytes),
             crate::Part1SourceIndexLimits::default(),
         )
         .unwrap();
         let (bytes, parsed) = (source.header_bytes(), source.codestream());
-        TileDecode {
+        let decode = TileDecode {
             input: bytes,
             codestream: parsed,
             payloads: TilePayloads::Input,
@@ -11276,41 +11288,133 @@ mod tests {
             request,
             region: parsed.siz.image_reference_rect().unwrap(),
             reuse: TileReuse::default(),
-        }
-        .worker_limit(
-            &CodestreamPacketScope::new(bytes, parsed, None),
-            &Threads::new(threads),
-            &source.admission().tiles,
+        };
+        let scope = CodestreamPacketScope::new(bytes, parsed, None);
+        let tiles = &source.admission().tiles;
+        let state = |tile: &GeneralPart1Tile| decode.packet_state(&scope, tile.rect);
+        (
+            decode.worker_limit(tiles).unwrap(),
+            tiles.iter().map(state).collect(),
         )
-        .unwrap()
     }
 
-    /// The packet state of the tiles decoded at once also limits them. It
-    /// covers every component of a tile, whatever the request selects and
-    /// however small its planes are.
+    /// The packet state of a tile covers every component of it, whatever the
+    /// request selects and however small its planes are.
     #[test]
-    fn packet_state_lowers_the_tile_workers() {
+    fn packet_state_covers_every_component_of_a_tile() {
+        let bound = crate::packet_state::MAX_PACKET_STATE_BYTES;
         let request = GeneralPart1Request {
             discard_levels: 1,
             ..GeneralPart1Request::default()
         };
+        // How many tiles hold no more than the bound together.
         for (blocks, components, expected) in [(6, 1, 4), (6, 12, 4), (2, 1, 4), (2, 12, 1)] {
             let mut bytes = large_headers(8192, 2, &vec![(8, false); components]);
             let cod = first_marker(&bytes, 0xff52);
             bytes[cod + 10..cod + 12].fill(blocks - 2);
+            let (limit, states) = held_at_once(&bytes, &[0], request);
+            assert_eq!((limit, states.len()), (4, 4));
+            assert_eq!(states, [states[0]; 4]);
             assert_eq!(
-                worker_limit(&bytes, &[0], request, 4),
+                (bound / states[0]).min(4),
                 expected,
                 "{blocks} {components}"
             );
-            // One thread decodes one tile at a time without a limit.
-            assert_eq!(worker_limit(&bytes, &[0], request, 1), 4);
         }
         // With the sub-bands of Part 1 the last tiles would take a sixteenth,
         // and decode at once.
         for (components, expected) in [(100, 4), (2000, 2), (4000, 1)] {
             let bytes = crate::part2::decomposition::tests::empty_tiles(4, components, false);
-            assert_eq!(worker_limit(&bytes, &[0], request, 4), expected);
+            let (limit, states) = held_at_once(&bytes, &[0], request);
+            assert_eq!(limit, 4);
+            let largest = states.iter().max().unwrap();
+            assert_eq!((bound / largest).min(4), expected, "{components}");
+        }
+    }
+
+    /// No thread counts the packet state of tiles that others decode, and one
+    /// thread, which holds one tile at a time, counts none.
+    #[test]
+    fn a_thread_counts_the_packet_state_of_the_tiles_it_takes() {
+        let mut spec = SyntheticSpec::new(128, 128);
+        spec.tile_size = Some((4, 4));
+        spec.decomposition_levels = 1;
+        let bytes = encode(&spec, &components(&spec, &[(8, false)]));
+        let parsed = parse(&bytes).unwrap();
+        let admission = plan_general_part1_codestream(&bytes, &parsed).unwrap();
+        let mut images = Vec::new();
+        for threads in [1, 2, 4] {
+            DECODED_TILES.with(|tiles| tiles.set(0));
+            COUNTED_TILES.with(|tiles| tiles.set(0));
+            let image = decode_general_part1_controlled(
+                &bytes,
+                &parsed,
+                &admission,
+                GeneralPart1Request::default(),
+                GeneralPart1Control::default().with_threads(threads),
+            );
+            images.push(image.unwrap().unwrap());
+            let decoded = DECODED_TILES.with(core::cell::Cell::get);
+            let counted = COUNTED_TILES.with(core::cell::Cell::get);
+            assert_eq!(counted, if threads == 1 { 0 } else { decoded });
+        }
+        assert_eq!(images[1..], [images[0].clone(), images[0].clone()]);
+    }
+
+    /// A decode does not look through the components of a request for each
+    /// component and packet, of which a tile may hold very many. The request
+    /// names the components from the last to the first, and then two again.
+    #[test]
+    fn very_many_components_decode_in_the_order_of_the_request() {
+        use crate::general_encode;
+
+        const COMPONENTS: u16 = 16_384;
+        const TILES: usize = 2;
+        let sample = |component: u16, tile: usize| (usize::from(component) * 7 + tile * 31) as u8;
+        let planes = (0..COMPONENTS)
+            .map(|component| core::array::from_fn(|tile| sample(component, tile)))
+            .collect::<Vec<[u8; TILES]>>();
+        let parts = planes
+            .iter()
+            .map(|plane| general_encode::GeneralEncodeComponent::new(8, false, plane, TILES))
+            .collect::<Vec<_>>();
+        let bytes = general_encode::encode_with_markers(
+            &general_encode::GeneralEncodeImage::new(TILES as u32, 1, &parts),
+            &general_encode::GeneralEncodeOptions::default()
+                .with_decomposition_levels(0)
+                .with_component_transform(false)
+                .with_tile_size(1, 1),
+            &general_encode::GeneralEncodeMarkers {
+                quality_layers: general_encode::GeneralEncodeLayers::Passes(&[255; 12]),
+                ..general_encode::GeneralEncodeMarkers::default()
+            },
+        )
+        .unwrap();
+        let parsed = parse(&bytes).unwrap();
+        let admission = plan_general_part1_codestream(&bytes, &parsed).unwrap();
+        let mut named = (0..COMPONENTS).rev().collect::<Vec<_>>();
+        named.extend([5, 9000]);
+        for threads in [1, 2] {
+            let decoded = decode_general_part1_controlled(
+                &bytes,
+                &parsed,
+                &admission,
+                GeneralPart1Request {
+                    components: Some(&named),
+                    ..GeneralPart1Request::default()
+                },
+                GeneralPart1Control::default().with_threads(threads),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(decoded.components.len(), named.len());
+            for (component, plane) in named.iter().zip(&decoded.components) {
+                assert_eq!(
+                    plane.samples,
+                    planes[usize::from(*component)],
+                    "{component}"
+                );
+            }
         }
     }
 

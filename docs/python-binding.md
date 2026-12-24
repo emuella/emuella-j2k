@@ -143,10 +143,10 @@ window = decoder.decode(mode="rendered", region=(40_000, 25_000, 1024, 1024))
 Requests take all the arguments of `Decoder`, with one difference: component
 requests are served as `SourceDecoder` serves them. Opening reads the headers of
 the file's boxes, the contents of those that describe the image and the headers
-of the codestream, and passes over the rest. `max_boxes` and `max_bytes` limit
-the first two and raise `ResourceLimitError`; lower `max_bytes`, which is 256 MiB,
-for a file that is not trusted, because the boxes within those contents can take
-many times their length in memory. The facade's
+of the codestream, and passes over the rest. `max_boxes`, which is 65,536, counts
+the boxes at the top level of the file and directly in its JP2 Header box, and the
+compatible brands in its File Type box. `max_bytes`, which is 256 MiB, counts the
+contents that are read. More than either raises `ResourceLimitError`. The facade's
 [files read on demand](jp2-presentation.md#files-read-on-demand) says what is
 refused at another time than in memory.
 
@@ -170,7 +170,10 @@ does not read the codestream.
 
 `read_source_file_metadata(source, max_boxes=None, max_bytes=None)` returns the
 same from a path or a file object, as `SourceFileDecoder` takes them, and passes
-over the contents of every other box but those that describe the image.
+over the contents of every other box but those that describe the image. Its
+limits count what those of `SourceFileDecoder` count, whether or not a box is
+returned, and `max_bytes` also counts the contents of the metadata boxes. Those of
+`read_file_metadata` count the boxes that it returns alone.
 
 ```python
 for found in emuella_j2k.read_file_metadata(data):
@@ -407,7 +410,7 @@ Every parameter of `Encoder` is a keyword argument:
 | `comments` | `[]` | a `str` for text, which ISO/IEC 8859-15 must hold, and `bytes` for binary data |
 | `layers` | `None` | one layer, or a kind and a number for each layer |
 | `profile` | `None` | `("cinema_2k", (frames, seconds))` or `("cinema_4k", (frames, seconds))`, such as `(24, 1)` or `(24000, 1001)` |
-| `max_threads`, `max_working_bytes`, `max_output_bytes` | `None` | the facade's limits, of which the defaults set none on storage |
+| `max_threads`, `max_working_bytes`, `max_output_bytes` | `None` | the facade's limits, of which the defaults set none on storage; comments that alone need more output bytes are refused before any is copied |
 
 The kinds of `layers` are `"passes"`, `"bytes"`, `"millibits_per_sample"` and
 `"psnr_millidecibels"`, as `("bytes", [20_000, 80_000, None])`. `None` stands

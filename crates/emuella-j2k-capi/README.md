@@ -193,8 +193,9 @@ differences:
 
 - the source must stay valid and unchanged until the decoder is destroyed, and
   concurrent requests may call its callback concurrently;
-- `EmuellaJ2kBoxLimitsV0` limits the boxes in the file and the bytes kept of
-  their contents, and `EmuellaJ2kSourceIndexOptionsV0` the headers of the
+- `EmuellaJ2kBoxLimitsV0` limits the boxes in the file, with those in its JP2
+  Header box and the compatible brands of its File Type box, and the bytes kept
+  of their contents. `EmuellaJ2kSourceIndexOptionsV0` limits the headers of the
   codestream. Null sets the facade's defaults for either. Too many boxes or bytes fail
   with `EMUELLA_J2K_STATUS_RESOURCE_LIMIT`;
 - a file whose codestream the general decoder does not admit is refused here,

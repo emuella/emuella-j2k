@@ -55,7 +55,8 @@ fn read_file_metadata<'py>(
 
 /// `read_file_metadata` of a file that is a path, or a binary file object with
 /// `seek`, `tell` and `read`, without reading its codestream or any other box
-/// that is not needed.
+/// that is not needed. `max_boxes` counts the file's boxes, those in its JP2
+/// Header box and its compatible brands, whether or not they are returned.
 #[pyfunction]
 #[pyo3(signature = (source, *, max_boxes=None, max_bytes=None))]
 fn read_source_file_metadata<'py>(
