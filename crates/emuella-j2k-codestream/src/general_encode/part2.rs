@@ -1,7 +1,7 @@
 //! The extensions of ISO/IEC 15444-2 that the encoder writes: point
-//! transforms (Annex K), DC offsets (Annex B), deadzone adjustments (Annex C)
-//! and trellis coded quantisation (Annex D), whose quantiser is in
-//! `trellis.rs`.
+//! transforms (Annex K), DC offsets (Annex B), deadzone adjustments (Annex C),
+//! trellis coded quantisation (Annex D), whose quantiser is in `trellis.rs`,
+//! and component decorrelation (Annex J), which is in `arrays.rs`.
 //!
 //! [`GeneralEncodePart2`] is what a caller asks for. [`Coded`] is what it
 //! makes of one component: the depth that SIZ declares and that everything
@@ -16,9 +16,10 @@ use alloc::vec::Vec;
 use core::mem::size_of;
 
 use super::{
-    Execution, GeneralEncodeComponent, GeneralEncodeError, GeneralEncodeImage, GeneralEncodeLayers,
-    GeneralEncodeOptions, GeneralEncodeQuantization, MAX_PRECISION, Orientation, Result, Steps,
-    band_index, check_limit, invalid, numbered, put_u16, put_u32, reserve,
+    Execution, GeneralEncodeComponent, GeneralEncodeComponentStage, GeneralEncodeError,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeOptions, GeneralEncodeQuantization,
+    MAX_PRECISION, Orientation, Result, Steps, band_index, check_limit, invalid, numbered, put_u16,
+    put_u32, reserve,
 };
 use crate::part2::Part2ComponentDepth;
 use crate::part2::point_transform::{Curve, PointFunction};
@@ -30,6 +31,7 @@ const PART2: u16 = 1 << 15;
 const VARIABLE_DC_OFFSET: u16 = 1;
 const VARIABLE_SCALAR_QUANTISATION: u16 = 1 << 1;
 const TRELLIS_CODED_QUANTISATION: u16 = 1 << 2;
+const MULTIPLE_COMPONENT_TRANSFORMS: u16 = 1 << 8;
 const NON_LINEAR_TRANSFORM: u16 = 1 << 9;
 
 /// The widest samples that a point transform takes, as the decoder returns.
@@ -63,6 +65,19 @@ pub struct GeneralEncodePart2<'a> {
     /// What each component uses, in component order, or none if no component
     /// uses any.
     pub components: &'a [GeneralEncodePart2Component<'a>],
+    /// The stages in which a decoder makes the image's components from those of
+    /// the codestream, the first one first, or none where they are the same
+    /// (Annex J). Without them every component is one of both.
+    ///
+    /// The encoder codes the components that these stages make the image of,
+    /// or the nearest to it by least squares where there are fewer. Codestream
+    /// component `i` takes its quantisation, guard bits, coding and region from
+    /// component `i` of the image, and its deadzone and trellis from entry `i`
+    /// of [`components`](Self::components). [`component_depths`] tells the
+    /// depths that its steps are relative to.
+    ///
+    /// [`component_depths`]: super::component_depths
+    pub component_stages: &'a [GeneralEncodeComponentStage<'a>],
 }
 
 impl<'a> GeneralEncodePart2<'a> {
@@ -80,6 +95,16 @@ impl<'a> GeneralEncodePart2<'a> {
         components: &'a [GeneralEncodePart2Component<'a>],
     ) -> Self {
         self.components = components;
+        self
+    }
+
+    /// Returns these extensions with `component_stages` replaced.
+    #[must_use]
+    pub const fn with_component_stages(
+        mut self,
+        component_stages: &'a [GeneralEncodeComponentStage<'a>],
+    ) -> Self {
+        self.component_stages = component_stages;
         self
     }
 
@@ -105,6 +130,9 @@ impl<'a> GeneralEncodePart2<'a> {
             if component.point_transform != GeneralEncodePointTransform::None {
                 used |= NON_LINEAR_TRANSFORM;
             }
+        }
+        if !self.component_stages.is_empty() {
+            used |= MULTIPLE_COMPONENT_TRANSFORMS;
         }
         if used == 0 { 0 } else { PART2 | used }
     }
@@ -431,7 +459,7 @@ pub enum GeneralEncodeDeadzone<'a> {
 impl GeneralEncodeDeadzone<'_> {
     /// Whether any adjustment is other than zero. Where none is, the segments
     /// of Part 1 say all that there is to say (C.1, PDF page 55).
-    fn is_used(&self) -> bool {
+    pub(super) fn is_used(&self) -> bool {
         match self {
             Self::Standard => false,
             Self::Derived(adjustment) => *adjustment != 0,
@@ -626,6 +654,25 @@ impl<'a> GeneralEncodePart2<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// Check the point transform of one component alone, as [`check`](Self::check)
+    /// does.
+    pub(super) fn check_point_transform(
+        &self,
+        index: u16,
+        image: &GeneralEncodeImage<'_>,
+    ) -> Result<()> {
+        let coded = self.alone(index, image);
+        let refused = |(parameter, message)| GeneralEncodeError::InvalidParameter {
+            parameter,
+            component: Some(index),
+            message,
+        };
+        if let Some(component) = image.components.get(usize::from(index)) {
+            check_point_transform(&coded, component).map_err(refused)?;
+        }
+        check_curve(&coded).map_err(|message| refused(("point_transform", message)))
     }
 
     /// Working bytes for the table that transforms the `samples` samples that

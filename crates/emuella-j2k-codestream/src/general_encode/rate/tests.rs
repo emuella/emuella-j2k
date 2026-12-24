@@ -139,11 +139,12 @@ pub(crate) fn with_encoder<T>(
     let execution = Execution::unlimited();
     let grid = check_grid(image, options).unwrap();
     let layers = markers.quality_layers.checked().unwrap();
-    let demand = Demand::new(image, options, markers, &layers, &grid, &execution).unwrap();
+    let demand = Demand::new(image, options, markers, None, &layers, &grid, &execution).unwrap();
     let encoder = Encoder {
         image,
         options,
         markers,
+        arrays: None,
         layers: &layers,
         grid: &grid,
         execution: &execution,
@@ -544,11 +545,12 @@ fn planning_can_be_stopped() {
     let grid = check_grid(&image, &options).unwrap();
     let plan = |allowed: usize| {
         execution.checks.store(allowed, Ordering::Relaxed);
-        let demand = Demand::new(&image, &options, &markers, &layers, &grid, &execution)?;
+        let demand = Demand::new(&image, &options, &markers, None, &layers, &grid, &execution)?;
         let encoder = Encoder {
             image: &image,
             options: &options,
             markers: &markers,
+            arrays: None,
             layers: &layers,
             grid: &grid,
             execution: &execution,
