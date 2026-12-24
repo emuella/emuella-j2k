@@ -1675,7 +1675,7 @@ unsafe fn inverse_reversible_5_3_even_first_low_neon(
         low += 1;
     }
     let mut high = 0;
-    while high + 4 <= band_samples - 1 {
+    while high + 4 < band_samples {
         let highs = unsafe { vld1q_s32(read.add(band_samples + high)) };
         let left = unsafe { vld1q_s32(read.add(high)) };
         let right = unsafe { vld1q_s32(read.add(high + 1)) };
