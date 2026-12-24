@@ -236,10 +236,12 @@ def main(make, description: str) -> int:
     return 0
 
 
-def evidence_directory(chosen: Path | None, product: str) -> Path:
+def evidence_directory(chosen: Path | None, product: str, *more: list[object]) -> Path:
+    """Where the evidence goes, with the versions of the tools that make the package."""
     evidence = chosen or ROOT / "target/release-evidence" / product
     evidence.mkdir(parents=True, exist_ok=True)
-    tools = [answer([tool, "--version"], cwd=ROOT) for tool in ("rustc", "cargo")]
+    commands: list[list[object]] = [["rustc"], ["cargo"], *more]
+    tools = [answer([*command, "--version"], cwd=ROOT) for command in commands]
     (evidence / "tool-versions.txt").write_text(
         "\n".join([f"Python {sys.version}", *tools, ""]), encoding="utf-8"
     )

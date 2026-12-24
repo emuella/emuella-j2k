@@ -20,7 +20,10 @@ sys.dont_write_bytecode = True
 import release_bundle as release  # noqa: E402
 
 CRATE = release.ROOT / "crates/emuella-j2k-python"
-EXTENSION = "emuella_j2k.dll" if release.WINDOWS else "libemuella_j2k.so"
+# What Cargo calls the extension depends on the system.
+EXTENSION = {"win32": "emuella_j2k.dll", "darwin": "libemuella_j2k.dylib"}.get(
+    sys.platform, "libemuella_j2k.so"
+)
 MEMBER = f"emuella_j2k/emuella_j2k{sysconfig.get_config_var('EXT_SUFFIX')}"
 PIP = ["-m", "pip", "--disable-pip-version-check"]
 # Names the package that the tests are to import, and what they need beside it.
@@ -69,7 +72,9 @@ def use(python: Path, place: Path, environment: dict[str, str]) -> str:
 
 
 def make(chosen: Path | None) -> None:
-    evidence = release.evidence_directory(chosen, "python")
+    evidence = release.evidence_directory(
+        chosen, "python", [sys.executable, "-m", "pip"], [sys.executable, "-m", "maturin"]
+    )
     distributions, rebuilt = evidence / "dist", evidence / "rebuilt"
     if any(directory.exists() for directory in (distributions, rebuilt)):
         raise release.ReleaseError(f"{evidence} has distributions already; remove them first")
