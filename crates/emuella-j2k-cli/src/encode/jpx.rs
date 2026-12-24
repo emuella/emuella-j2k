@@ -10,14 +10,14 @@ use super::values::{choice, list, pair};
 use crate::arguments::{Arguments, number, set};
 use crate::source::{Kind, Source};
 use emuella_j2k_core::{
-    FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileColor, FileMetadata,
-    GridResolution, ImageInfo, InspectOptions, JpxChannelDefinition, JpxChannelSource,
-    JpxCodestreamHeader, JpxCodestreamSource, JpxColorMethod, JpxColorSpecification,
-    JpxComposition, JpxContents, JpxCrop, JpxEntity, JpxGridResolution, JpxImageHeader,
-    JpxInstruction, JpxInstructionSet, JpxLayerHeader, JpxMetadata, JpxMetadataBox,
+    ComponentLayout, DecodeMode, DecodeOptions, FileChannelAssociation, FileChannelDefinition,
+    FileChannelKind, FileColor, FileMetadata, GridResolution, InspectOptions, JpxChannelDefinition,
+    JpxChannelSource, JpxCodestreamHeader, JpxCodestreamSource, JpxColorMethod,
+    JpxColorSpecification, JpxComposition, JpxContents, JpxCrop, JpxEntity, JpxGridResolution,
+    JpxImageHeader, JpxInstruction, JpxInstructionSet, JpxLayerHeader, JpxMetadata, JpxMetadataBox,
     JpxMetadataPlace, JpxPalette, JpxRegisteredCodestream, JpxRegistration, JpxResolution,
-    JpxRotation, JpxSampleFormat, PartialDecodeOptions, decode_partial_component_info, inspect,
-    write_jpx,
+    JpxRotation, JpxSampleFormat, PartialDecodeOptions, decode_partial_component_info,
+    decode_shape, inspect, write_jpx,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -108,8 +108,8 @@ impl Input {
     /// `source` is of the picture, or of no kind when `codestream` is what the
     /// input has.
     pub(super) fn new(path: &Path, codestream: Vec<u8>, source: Source) -> Result<Self, String> {
-        let (image, stages) = inspected(path, &codestream)?;
-        let formats = match stages {
+        let shape = Shape::of(path, &codestream)?;
+        let formats = match shape.stages {
             false => None,
             true => {
                 let components =
@@ -127,11 +127,11 @@ impl Input {
             path: path.to_owned(),
             codestream,
             source,
-            width: image.width,
-            height: image.height,
+            width: shape.width,
+            height: shape.height,
             components: components
                 .and_then(|count| u16::try_from(count).ok())
-                .unwrap_or(image.components),
+                .unwrap_or(shape.components),
             formats,
         })
     }
@@ -151,21 +151,42 @@ fn cannot_read(path: &Path, error: impl std::fmt::Display) -> String {
     format!("cannot read {}: {error}", path.display())
 }
 
-/// What the codestream of an input says of its picture.
-pub(super) fn image(path: &Path, codestream: &[u8]) -> Result<ImageInfo, String> {
-    inspected(path, codestream).map(|(image, _)| image)
+/// How large the picture of a codestream is, and its components.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Shape {
+    width: u32,
+    height: u32,
+    pub(super) components: u16,
+    /// Component stages of Part 2 make its components.
+    stages: bool,
 }
 
-/// As [`image`], and whether component stages of Part 2 make its components.
-fn inspected(path: &Path, codestream: &[u8]) -> Result<(ImageInfo, bool), String> {
-    let metadata = inspect(codestream, &InspectOptions::default())
-        .map_err(|error| cannot_read(path, error))?;
-    let image = metadata
-        .image
-        .ok_or_else(|| cannot_read(path, "it does not say how large its picture is"))?;
-    let part2 = metadata.codestream.and_then(|codestream| codestream.part2);
-    let stages = part2.is_some_and(|part2| part2.reconstructed_components.is_some());
-    Ok((image, stages))
+impl Shape {
+    /// What `codestream`, of the input at `path`, says of its picture.
+    pub(super) fn of(path: &Path, codestream: &[u8]) -> Result<Self, String> {
+        let metadata = inspect(codestream, &InspectOptions::default())
+            .map_err(|error| cannot_read(path, error))?;
+        let part2 = metadata.codestream.and_then(|codestream| codestream.part2);
+        let stages = part2.is_some_and(|part2| part2.reconstructed_components.is_some());
+        let (width, height, components) = match metadata.image {
+            Some(image) => (image.width, image.height, image.components),
+            // Inspection has no image whose components are not alike.
+            None => {
+                let options = DecodeOptions::default()
+                    .with_mode(DecodeMode::Components)
+                    .with_target_layout(ComponentLayout::Planar);
+                let shape =
+                    decode_shape(codestream, &options).map_err(|error| cannot_read(path, error))?;
+                (shape.width, shape.height, shape.codestream_components)
+            }
+        };
+        Ok(Self {
+            width,
+            height,
+            components,
+            stages,
+        })
+    }
 }
 
 impl JpxOptions {

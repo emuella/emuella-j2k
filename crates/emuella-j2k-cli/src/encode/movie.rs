@@ -53,7 +53,7 @@ impl Input {
     fn channels(&self, path: &Path) -> Result<usize, String> {
         let components = match self.is_picture() {
             true => self.source.planes.len(),
-            false => jpx::image(path, &self.codestream)?.components.into(),
+            false => jpx::Shape::of(path, &self.codestream)?.components.into(),
         };
         Ok(self.source.channels(components))
     }

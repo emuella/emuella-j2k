@@ -4,7 +4,6 @@ use emuella_j2k_core::{
 };
 
 pub mod native_planes;
-pub mod part2;
 
 /// Generate deterministic grayscale samples without an external image source.
 pub fn grayscale_gradient(width: u32, height: u32) -> Vec<u8> {

@@ -1,39 +1,112 @@
 // Encodes with the extensions of Part 2: the package's codestreams are the
-// native facade's, byte for byte, and so are its refusals. The cases are those
-// that every adapter repeats, under the same names.
+// native facade's, byte for byte, and so are its refusals and JPX files. The
+// cases are those that every adapter repeats, which `part2_encoding.json` has in
+// the words of the Python binding.
 
 import assert from "node:assert/strict";
 
-import { answers, assertThrows, fixture, hash, load, run, withDecoder } from "./support.mjs";
+import {
+  answers,
+  assertThrows,
+  fixture,
+  load,
+  named,
+  nativePlanes,
+  run,
+  withDecoder,
+} from "./support.mjs";
 
 const codec = await load();
-const { width, height, cases, decorrelation } = answers("part2.json");
+const { size: [width, height], encoded, refused, decorrelations } = answers("part2_encoding.json");
 const invalid = (call) => assertThrows(call, "InvalidArgumentError");
 
-/** The planes of a picture, as the images of this package take them. */
-function planes(name) {
-  const bytes = fixture(`part2/${name}`);
-  if (name === "signed") {
-    return [{ samples: new Int16Array(bytes.buffer, bytes.byteOffset), precision: 12 }];
+const ARRAYS = { B: Uint8Array, b: Int8Array, H: Uint16Array, h: Int16Array };
+
+/** Text stands for the numbers that JSON has no words for. */
+const number = (given) =>
+  typeof given === "string" ? { NaN, inf: Infinity, "-inf": -Infinity }[given] : given;
+const numbers = (kind, ...values) => ({ kind, values });
+const typed = (given) => given && numbers(given[0], ...given[1].map(number));
+const step = (exponent, mantissa) => ({ exponent, mantissa });
+
+function quantization(given) {
+  if (typeof given === "string") {
+    return given;
   }
-  const size = width * height;
-  return Array.from({ length: bytes.length / size }, (_, index) => ({
-    samples: bytes.subarray(index * size, (index + 1) * size),
-  }));
+  return Array.isArray(given[0]) ? given.map((one) => step(...one)) : step(...given);
 }
 
-/** A picture, each component coded as the entry of `coded` with its number. */
-const image = (name, coded = []) => ({
-  width,
-  height,
-  components: planes(name).map((plane, index) => ({ ...plane, ...coded[index] })),
-});
+/** The one entry of a record of the manifest, with its name as the `kind`. */
+function kind(given) {
+  if (given === null || typeof given === "string") {
+    return given;
+  }
+  const [[kind, own]] = Object.entries(given);
+  return { kind, ...named(own) };
+}
 
-const step = (exponent, mantissa) => ({ exponent, mantissa });
+function component({ point_transform, kernel, decomposition, deadzone, trellis }) {
+  const own = kind(kernel);
+  if (own?.kind === "reversible") {
+    own.steps = own.steps.map(([exponent, residue, coefficients]) => ({
+      exponent,
+      residue,
+      coefficients,
+    }));
+  } else if (own) {
+    own.steps = own.steps.map((one) => one.map(number));
+    own.scale = number(own.scale);
+  }
+  const { splits, depths, structure } = decomposition ?? {};
+  return {
+    pointTransform: kind(point_transform),
+    kernel: own,
+    decomposition: decomposition && { splits, depths, structure },
+    deadzone,
+    trellis,
+  };
+}
+
+/** The image and options of a case. */
+function asked({ image, encoder }) {
+  const { part2, layers, tile_size, coding, component_transform } = encoder;
+  const components = image.map(({ component: { samples, format }, precision, ...one }) => {
+    const bytes = fixture(samples.file);
+    const array = new ARRAYS[format](bytes.buffer, bytes.byteOffset, width * height);
+    return { samples: array, precision, quantization: quantization(one.quantization) };
+  });
+  const collection = ({ array, offsets, ...own }) => ({
+    ...own,
+    array: typed(array),
+    offsets: typed(offsets),
+  });
+  const options = {
+    coding: named(coding),
+    componentTransform: component_transform,
+    tileSize: tile_size && { width: tile_size[0], height: tile_size[1] },
+    layers: layers && numbers(layers[0], ...layers[1]),
+    part2: {
+      bypassStart: part2.bypass_start,
+      dcOffsets: typed(part2.dc_offsets),
+      components: part2.components.map(component),
+      componentStages: part2.component_stages.map((stage) => stage.map(collection)),
+    },
+  };
+  return [{ width, height, components }, options];
+}
+
+const find = (name) => asked(encoded.find((one) => one.name === name));
+/** The image of a case, coded as the options say. */
+function picture(name) {
+  const [{ components, ...image }] = find(name);
+  return { ...image, components: components.map(({ samples, precision }) => ({ samples, precision })) };
+}
+/** Three components of 8 bits, and one. */
+const COLOR = picture("dc-unsigned-8");
+const GREY = picture("structure");
+
 const STEP = { quantization: step(9, 100) };
 const WIDE = { quantization: step(16, 0) };
-const RAW = { coding: { codeBlockStyle: ["bypass"] } };
-const HT = { coding: { blockCoder: "high_throughput" } };
 
 const GAMMA = {
   kind: "gamma",
@@ -44,7 +117,6 @@ const GAMMA = {
   continuityB: 6560,
   codedBits: 10,
 };
-const LINE = { ...GAMMA, exponent: 0, toeSlope: 65535, threshold: 0, continuityA: 65535, continuityB: 0 };
 const TABLE = { kind: "table", precision: 10, values: [0, 90, 250, 480, 700, 1000], codedBits: 9 };
 const KERNEL = {
   kind: "reversible",
@@ -63,238 +135,122 @@ const DEEPER = { splits: ["both", "both"], depths: [1, 2] };
 
 const ALL = [0, 1, 2];
 const SQUARE = { inputs: ALL, outputs: ALL };
-const numbers = (kind, ...values) => ({ kind, values });
 const KEPT = {
   inputs: [0, 1],
   outputs: ALL,
   array: numbers("float_32", 0.5, 0.25, 0.75, -0.5, 0.625, 0.3),
 };
-const kept = { ...KEPT, offsets: numbers("signed_16", 90, 100, 110) };
-const apart = [
-  { inputs: [2], outputs: [0] },
-  { inputs: [0, 1], outputs: [1, 2], array: numbers("signed_16", 1, 0, 3, 1) },
-];
-const realStage = {
-  ...SQUARE,
-  array: numbers("float_64", 0.6, 0.8, 0, -0.8, 0.6, 0.1, 0, 0.1, 1),
-  offsets: numbers("float_64", 100, 0.1, -3e-2),
-};
-
-const offsets = (given, kind, ...values) => [{ dcOffsets: numbers(kind, ...values) }, given];
-const component = (one, given) => [{ components: [one] }, given];
-const stage = (one, given = WIDE) => [{ componentStages: [[one]] }, given];
-const together = {
-  dcOffsets: numbers("signed_16", 500, 250, 128),
-  components: [
-    { pointTransform: GAMMA, decomposition: DEEPER, kernel: REAL, trellis: true },
-    { pointTransform: TABLE, deadzone: 4000 },
-    { kernel: KERNEL },
-  ],
-};
-const MIXED = [{}, {}, { quantization: "reversible" }];
-const staged = {
-  components: [
-    { pointTransform: GAMMA, decomposition: DEEPER, kernel: REAL, trellis: true },
-    { deadzone: 4000 },
-    { pointTransform: TABLE },
-  ],
-  componentStages: [[kept], apart],
-};
-
-/** For each case `part2`, other options, and how each component is coded. */
-const ASKED = {
-  "bypass start 2": [{ bypassStart: 2 }, RAW],
-  "bypass start 3": [{ bypassStart: 3n }, RAW],
-  "bypass start 4": [{ bypassStart: 4 }, RAW],
-  "offsets unsigned 8": offsets({}, "unsigned_8", 90, 0, 255n),
-  "offsets signed 16": offsets({}, "signed_16", -3, 120, 300n),
-  "offsets float 32": offsets(STEP, "float_32", 100.25, -0.1, 1.5e2),
-  "offsets float 64": offsets(STEP, "float_64", 100.1, 0, -2.5e-3),
-  "deadzone of all": component({ deadzone: -9000 }, STEP),
-  "deadzones": component(
-    { deadzone: [0, 32767, -32768, 1, -1, 500n, -12000] },
-    { quantization: [9, 9, 9, 10, 9, 9, 10].map((exponent) => step(exponent, 64)) },
-  ),
-  "trellis": component({ trellis: true }, STEP),
-  "trellis and deadzone of components": [
-    { components: [{ trellis: true }, { deadzone: -9000 }, {}] },
-    STEP,
-  ],
-  "sign and magnitude": component({ pointTransform: "sign_magnitude" }),
-  "gamma": component({ pointTransform: GAMMA }),
-  "table": component({ pointTransform: TABLE }),
-  "table of signed samples": component({
-    pointTransform: {
-      ...TABLE,
-      codedBits: 13,
-      codedSigned: true,
-      minimum: 2 ** 30,
-      maximum: 3 * 2 ** 30,
-    },
-  }),
-  "splits": component({ decomposition: { splits: ["horizontal", "both"] } }),
-  "depths": component({ decomposition: DEEPER }),
-  "structure": component({
-    decomposition: { splits: ["both", "both"], depths: [2], structure: ["none", "vertical", "both"] },
-  }),
-  "reversible kernel": component({ kernel: KERNEL }),
-  "irreversible kernel": component({ kernel: REAL }, STEP),
-  "stage of 16 and 32 bits": stage({
-    ...SQUARE,
-    array: numbers("signed_16", 1, 0, 0, -1, 1, 0, 2, 1, 1),
-    offsets: numbers("signed_32", 100, -20, 70000),
-  }),
-  "stage of 32 bits and float": stage({
-    ...SQUARE,
-    array: numbers("signed_32", 2, 0, 1, 0, 1, 0, -1, 0, 1),
-    offsets: numbers("float_32", 0.5, 1.25e2, -0.1),
-  }),
-  "stage of 64 bits": stage(realStage),
-  "stage of fewer components": stage(kept),
-  "two stages": [{ componentStages: [apart, [realStage]] }, WIDE],
-  "together": [{ ...together, bypassStart: 3 }, { ...RAW, quantization: step(12, 7) }, MIXED],
-  "together in high throughput": [together, { ...HT, quantization: step(12, 7) }, MIXED],
-  "together with stages": [{ ...staged, bypassStart: 2 }, { ...RAW, ...WIDE }],
-  "together with stages in high throughput": [staged, { ...HT, ...WIDE }],
-
-  "a start without a bypass": [{ bypassStart: 3 }],
-  "too few offsets": offsets(STEP, "signed_16", 1, 2),
-  "an infinite offset": offsets(STEP, "float_32", 1e99, 0, 0),
-  "a fraction without quantisation": offsets({}, "float_64", 0.5, 0, 0),
-  "an offset far from the samples": offsets({}, "float_64", 1e300, 0, 0),
-  "a gamma curve of signs": component({ pointTransform: GAMMA }),
-  "a gamma curve without an exponent": component({ pointTransform: LINE }),
-  "a gamma parameter over 24 bits": component({
-    pointTransform: { ...LINE, exponent: 2 ** 32 - 1 },
-  }),
-  "a table that falls": component({ pointTransform: { ...TABLE, values: [0, 500, 400] } }),
-  "a table of one value": component({ pointTransform: { ...TABLE, values: [7] } }),
-  "coded values of 28 bits": component({ pointTransform: { ...TABLE, codedBits: 28 } }),
-  "a deadzone without quantisation": component({ deadzone: 100 }),
-  "deadzones beside a derived step": component({ deadzone: [1, 2, 3] }, STEP),
-  "a trellis without quantisation": component({ trellis: true }),
-  "a trellis and a deadzone": component({ trellis: true, deadzone: 100 }, STEP),
-  "fewer splits than levels": component({ decomposition: { splits: ["horizontal"] } }),
-  "a level that does not split": component({ decomposition: { splits: ["none", "both"] } }),
-  "a depth of four": component({ decomposition: { ...DEEPER, depths: [4] } }),
-  "a structure that ends within a level": component({
-    decomposition: { splits: ["both", "both"], depths: [3], structure: ["both"] },
-  }),
-  "a kernel of no gain": component({ kernel: { ...KERNEL, steps: KERNEL.steps.slice(0, 1) } }),
-  "a reversible kernel with quantisation": component({ kernel: KERNEL }, STEP),
-  "an irreversible kernel without quantisation": component({ kernel: REAL }),
-  "a scale of zero": component({ kernel: { ...REAL, scale: 0 } }, STEP),
-  "an infinite coefficient": component(
-    { kernel: { ...REAL, scale: 1, steps: [[-Infinity]] } },
-    STEP,
-  ),
-  "a stage without quantisation": stage(SQUARE, {}),
-  "an array without an inverse": stage({
-    ...SQUARE,
-    array: numbers("signed_16", 1, 1, 0, 1, 1, 0, 0, 0, 1),
-  }),
-  "an array of another size": stage({ ...SQUARE, array: numbers("float_64", 1, 0) }),
-  "an infinite element": stage({ ...SQUARE, offsets: numbers("float_32", 0, -1e39, 0) }),
-  "a component that no collection makes": stage({ inputs: [0, 1], outputs: [0, 1] }),
-  "more components than the image has": stage({ inputs: [0, 1, 2, 3], outputs: ALL }),
-  "a stage and offsets": [
-    { componentStages: [[SQUARE]], dcOffsets: numbers("unsigned_8", 1, 2, 3) },
-    WIDE,
-  ],
-  "a stage and a transform": stage(SQUARE, { ...WIDE, componentTransform: true }),
-  "a trellis of no coded component": [
-    { componentStages: [[KEPT]], components: [{}, {}, { trellis: true }] },
-    WIDE,
-  ],
-  "a quality of a curve": component(
-    { pointTransform: GAMMA },
-    { layers: { kind: "psnr_millidecibels", values: [30_000] } },
-  ),
-};
-
-/** The image and options of a case, which has two levels. */
-function asked({ name, picture }) {
-  const [part2, given = {}, coded] = ASKED[name];
-  const coding = { ...given.coding, decompositionLevels: 2 };
-  return [image(picture, coded), { ...given, coding, part2 }];
-}
 
 const same = (actual, expected, name) =>
   assert.ok(Buffer.from(actual).equals(Buffer.from(expected)), name);
-const encoded = cases.filter(({ result }) => result.file);
 
-const grey = (part2, given) => codec.encode(image("grey"), { ...given, part2 });
+const grey = (part2, given) => codec.encode(GREY, { ...given, part2 });
 const only = (one, given) => grey({ components: [one] }, given);
 
 await run({
-  "every case is asked for"() {
-    assert.deepEqual(new Set(Object.keys(ASKED)), new Set(cases.map(({ name }) => name)));
-    assert.equal(Object.keys(ASKED).length, cases.length);
-  },
-
   "encodes are the facade's, and come back as from it"() {
+    assert.ok(encoded.length > 25);
+    let parts = 0;
     for (const one of encoded) {
-      const { name, result } = one;
-      const codestream = codec.encode(...asked(one));
-      same(codestream, fixture(result.file), name);
-      const { answer } = result;
+      const { name, image } = one;
+      const request = asked(one);
+      const codestream = codec.encode(...request);
+      same(codestream, fixture(one.result.file), name);
       const decoded = withDecoder(codec, codestream, (decoder) => decoder.decode());
-      assert.deepEqual([decoded.width, decoded.height], [answer.width, answer.height], name);
-      const formats = decoded.components.map((component) => [
-        component.precision,
-        component.signed,
-        component.width,
-        component.height,
-      ]);
-      assert.deepEqual(formats, answer.components, name);
-      assert.equal(hash(decoded.planes), answer.hash, name);
-      if (one.picture === "grey") {
+      assert.deepEqual([decoded.width, decoded.height], [width, height], name);
+      const formats = decoded.components.map(({ precision, signed }) => [precision, signed]);
+      const expected = one.decode.components.map(({ precision, signed }) => [precision, signed]);
+      assert.deepEqual(formats, expected, name);
+      assert.deepEqual(decoded.planes.map((plane) => [...plane]), nativePlanes(one.decode), name);
+      if (image.length === 1 && image[0].component.format === "B") {
         const region = { x: 3, y: 2, width: 9, height: 5 };
-        const options = { mode: "rendered", region };
-        const part = withDecoder(codec, codestream, (decoder) => decoder.decode(options));
-        const row = (y) => decoded.planes[0].subarray(y * decoded.width + 3).subarray(0, 9);
+        const rendered = { mode: "rendered", region };
+        const part = withDecoder(codec, codestream, (decoder) => decoder.decode(rendered));
+        const row = (y) => decoded.planes[0].subarray(y * width + 3).subarray(0, 9);
         const rows = [2, 3, 4, 5, 6].map(row);
         same(part.planes[0], Buffer.concat(rows), name);
+        parts += 1;
       }
-      const { workingBytes } = codec.encodeRequirements(...asked(one));
-      assert.ok(workingBytes > 0, name);
+      const needs = codec.encodeRequirements(...request);
+      assert.equal(Number(needs.componentSamples), one.requirements.component_samples, name);
+      assert.equal(Number(needs.codeBlocks), one.requirements.code_blocks, name);
+      // Addresses take fewer bytes here.
+      const { workingBytes } = needs;
+      assert.ok(workingBytes > 0 && workingBytes <= one.requirements.working_bytes, name);
+      assert.deepEqual(codec.componentDepths(...request), one.depths, name);
     }
+    assert.ok(parts > 10);
   },
 
   "refusals are the facade's"() {
-    for (const one of cases.filter(({ result }) => result.message)) {
+    assert.ok(refused.length > 50);
+    for (const one of refused) {
       const error = invalid(() => codec.encode(...asked(one)));
-      assert.equal(error.message, one.result.message, one.name);
+      assert.equal(error.message, one.result.error.message, one.name);
     }
+    // A target quality is one of samples, and a curve codes other values.
+    const layers = numbers("psnr_millidecibels", 30_000);
+    const curved = invalid(() => only({ pointTransform: GAMMA }, { layers }));
+    assert.match(curved.message, /`quality_layers`/);
+  },
+
+  "whole numbers can be big"() {
+    const given = {
+      bypassStart: 3n,
+      dcOffsets: numbers("signed_16", 300n),
+      components: [{ deadzone: -9000n }],
+    };
+    const lossy = { ...STEP, coding: { codeBlockStyle: ["bypass"] } };
+    const usual = {
+      bypassStart: 3,
+      dcOffsets: numbers("signed_16", 300),
+      components: [{ deadzone: -9000 }],
+    };
+    same(grey(given, lossy), grey(usual, lossy));
   },
 
   "a JPX file has every one of the codestreams"() {
     for (const one of encoded) {
-      const { name, picture } = one;
-      const data = codec.encode(...asked(one));
-      const space = picture === "color" ? 16 : 17;
+      const { name, image } = one;
+      const data = fixture(one.result.file);
+      const formats = image.map(({ component: { format }, precision }) => ({
+        precision,
+        signed: format === "b" || format === "h",
+      }));
+      const key = ({ precision, signed }) => `${precision} ${signed}`;
+      const alike = formats.every((format) => key(format) === key(formats[0]));
+      const imageHeader = { width, height, components: formats.length };
       const contents = {
-        codestreams: [{ data }, { data }],
-        layerHeaders: [{}, {}],
-        defaultLayerHeader: { colorSpecifications: [{ method: "enumerated", space }] },
+        codestreams: [{ data }],
+        defaultCodestreamHeader: {
+          imageHeader: alike ? { ...imageHeader, sampleFormat: formats[0] } : imageHeader,
+          componentFormats: alike ? undefined : formats,
+        },
+        defaultLayerHeader: {
+          colorSpecifications: [{ method: "enumerated", space: formats.length < 3 ? 17 : 16 }],
+          channelDefinitions: formats.length !== 2 ? undefined : [
+            { channel: 0, kind: 0, association: 1 },
+            { channel: 1, kind: 1, association: 0 },
+          ],
+        },
       };
-      if (ASKED[name][0].componentStages) {
-        // The caller says what the stages make of its components.
-        assert.match(invalid(() => codec.writeJpx(contents)).message, /`codestream_headers`/);
-        const imageHeader = { width, height, components: 3, sampleFormat: { precision: 8 } };
-        contents.defaultCodestreamHeader = { imageHeader };
-      }
       const file = codec.writeJpx(contents);
+      same(file, fixture(one.jpx.file), name);
+      if (one.encoder.part2.component_stages.length > 0) {
+        // The caller says what the stages make of the components.
+        const unsaid = { ...contents, defaultCodestreamHeader: undefined };
+        assert.match(invalid(() => codec.writeJpx(unsaid)).message, /`codestream_headers`/);
+      }
       const opened = new codec.JpxFile(file);
       try {
         assert.deepEqual(opened.departures, [], name);
-        same(opened.readCodestream(1), data, name);
-        const alone = withDecoder(codec, data, (decoder) => decoder.decode());
-        // Greys with signs have black at 0, and a layer has no signs.
-        const shown = (sample) => Math.round((Math.max(sample, 0) * 4095) / 2047);
-        const colors =
-          picture === "signed" ? alone.planes.map((plane) => plane.map(shown)) : alone.planes;
-        assert.equal(hash(opened.decodeLayer(1).planes), hash(colors), name);
+        same(opened.readCodestream(0), data, name);
+        const shown = opened.decodeLayer(0).planes;
+        // Samples with a sign and those beside opacity are shown as others.
+        if (formats.length !== 2 && alike && !formats[0].signed) {
+          const alone = nativePlanes(one.decode);
+          assert.deepEqual(shown.map((plane) => [...plane]), alone, name);
+        }
       } finally {
         opened.free();
       }
@@ -308,14 +264,14 @@ await run({
       [{ color: "srgb" }, options],
       [{ color: "srgb", format: "jph" }, jph],
     ]) {
-      const error = invalid(() => codec.encodeFile(image("color"), file, given));
+      const error = invalid(() => codec.encodeFile(COLOR, file, given));
       assert.match(error.message, /`part2`/);
     }
     const writer = new codec.Mj2Writer({ timescale: 25 });
     try {
       const track = writer.addVideoTrack({ timescale: 25, color: "srgb" });
       assert.match(
-        invalid(() => writer.encodeFrame(track, image("color"), 1, options)).message,
+        invalid(() => writer.encodeFrame(track, COLOR, 1, options)).message,
         /`part2`/,
       );
     } finally {
@@ -324,7 +280,7 @@ await run({
   },
 
   "nothing asked for is an encode without them"() {
-    const plain = codec.encode(image("grey"));
+    const plain = codec.encode(GREY);
     for (const part2 of [undefined, null, {}, { components: [] }, { components: [{}] }]) {
       same(grey(part2), plain);
     }
@@ -450,7 +406,7 @@ await run({
   },
 
   "the depths of the components of a codestream"() {
-    const depths = (part2) => codec.componentDepths(image("color"), { ...WIDE, part2 });
+    const depths = (part2) => codec.componentDepths(COLOR, { ...WIDE, part2 });
     assert.deepEqual(depths(), [8, 8, 8]);
     const eighth = {
       ...SQUARE,
@@ -464,23 +420,27 @@ await run({
   },
 
   "decorrelation is the facade's, and its arrays go into a stage"() {
-    const picture = image("color");
+    for (const { case: name, components, kept: count, ...expected } of decorrelations) {
+      const [image, options] = find(name);
+      const found = codec.decorrelation(image, components, count, options);
+      assert.deepEqual(found.array, numbers("float_32", ...expected.array), name);
+      assert.deepEqual(found.offsets, numbers("float_32", ...expected.offsets), name);
+      assert.deepEqual(found.variances, expected.variances, name);
+    }
     const components = [2, 0, 1];
-    for (const { kept: count, ...expected } of decorrelation) {
-      const found = codec.decorrelation(picture, components, count);
-      assert.deepEqual(found, expected);
-      const { array, offsets } = found;
+    for (const count of [1, 2]) {
+      const { array, offsets, variances } = codec.decorrelation(COLOR, components, count);
       const inputs = ALL.slice(0, count);
       const part2 = { componentStages: [[{ inputs, outputs: components, array, offsets }]] };
-      const codestream = codec.encode(picture, { ...WIDE, part2 });
+      const codestream = codec.encode(COLOR, { ...WIDE, part2 });
       const back = withDecoder(codec, codestream, (decoder) => decoder.decode());
       assert.equal(back.planes.length, 3);
       // What is left out varies as its variance says, but for rounding.
       const errors = back.planes.map((plane, index) =>
-        plane.reduce((sum, sample, at) => sum + (sample - picture.components[index].samples[at]) ** 2, 0),
+        plane.reduce((sum, sample, at) => sum + (sample - COLOR.components[index].samples[at]) ** 2, 0),
       );
       const error = errors.reduce((sum, one) => sum + one) / (width * height);
-      const missing = found.variances.slice(count).reduce((sum, one) => sum + one, 0);
+      const missing = variances.slice(count).reduce((sum, one) => sum + one, 0);
       assert.ok(error < missing + 1.5, `${error} for ${missing}`);
     }
     for (const [components, kept] of [
@@ -490,13 +450,13 @@ await run({
       [[0, 1], 3],
       [[0, 1], 0],
     ]) {
-      invalid(() => codec.decorrelation(picture, components, kept));
+      invalid(() => codec.decorrelation(COLOR, components, kept));
     }
-    invalid(() => codec.decorrelation(picture, [0, 65536], 1));
-    invalid(() => codec.decorrelation(picture, [0, 1], 1.5));
-    invalid(() => codec.decorrelation(picture, new Uint16Array(2), 1));
+    invalid(() => codec.decorrelation(COLOR, [0, 65536], 1));
+    invalid(() => codec.decorrelation(COLOR, [0, 1], 1.5));
+    invalid(() => codec.decorrelation(COLOR, new Uint16Array(2), 1));
     assertThrows(
-      () => codec.decorrelation(picture, ALL, 1, { maxWorkingBytes: 1 }),
+      () => codec.decorrelation(COLOR, ALL, 1, { maxWorkingBytes: 1 }),
       "ResourceLimitError",
     );
   },

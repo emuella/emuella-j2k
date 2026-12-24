@@ -4,255 +4,331 @@
 #[allow(dead_code)]
 mod common;
 /// The encodes that every adapter is asked for.
-#[path = "../../emuella-j2k-test-support/src/part2.rs"]
-mod shared;
+#[allow(clippy::all, dead_code)]
+mod shared {
+    include!("../../emuella-j2k-capi/tests/native/part2_fixtures.rs");
+}
 
-use common::{HEIGHT, WIDTH, fail, folder, grey_profile, interleaved, names, succeed};
+/// The library, by the name that the shared encodes know it by.
+extern crate emuella_j2k_core as emuella_j2k;
+
+use common::{HEIGHT, WIDTH, fail, folder, grey_profile, interleaved, names, planes, succeed};
 use emuella_j2k_core::{
-    GeneralEncodeStep, Image, ImageData, JpxLimits, PartialDecodeOptions, decode_partial, read_jpx,
-    read_jpx_codestream,
+    GeneralEncodeSplit, GeneralEncodeStep, Image, ImageData, JpxLimits, PartialDecodeOptions,
+    decode_partial, read_jpx, read_jpx_codestream,
 };
-use shared::{Case, Picture, encoded, refused};
+use shared::{
+    Part2Case, Part2Deadzone, Part2Kernel, Part2Numbers, Part2Own, Part2Plane, Part2Point,
+    Part2Splits, Part2Steps, part2_alone, part2_refused, part2_together,
+};
+use std::fmt::LowerExp;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const GAMMA: &str = "gamma:32768,196605,8192,72089,6560:10";
-const TABLE: &str = "point-transform table precision 10 coded-bits 9\n\
-                     values 0 90 250 480 700 1000\n";
-const KERNEL: &str = "kernel reversible  # two steps\n\
-                      step 4 8  -5 -3\n\
-                      step 4 8   3  1\n";
 const REAL: &str = "kernel irreversible starts-odd scale 1.0625\n\
                     step -0.25 -0.1875 step 0.1875 0.0625 step -0.0625\n";
-const REAL_STAGE: &str = "stage\n\
-                          collection inputs 0 1 2 outputs 0 1 2\n\
-                          array float-64\n  0.6 0.8 0\n  -0.8 0.6 0.1\n  0 0.1 1\n\
-                          offsets float-64 100 0.1 -3e-2\n";
-const KEPT: &str = "collection inputs 0 1 outputs 0 1 2\n\
-                    array float-32 0.5 0.25 0.75 -0.5 0.625 0.3\n\
-                    offsets signed-16 90 100 110\n";
-const APART: &str = "stage\n\
-                     collection inputs 2 outputs 0\n\
-                     collection inputs 0 1 outputs 1 2 array signed-16 1 0 3 1\n";
 
-/// The options, and the file of `--part2` if it is not empty, that ask for a
-/// case. All have two decomposition levels.
-fn asked(name: &str) -> (String, String) {
-    let line = |line: &str| (line.to_owned(), String::new());
-    let file = |line: &str, file: &str| (line.to_owned(), file.to_owned());
-    let square = "stage collection inputs 0,1,2 outputs 0,1,2";
-    match name {
-        "bypass start 2" => line("--style bypass --bypass-start 2"),
-        "bypass start 3" => file("--style bypass", "bypass-start 3"),
-        "bypass start 4" => line("--style bypass --bypass-start=4"),
-        "offsets unsigned 8" => line("--dc-offsets unsigned-8:90,0,255"),
-        "offsets signed 16" => line("--dc-offsets signed-16:-3,120,300"),
-        "offsets float 32" => line("--derived-step 9:100 --dc-offsets float-32:100.25,-0.1,1.5e2"),
-        "offsets float 64" => file(
-            "--derived-step 9:100",
-            "dc-offsets float-64 100.1 0 -2.5e-3",
-        ),
-        "deadzone of all" => line("--derived-step 9:100 --deadzone -9000"),
-        "deadzones" => line(
-            "--steps 9:64,9:64,9:64,10:64,9:64,9:64,10:64 \
-             --deadzone 0,32767,-32768,1,-1,500,-12000",
-        ),
-        "trellis" => line("--derived-step 9:100 --trellis on"),
-        "trellis and deadzone of components" => line(
-            "--derived-step 9:100 --deadzone -9000 --component 0 --deadzone 0 --trellis on \
-             --component 2 --trellis off --deadzone 0",
-        ),
-        "sign and magnitude" => line("--point-transform sign-magnitude"),
-        "gamma" => line(&format!("--point-transform {GAMMA}")),
-        "table" => file("", TABLE),
-        "table of signed samples" => file(
-            "",
-            "point-transform table\n\
-             precision 10\ncoded-bits 13\ncoded-signed\nrange 1073741824 3221225472\n\
-             values 0 90 250 480 700 1000",
-        ),
-        "splits" => file("", "splits horizontal both"),
-        "depths" => file("", "splits both both depths 1 2"),
-        "structure" => file("", "splits both,both depths 2 structure none vertical both"),
-        "reversible kernel" => file("", KERNEL),
-        "irreversible kernel" => file("--derived-step 9:100", REAL),
-        "stage of 16 and 32 bits" => file(
-            "--derived-step 16:0",
-            &format!("{square} array signed-16 1 0 0 -1 1 0 2 1 1 offsets signed-32 100 -20 70000"),
-        ),
-        "stage of 32 bits and float" => file(
-            "--derived-step 16:0",
-            &format!("{square} array signed-32 2 0 1 0 1 0 -1 0 1 offsets float-32 0.5 1.25e2 -.1"),
-        ),
-        "stage of 64 bits" => file("--derived-step 16:0", REAL_STAGE),
-        "stage of fewer components" => file("--derived-step 16:0", &format!("stage {KEPT}")),
-        "two stages" => file("--derived-step 16:0", &format!("{APART}{REAL_STAGE}")),
-        "together" | "together in high throughput" => {
-            let own = match name {
-                "together" => "--style bypass --bypass-start 3",
-                _ => "--coder high-throughput",
-            };
-            file(
-                &format!(
-                    "{own} --derived-step 12:7 --component 2 --reversible \
-                     --component 0 --point-transform {GAMMA} --trellis on"
-                ),
-                &format!(
-                    "dc-offsets signed-16 500 250 128\n\
-                     component 1\n{TABLE}deadzone 4000\n\
-                     component 0\n{REAL}splits both both depths 1 2\n\
-                     component 2\n{KERNEL}"
-                ),
-            )
-        }
-        "together with stages" | "together with stages in high throughput" => {
-            let own = match name {
-                "together with stages" => "--style bypass --bypass-start 2",
-                _ => "--coder high-throughput",
-            };
-            file(
-                &format!(
-                    "{own} --derived-step 16:0 \
-                     --component 1 --deadzone 4000 --component 0 --trellis on"
-                ),
-                &format!(
-                    "stage {KEPT}{APART}component 0\npoint-transform gamma \
-                     32768 196605 8192 72089 6560 10\n{REAL}splits both both depths 1 2\n\
-                     component 2\n{TABLE}"
-                ),
-            )
-        }
+fn encoded() -> Vec<Part2Case> {
+    part2_alone().into_iter().chain(part2_together()).collect()
+}
 
-        "a start without a bypass" => line("--bypass-start 3"),
-        "too few offsets" => line("--derived-step 9:100 --dc-offsets signed-16:1,2"),
-        "an infinite offset" => line("--derived-step 9:100 --dc-offsets float-32:1e99,0,0"),
-        "a fraction without quantisation" => line("--dc-offsets float-64:0.5,0,0"),
-        "an offset far from the samples" => line("--dc-offsets float-64:1e300,0,0"),
-        "a gamma curve of signs" => line(&format!("--point-transform {GAMMA}")),
-        "a gamma curve without an exponent" => line("--point-transform gamma:0,65535,0,65535,0:10"),
-        "a gamma parameter over 24 bits" => {
-            line("--point-transform gamma:4294967295,65535,0,65535,0:10")
-        }
-        "a table that falls" => file(
-            "",
-            "point-transform table precision 10 coded-bits 9 values 0 500 400",
-        ),
-        "a table of one value" => file(
-            "",
-            "point-transform table precision 10 coded-bits 9 values 7",
-        ),
-        "coded values of 28 bits" => file("", &TABLE.replace("bits 9", "bits 28")),
-        "a deadzone without quantisation" => line("--deadzone 100"),
-        "deadzones beside a derived step" => line("--derived-step 9:100 --deadzone 1,2,3"),
-        "a trellis without quantisation" => line("--trellis on"),
-        "a trellis and a deadzone" => line("--derived-step 9:100 --trellis on --deadzone 100"),
-        "fewer splits than levels" => file("", "splits horizontal"),
-        "a level that does not split" => file("", "splits none both"),
-        "a depth of four" => file("", "splits both both depths 4"),
-        "a structure that ends within a level" => {
-            file("", "splits both both depths 3 structure both")
-        }
-        "a kernel of no gain" => file("", "kernel reversible step 4 8 -5 -3"),
-        "a reversible kernel with quantisation" => file("--derived-step 9:100", KERNEL),
-        "an irreversible kernel without quantisation" => file("", REAL),
-        "a scale of zero" => file("--derived-step 9:100", &REAL.replace("1.0625", "0")),
-        "an infinite coefficient" => file(
-            "--derived-step 9:100",
-            "kernel irreversible starts-odd scale 1.0625 step -1e999",
-        ),
-        "a stage without quantisation" => file("", square),
-        "an array without an inverse" => file(
-            "--derived-step 16:0",
-            &format!("{square} array signed-16 1 1 0 1 1 0 0 0 1"),
-        ),
-        "an array of another size" => file(
-            "--derived-step 16:0",
-            &format!("{square} array float-64 1 0"),
-        ),
-        "an infinite element" => file(
-            "--derived-step 16:0",
-            &format!("{square} offsets float-32 0 -1e39 0"),
-        ),
-        "a component that no collection makes" => file(
-            "--derived-step 16:0",
-            "stage collection inputs 0 1 outputs 0 1",
-        ),
-        "more components than the image has" => file(
-            "--derived-step 16:0",
-            "stage collection inputs 0 1 2 3 outputs 0 1 2",
-        ),
-        "a stage and offsets" => file("--derived-step 16:0 --dc-offsets unsigned-8:1,2,3", square),
-        "a stage and a transform" => file("--derived-step 16:0 --component-transform on", square),
-        "a trellis of no coded component" => file(
-            "--derived-step 16:0",
-            "stage collection inputs 0 1 outputs 0 1 2\n\
-             array float-32 0.5 0.25 0.75 -0.5 0.625 0.3\ncomponent 2 trellis on",
-        ),
-        "a quality of a curve" => line(&format!("--psnr 30 --point-transform {GAMMA}")),
-        _ => panic!("{name}: not asked for here"),
+fn list<T: ToString>(values: &[T], between: &str) -> String {
+    let values: Vec<_> = values.iter().map(T::to_string).collect();
+    values.join(between)
+}
+
+/// Decimals, where a number without an end is one that no type here holds.
+fn reals<T: LowerExp>(values: &[T]) -> Vec<String> {
+    let word = |value: &T| match format!("{value:e}").as_str() {
+        "inf" => "1e999".to_owned(),
+        "-inf" => "-1e999".to_owned(),
+        number => number.to_owned(),
+    };
+    values.iter().map(word).collect()
+}
+
+fn numbers(numbers: &Part2Numbers) -> (&'static str, Vec<String>) {
+    match numbers {
+        Part2Numbers::Unsigned8(all) => ("unsigned-8", all.iter().map(u8::to_string).collect()),
+        Part2Numbers::Signed16(all) => ("signed-16", all.iter().map(i16::to_string).collect()),
+        Part2Numbers::Signed32(all) => ("signed-32", all.iter().map(i32::to_string).collect()),
+        Part2Numbers::Float32(all) => ("float-32", reals(all)),
+        Part2Numbers::Float64(all) => ("float-64", reals(all)),
     }
 }
 
-fn pnm(magic: &str, samples: &[u8]) -> Vec<u8> {
-    let header = format!("{magic}\n{WIDTH} {HEIGHT}\n255\n");
+fn splits(splits: &[GeneralEncodeSplit]) -> String {
+    let word = |split: &GeneralEncodeSplit| match split {
+        GeneralEncodeSplit::None => " none",
+        GeneralEncodeSplit::Both => " both",
+        GeneralEncodeSplit::Horizontal => " horizontal",
+        GeneralEncodeSplit::Vertical => " vertical",
+        _ => panic!("a split without a name"),
+    };
+    splits.iter().map(word).collect()
+}
+
+/// What is asked for: options of a command, and the text of its `--part2`.
+#[derive(Default)]
+struct Words {
+    options: String,
+    file: String,
+}
+
+impl Words {
+    /// Give a setting as an option if `option`, or else in the file.
+    fn give(&mut self, option: bool, name: &str, values: &str, joined: &str) {
+        if option {
+            self.options += &format!(" --{name} {joined}");
+        } else {
+            self.file += &format!("{name} {values}\n");
+        }
+    }
+
+    fn list<T: ToString>(&mut self, option: bool, name: &str, values: &[T]) {
+        self.give(option, name, &list(values, " "), &list(values, ","));
+    }
+
+    /// The settings of one component, with options where there are any if
+    /// `options`.
+    fn component(&mut self, options: bool, own: &Part2Own) {
+        match &own.point {
+            Part2Point::None => {}
+            Part2Point::SignMagnitude => {
+                let name = "sign-magnitude";
+                self.give(options, "point-transform", name, name);
+            }
+            Part2Point::Gamma(all, bits) => {
+                let values = format!("gamma {} {bits}", list(all, " "));
+                let joined = format!("gamma:{}:{bits}", list(all, ","));
+                self.give(options, "point-transform", &values, &joined);
+            }
+            Part2Point::Table {
+                range: (minimum, maximum),
+                precision,
+                values,
+                coded_bits,
+                coded_signed,
+            } => {
+                self.file += &format!(
+                    "point-transform table\n  precision {precision}\n  coded-bits {coded_bits}\n"
+                );
+                if *coded_signed {
+                    self.file += "  coded-signed\n";
+                }
+                if (*minimum, *maximum) != (0, u32::MAX) {
+                    self.file += &format!("  range {minimum} {maximum}\n");
+                }
+                self.file += &format!("  values {}\n", list(values, " "));
+            }
+        }
+        match &own.deadzone {
+            Part2Deadzone::Standard => {}
+            Part2Deadzone::Derived(one) => self.list(options, "deadzone", &[*one]),
+            Part2Deadzone::Expounded(all) => self.list(options, "deadzone", all),
+        }
+        if own.trellis {
+            self.list(options, "trellis", &["on"]);
+        }
+        if let Some(Part2Splits {
+            splits: first,
+            depths,
+            structure,
+        }) = &own.decomposition
+        {
+            self.file += &format!("splits{}", splits(first));
+            if !depths.is_empty() {
+                self.file += &format!(" depths {}", list(depths, " "));
+            }
+            if !structure.is_empty() {
+                self.file += &format!(" structure{}", splits(structure));
+            }
+            self.file += "\n";
+        }
+        let odd = |odd: bool| if odd { " starts-odd" } else { "" };
+        match &own.kernel {
+            None => {}
+            Some(Part2Kernel::Reversible(starts_odd, steps)) => {
+                self.file += &format!("kernel reversible{}  # rounded\n", odd(*starts_odd));
+                for (exponent, residue, all) in steps {
+                    let all = list(all, " ");
+                    self.file += &format!("  step {exponent} {residue}  {all}\n");
+                }
+            }
+            Some(Part2Kernel::Irreversible(starts_odd, scale, steps)) => {
+                let scale = &reals(&[*scale])[0];
+                self.file += &format!("kernel irreversible{} scale {scale}", odd(*starts_odd));
+                for step in steps {
+                    self.file += &format!(" step {}", list(&reals(step), ","));
+                }
+                self.file += "\n";
+            }
+        }
+    }
+}
+
+/// A case in the words of the command: with options for what has one if
+/// `options`, and with everything of Part 2 in the file if not.
+fn words(case: &Part2Case, options: bool) -> Words {
+    let on = |on| if on { "on" } else { "off" };
+    let mut words = Words::default();
+    words.options += &format!("--levels {}", case.levels);
+    // For colours that is on by itself.
+    words.options += &format!(" --component-transform {}", on(case.component_transform));
+    if case.bypass {
+        words.options += " --style bypass";
+    }
+    if case.high_throughput {
+        words.options += " --coder high-throughput";
+    }
+    if let Some((width, height)) = case.tile {
+        words.options += &format!(" --tile-size {width}x{height}");
+    }
+    if let Some(passes) = &case.passes {
+        let word = |passes: &u8| match *passes {
+            u8::MAX => "all".to_owned(),
+            _ => passes.to_string(),
+        };
+        let passes: Vec<_> = passes.iter().map(word).collect();
+        words.options += &format!(" --passes {}", passes.join(","));
+    }
+    let part2 = &case.part2;
+    if part2.bypass_start != 0 {
+        words.list(options, "bypass-start", &[part2.bypass_start]);
+    }
+    if let Some(offsets) = &part2.dc_offsets {
+        let (kind, values) = numbers(offsets);
+        let joined = format!("{kind}:{}", values.join(","));
+        let values = format!("{kind} {}", values.join(" "));
+        words.give(options, "dc-offsets", &values, &joined);
+    }
+    for stage in &part2.stages {
+        words.file += "stage\n";
+        for own in stage {
+            let (inputs, outputs) = (list(&own.inputs, " "), list(&own.outputs, " "));
+            words.file += &format!("  collection inputs {inputs} outputs {outputs}\n");
+            for (name, given) in [("array", &own.array), ("offsets", &own.offsets)] {
+                if let Some(given) = given {
+                    let (kind, values) = numbers(given);
+                    words.file += &format!("    {name} {kind} {}\n", values.join(" "));
+                }
+            }
+        }
+    }
+    let apart = case.planes.len() > 1;
+    for (index, plane) in case.planes.iter().enumerate() {
+        if apart {
+            words.options += &format!(" --component {index}");
+            words.file += &format!("component {index}\n");
+        }
+        let step = |(exponent, mantissa): &(u8, u16)| format!("{exponent}:{mantissa}");
+        words.options += &match &plane.steps {
+            Part2Steps::Reversible => " --reversible".to_owned(),
+            Part2Steps::Derived(exponent, mantissa) => {
+                format!(" --derived-step {}", step(&(*exponent, *mantissa)))
+            }
+            Part2Steps::Expounded(steps) => {
+                let steps: Vec<_> = steps.iter().map(step).collect();
+                format!(" --steps {}", steps.join(","))
+            }
+        };
+        if let Some(own) = part2.components.get(index) {
+            words.component(options, own);
+        }
+    }
+    words
+}
+
+/// Whether the case has the colours of a PNM file, which its files are then
+/// one of. A PGX file has one component.
+fn is_colour(case: &Part2Case) -> bool {
+    case.planes.len() == 3 && case.planes.iter().all(|own| own.bits == 8 && !own.signed)
+}
+
+/// Write the image of a case, and give the names of its files.
+fn picture(folder: &Path, case: &Part2Case) -> String {
+    let (width, height) = (case.width, case.height);
+    if is_colour(case) {
+        let planes: Vec<_> = case.planes.iter().map(|own| own.samples.clone()).collect();
+        let bytes = pnm("P6", width, height, &interleaved(&planes));
+        fs::write(folder.join("picture"), bytes).unwrap();
+        return "picture".to_owned();
+    }
+    let files = case.planes.iter().enumerate().map(|(index, plane)| {
+        let Part2Plane { bits, signed, .. } = plane;
+        let sign = if *signed { '-' } else { '+' };
+        let header = format!("PG LM {sign}{bits} {width} {height}\n");
+        let name = format!("picture{index}");
+        fs::write(
+            folder.join(&name),
+            [header.as_bytes(), &plane.samples].concat(),
+        )
+        .unwrap();
+        name
+    });
+    files.collect::<Vec<_>>().join(" ")
+}
+
+/// The arguments that ask for `case`, with its files written.
+fn line(folder: &Path, case: &Part2Case, options: bool) -> String {
+    let Words { options, file } = words(case, options);
+    fs::write(folder.join("part2.txt"), file).unwrap();
+    format!("{options} --part2 part2.txt {}", picture(folder, case))
+}
+
+fn pnm(magic: &str, width: u32, height: u32, samples: &[u8]) -> Vec<u8> {
+    let header = format!("{magic}\n{width} {height}\n255\n");
     [header.as_bytes(), samples].concat()
 }
 
-/// A folder with the pictures of the cases.
+/// A folder with pictures of three components and of one.
 fn with_pictures(name: &str) -> PathBuf {
     let folder = folder(name);
     let write = |name: &str, bytes: Vec<u8>| fs::write(folder.join(name), bytes).unwrap();
-    write("color", pnm("P6", &interleaved(&Picture::Color.planes())));
-    write("grey", pnm("P5", &Picture::Grey.planes()[0]));
-    let header = format!("PG LM -12 {WIDTH} {HEIGHT}\n");
-    let signed = [header.as_bytes(), &Picture::Signed.planes()[0]].concat();
-    write("signed", signed);
+    let (planes, width, height) = (planes(), WIDTH as u32, HEIGHT as u32);
+    write("color", pnm("P6", width, height, &interleaved(&planes)));
+    write("grey", pnm("P5", width, height, &planes[0]));
     write("grey.icc", grey_profile());
     folder
 }
 
-/// The arguments that ask for `case`, with its file written.
-fn line(folder: &Path, case: &Case) -> String {
-    let (options, file) = asked(case.name);
-    let file = if file.is_empty() {
-        String::new()
-    } else {
-        fs::write(folder.join("part2.txt"), file).unwrap();
-        " --part2 part2.txt".to_owned()
-    };
-    let transform = match options.contains("--component-transform") {
-        true => "",
-        // That is the usual one for colours, and none of the cases'.
-        false => "--component-transform off",
-    };
-    let picture = case.picture.name();
-    format!("--levels 2 {transform} {options}{file} {picture}")
-}
-
-fn planes(image: &Image) -> &[Vec<u8>] {
+fn planes_of(image: &Image) -> &[Vec<u8>] {
     match &image.data {
         ImageData::Planes(planes) => planes,
         _ => panic!("the planes are apart"),
     }
 }
 
+fn remove(folder: &Path, start: &str) {
+    for made in names(folder) {
+        if made.starts_with(start) {
+            fs::remove_file(folder.join(made)).unwrap();
+        }
+    }
+}
+
 #[test]
 fn the_library_writes_the_same_of_every_case() {
-    let folder = with_pictures("part2-cases");
+    let folder = folder("part2-cases");
+    let mut parts = 0;
     for case in encoded() {
         let name = case.name;
-        let line = line(&folder, &case);
-        let expected = case.result.unwrap();
-        assert_eq!(succeed(&folder, &format!("encode {line} a.j2k")), "");
-        assert!(
-            fs::read(folder.join("a.j2k")).unwrap() == expected,
-            "{name}"
-        );
+        let expected = case.encode().unwrap();
+        for options in [true, false] {
+            let line = line(&folder, &case, options);
+            assert_eq!(
+                succeed(&folder, &format!("encode --force {line} a.j2k")),
+                ""
+            );
+            let made = fs::read(folder.join("a.j2k")).unwrap();
+            assert!(made == expected, "{name}: {line}");
+        }
 
         // It comes back from this command as from the library.
         succeed(&folder, "decode a.j2k a.pgx --components all");
         let image = decode_partial(&expected, &PartialDecodeOptions::default()).unwrap();
-        for (component, plane) in planes(&image).iter().enumerate() {
+        for (component, plane) in planes_of(&image).iter().enumerate() {
             let read = match image.info.components {
                 1 => fs::read(folder.join("a.pgx")),
                 _ => fs::read(folder.join(format!("a_{component}.pgx"))),
@@ -260,8 +336,8 @@ fn the_library_writes_the_same_of_every_case() {
             let read = read.unwrap();
             let samples = &read[read.len() - plane.len()..];
             // PGX files of two bytes here have the high one first.
-            let same = match plane.len() / (WIDTH * HEIGHT) {
-                1 => samples == plane,
+            let same = match case.planes[component].bits {
+                ..=8 => samples == plane,
                 _ => samples
                     .chunks(2)
                     .zip(plane.chunks(2))
@@ -269,56 +345,86 @@ fn the_library_writes_the_same_of_every_case() {
             };
             assert!(same, "{name}, component {component}");
         }
-        if case.picture == Picture::Grey {
+        if let [
+            Part2Plane {
+                bits: 8,
+                signed: false,
+                ..
+            },
+        ] = case.planes[..]
+        {
             succeed(&folder, "decode a.j2k a.pgx --force --region 3,2,9,5");
             let read = fs::read(folder.join("a.pgx")).unwrap();
             assert!(read.starts_with(b"PG ML +8 9 5\n"), "{name}");
-            let whole = planes(&image)[0].chunks(WIDTH);
-            let part: Vec<u8> = whole
-                .skip(2)
-                .take(5)
-                .flat_map(|row| row[3..12].to_vec())
-                .collect();
+            let whole = planes_of(&image)[0].chunks(case.width as usize);
+            let rows = whole.skip(2).take(5);
+            let part: Vec<u8> = rows.flat_map(|row| row[3..12].to_vec()).collect();
             assert!(read.ends_with(&part), "{name}");
+            parts += 1;
         }
-        for made in names(&folder) {
-            if made.starts_with("a") {
-                fs::remove_file(folder.join(made)).unwrap();
-            }
-        }
+        remove(&folder, "a");
     }
+    assert!(parts > 10);
 }
 
 #[test]
 fn the_library_refuses_the_same_by_name() {
-    let folder = with_pictures("part2-refused");
-    for case in refused() {
-        let error = fail(&folder, &format!("encode {} a.j2k", line(&folder, &case)));
-        let expected = case.result.unwrap_err().to_string();
-        assert!(error.contains(&expected), "{}: {error}", case.name);
-        assert!(!folder.join("a.j2k").exists());
+    let folder = folder("part2-refused");
+    let mut own = 0;
+    for (case, _) in part2_refused() {
+        // What no command asks for: a list of components that ends before the
+        // image does, numbers that are none, and lists of nothing.
+        let library = case.encode().unwrap_err().to_string();
+        for options in [true, false] {
+            let error = match (case.name, options) {
+                ("own-missing", _) => continue,
+                ("dc-nan", true) => "is not a decimal number",
+                // The file has a name where a number is missing.
+                ("dc-nan" | "offsets-nan" | "kernel-nan", _) => "needs a number",
+                ("stage-empty", _) => "a stage needs a collection",
+                ("collection-empty", _) => "inputs needs a number",
+                _ => &library,
+            };
+            own += usize::from(error != library);
+            let line = line(&folder, &case, options);
+            let said = fail(&folder, &format!("encode {line} a.j2k"));
+            assert!(said.contains(error), "{}: {said}", case.name);
+            assert!(!folder.join("a.j2k").exists());
+        }
     }
+    assert_eq!(own, 10);
+}
+
+/// A target quality is one of samples, and a curve codes other values.
+#[test]
+fn a_quality_of_a_curve_is_refused() {
+    let folder = with_pictures("part2-quality");
+    let line = format!("encode --psnr 30 --point-transform {GAMMA} grey a.j2k");
+    let error = fail(&folder, &line);
+    assert!(error.contains("`quality_layers`"), "{error}");
 }
 
 #[test]
 fn a_jpx_file_has_every_one_of_the_codestreams() {
-    let folder = with_pictures("part2-jpx");
+    let folder = folder("part2-jpx");
     let sent = |name: &str| succeed(&folder, name);
     for case in encoded() {
         let name = case.name;
-        let line = line(&folder, &case);
-        let expected = case.result.unwrap();
-        let color = match case.picture {
-            Picture::Color => "--color srgb",
-            _ => "--color grayscale",
+        let line = line(&folder, &case, true);
+        let expected = case.encode().unwrap();
+        let color = match case.planes.len() {
+            1 => "--color grayscale",
+            2 => "--color grayscale --channels 0=color:1,1=opacity",
+            _ => "--color srgb",
         };
         fs::write(folder.join("kept.j2k"), &expected).unwrap();
         // Of the picture, of the codestream, and of both.
-        for arguments in [
-            format!("{color} {line}"),
-            format!("{color} kept.j2k"),
-            format!("{color} {line} kept.j2k"),
-        ] {
+        let mut made = vec![format!("{color} kept.j2k")];
+        if case.planes.len() == 1 || is_colour(&case) {
+            made.push(format!("{color} {line}"));
+            made.push(format!("{color} {line} kept.j2k"));
+        }
+        for arguments in made {
             assert_eq!(sent(&format!("encode --force {arguments} a.jpx")), "");
             let file = fs::read(folder.join("a.jpx")).unwrap();
             let file = read_jpx(&file, &JpxLimits::default()).unwrap();
@@ -328,22 +434,20 @@ fn a_jpx_file_has_every_one_of_the_codestreams() {
                 assert!(*kept == expected, "{name}: {arguments}");
             }
         }
-        sent("decode a.jpx layer.png --layer 1");
+        sent("decode a.jpx layer.png --layer 0");
         sent("decode kept.j2k kept.pgx --components all");
-        sent("decode a.jpx within.pgx --codestream 1 --components all");
+        sent("decode a.jpx within.pgx --codestream 0 --components all");
         for made in names(&folder) {
             let Some(rest) = made.strip_prefix("within") else {
                 continue;
             };
             let kept = fs::read(folder.join(format!("kept{rest}"))).unwrap();
-            assert!(
-                fs::read(folder.join(&made)).unwrap() == kept,
-                "{name}: {made}"
-            );
-            fs::remove_file(folder.join(&made)).unwrap();
-            fs::remove_file(folder.join(format!("kept{rest}"))).unwrap();
+            let within = fs::read(folder.join(&made)).unwrap();
+            assert!(within == kept, "{name}: {made}");
         }
-        fs::remove_file(folder.join("layer.png")).unwrap();
+        for made in ["layer", "kept", "within"] {
+            remove(&folder, made);
+        }
     }
 }
 

@@ -1,9 +1,10 @@
 // Encodes with the extensions of ISO/IEC 15444-2, each by itself, several
 // together, and some that an encode refuses. They are described here once, and
 // every adapter's tests repeat them from this description: the Rust tests of the
-// C ABI, the native C tests for some, and the bindings' tests from the JSON that
-// `support/part2_answers.rs` of `emuella-j2k-test-support` makes of them. Every
-// number was chosen for these tests.
+// C ABI and of the command, the native C tests for some, and those of Python and
+// WebAssembly from the JSON that `support/part2_answers.rs` of
+// `emuella-j2k-test-support` makes of them. Every number was chosen for these
+// tests.
 
 use emuella_j2k::GeneralEncodeSplit as Part2Split;
 
@@ -871,6 +872,12 @@ pub fn part2_refused() -> Vec<(Part2Case, &'static str)> {
     own_missing.part2.components = vec![Part2Own::default(); 2];
     let mut transformed = stages("stage-and-transform", whole(None, None));
     transformed.component_transform = true;
+    // The stage makes three components of the two that are coded.
+    let kept = Numbers::Float32(vec![0.5, 0.25, 0.75, -0.5, 0.625, 0.25]);
+    let kept = part2_collection(&[0, 1], &[0, 1, 2], Some(kept), None);
+    let mut absent = stages("own-uncoded", vec![vec![kept]]);
+    absent.part2.components = vec![Part2Own::default(); 3];
+    absent.part2.components[2].trellis = true;
     let mut offset = stages("stage-and-dc-offsets", whole(None, None));
     offset.part2.dc_offsets = Some(Numbers::Unsigned8(vec![1, 2, 3]));
     let mut reversible = stages(
@@ -887,6 +894,7 @@ pub fn part2_refused() -> Vec<(Part2Case, &'static str)> {
     signed_gamma.planes[0].signed = true;
     vec![
         (own_missing, "for every component or for none"),
+        (absent, "and none of this index"),
         (offsets("dc-count", false, Numbers::Unsigned8(vec![1, 2])), "a DC offset for each component"),
         (offsets("dc-nan", true, Numbers::Float32(vec![f32::NAN])), "a DC offset must be finite"),
         (offsets("dc-infinite", true, Numbers::Float64(vec![f64::NEG_INFINITY])), "a DC offset must be finite"),
