@@ -1,8 +1,8 @@
 # C ABI design and safety contract
 
 Status: implemented experimental major-zero boundary. Its generated header and
-Linux x86-64 native checks do not yet constitute an ABI-major-one compatibility
-promise.
+native checks on Linux and Windows x86-64 do not yet constitute an ABI-major-one
+compatibility promise.
 
 ## Purpose
 
@@ -964,11 +964,12 @@ failure atomicity, source stability or resource bounds.
 
 ## Verification gates for the first implementation
 
-The current Linux x86-64 gate checks header drift, the shared-library symbol
-allow-list, layout assertions, and C11/C++17 compile, shared/static link and
-runtime source-inspect-decode-copy journeys. Rust tests cover ordinary pointer
-validation, callback failure and provenance, malformed input, bounds,
-workspace reuse, natural `Send`/`Sync`, panic containment and poisoning.
+The current gates on Linux and Windows x86-64 check header drift, the
+shared-library symbol allow-list, layout assertions, and C11/C++17 compile,
+shared/static link and runtime source-inspect-decode-copy journeys. Rust tests
+cover ordinary pointer validation, callback failure and provenance, malformed
+input, bounds, workspace reuse, natural `Send`/`Sync`, panic containment and
+poisoning.
 The additive multi-component request, indexed copy/descriptor and work accessor
 retain these six raw-operation sites and extend the helper-delegation inventory.
 Native C11/C++17 shared and static tests also check their full layouts, reordered

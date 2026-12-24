@@ -102,3 +102,80 @@ jobs:
           name: emuella-j2k-nextest-${{ github.run_id }}-${{ github.run_attempt }}
           path: nextest-reports/*/junit.xml
           if-no-files-found: warn
+
+  # Windows x86-64, beside the job above and in two parts, neither of which
+  # needs anything from another. Every step runs, so that one run shows all
+  # that fails. What does not depend on the system is checked above alone.
+  windows-tests:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.0
+      - name: Install pinned Nextest
+        uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b # v2.89.0
+        with:
+          tool: cargo-nextest@0.9.146
+          checksum: true
+          fallback: none
+      - name: Provide the Python that the binding is built for
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v3-emuella-ci-windows
+          cache-bin: false
+          cache-on-failure: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Test the workspace and the command line
+        run: python scripts/run-nextest.py workspace --workspace --locked
+      - name: Test the examples in the documentation
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --doc --locked
+      - name: Preserve Nextest reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: emuella-j2k-nextest-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/nextest/*/junit.xml
+          if-no-files-found: warn
+
+  windows-adapters:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: clippy
+      - name: Provide the Python of the binding's tests
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install pinned numpy for the binding's tests
+        run: >-
+          python -m pip install --disable-pip-version-check --no-deps
+          --only-binary :all: --require-hashes
+          -r crates/emuella-j2k-python/tests/requirements.txt
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v3-emuella-ci-windows
+          cache-bin: false
+          cache-on-failure: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Check the C library and its native consumers
+        run: python scripts/check-c-api-windows.py
+      - name: Test the Python binding
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          PYTHON: python
+        run: sh scripts/check-python-binding.sh
+      - name: Lint what is compiled for Windows
+        if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings

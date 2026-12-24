@@ -628,7 +628,7 @@ class WorkerTests(unittest.TestCase):
                     import time
 
                     if "timeout.j2k" in sys.argv[2]:
-                        time.sleep(2)
+                        time.sleep(60)
                     # Report the route by the comparison flags the runner sent.
                     if "--all-components" in sys.argv:
                         route = "general-part1"
@@ -645,12 +645,12 @@ class WorkerTests(unittest.TestCase):
             )
             codec.chmod(0o755)
             case = comparison_case()
-            result = runner.run_case(codec, root, case, 0.5)
+            result = runner.run_case(codec, root, case, 60.0)
             self.assertTrue(result.passed)
             # Class 0 compares the codestream component; Class 1 the image's.
             self.assertEqual(result.route, "general-part1-domain-adapter")
             class1 = runner.dataclasses.replace(case, compliance_class="1")
-            self.assertEqual(runner.run_case(codec, root, class1, 0.5).route, "general-part1")
+            self.assertEqual(runner.run_case(codec, root, class1, 60.0).route, "general-part1")
             class1hf = runner.dataclasses.replace(case, compliance_class="1HF")
             self.assertFalse(class1hf.before_component_transform)
             timed = runner.dataclasses.replace(case, input="files/timeout.j2k")

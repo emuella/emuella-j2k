@@ -130,10 +130,11 @@ ASSERT_OFFSET(EmuellaJ2kJpxContentsV0, vendor_feature_count, 176);
 ASSERT_OFFSET(EmuellaJ2kJpxContentsV0, baseline, 184);
 ASSERT_OFFSET(EmuellaJ2kJpxContentsV0, reserved_bytes, 185);
 
-/* Zeroed storage that is released with everything else that a description names. */
+/* The header of zeroed storage that is released with everything else that a
+ * description names. The storage follows it, aligned for every type here. */
 struct JpxKept {
   struct JpxKept *before;
-  max_align_t data[];
+  uint64_t alignment;
 };
 
 static void *jpx_keep(struct JpxKept **kept, size_t length) {
@@ -141,7 +142,7 @@ static void *jpx_keep(struct JpxKept **kept, size_t length) {
   assert(one != NULL);
   one->before = *kept;
   *kept = one;
-  return one->data;
+  return one + 1;
 }
 
 static void jpx_release(struct JpxKept *kept) {
