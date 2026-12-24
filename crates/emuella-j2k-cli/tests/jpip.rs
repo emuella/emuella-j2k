@@ -11,8 +11,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+#[cfg(unix)]
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -345,7 +347,7 @@ fn layers_and_movies_are_not_served_but_an_image_beside_them_is() {
         ("still.mjp2", "a Motion JPEG 2000 file"),
         ("named.jp2", "a Motion JPEG 2000 file"),
     ] {
-        let message = format!("shelf/{name}\": it is {kind} and not a JP2 file too");
+        let message = format!("{name}\": it is {kind} and not a JP2 file too");
         let told = |line: &String| line.contains(" left out ") && line.contains(&message);
         assert!(server.told.iter().any(told), "{name}: {:?}", server.told);
         let errors = fail(&folder, &format!("serve shelf/{name}"));
@@ -507,23 +509,26 @@ fn a_directory_gives_its_images_by_their_names_alone() {
     fs::create_dir(shelf.join("inner.jp2")).unwrap();
     let copy = |name: &str| fs::copy(folder.join("image.jp2"), shelf.join(name)).unwrap();
     copy("b.JP2");
-    copy("a 1%+\u{e9}#?.jp2");
+    // Windows has no question mark in a name.
+    let (mark, encoded) = if cfg!(windows) {
+        ("", "")
+    } else {
+        ("?", "%3F")
+    };
+    copy(&format!("a 1%+\u{e9}#{mark}.jp2"));
     copy(".hidden.jp2");
     copy("notes.txt");
     fs::write(shelf.join("damaged.jp2"), "none").unwrap();
-    let mut linked = 0;
+    let linked = usize::from(cfg!(unix));
     #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink("../image.jp2", shelf.join("link.jp2")).unwrap();
-        linked += 1;
-    }
+    std::os::unix::fs::symlink("../image.jp2", shelf.join("link.jp2")).unwrap();
     let server = Served::start(&folder, "shelf");
     let urls = server.urls();
     let at = server.address();
     assert_eq!(
         urls,
         [
-            format!("http://{at}/a%201%25%2B%C3%A9%23%3F.jp2"),
+            format!("http://{at}/a%201%25%2B%C3%A9%23{encoded}.jp2"),
             format!("http://{at}/b.JP2"),
         ]
     );
@@ -549,7 +554,8 @@ fn a_directory_gives_its_images_by_their_names_alone() {
     // Nothing else has a name, whatever a request says of paths.
     let before = names(&folder);
     let full = folder.join("image.jp2");
-    let full = full.to_str().unwrap();
+    let full = full.to_str().unwrap().replace('\\', "/");
+    let full = format!("/{}", full.trim_start_matches('/'));
     for path in [
         "/",
         "/image.jp2",
@@ -565,7 +571,7 @@ fn a_directory_gives_its_images_by_their_names_alone() {
         "/damaged.jp2",
         "/link.jp2",
         "/inner.jp2",
-        full,
+        &full,
         &format!("/{full}"),
     ] {
         let errors = fail(&folder, &format!("fetch http://{at}{path} --save no.jp2"));
@@ -774,6 +780,10 @@ fn fetch_refuses_before_it_asks_a_server() {
         let errors = fail(&folder, &format!("fetch {}", line.replace('U', url)));
         assert!(errors.contains(message), "{line}: {errors}");
         assert_eq!(names(&folder), before, "{line}");
+    }
+    if cfg!(windows) {
+        let errors = fail(&folder, &format!("fetch {url} a.png --save A.PNG"));
+        assert!(errors.contains("cannot be the picture"), "{errors}");
     }
     assert_eq!(fs::read(folder.join("old.png")).unwrap(), b"old");
     assert!(succeed(&folder, "fetch --help").starts_with("usage: "));

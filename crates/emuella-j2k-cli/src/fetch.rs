@@ -131,10 +131,12 @@ fn folder(path: &Path) -> &Path {
 /// Refuse to write both files under one name.
 fn differ(save: &Path, picture: &Path) -> Result<(), String> {
     let place = |path: &Path| {
-        (
-            folder(path).canonicalize().ok(),
-            path.file_name().map(OsString::from),
-        )
+        let name = path.file_name().map(|name| match cfg!(windows) {
+            // There it does not depend on case.
+            true => name.to_ascii_lowercase(),
+            false => name.to_owned(),
+        });
+        (folder(path).canonicalize().ok(), name)
     };
     if place(save) == place(picture) {
         return Err(format!(

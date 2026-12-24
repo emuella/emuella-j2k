@@ -133,13 +133,13 @@ mod wake {
 mod wake {
     use std::{io, net::TcpListener};
 
-    pub type Handle = ();
+    pub struct Handle;
 
     pub fn of(_: &TcpListener) -> io::Result<Handle> {
-        Ok(())
+        Ok(Handle)
     }
 
-    pub fn wake((): &Handle) {}
+    pub fn wake(_: &Handle) {}
 }
 
 impl fmt::Debug for Server {
@@ -273,8 +273,10 @@ enum End {
     Late,
 }
 
-/// Windows does not wake a thread that waits for a connection when another one
-/// shuts it. There a thread looks for itself this often.
+/// Windows does not wake a thread that waits to read or write when another one
+/// shuts the connection. There a thread that reads looks for itself this often. One
+/// that writes does so ten times as often, since it has to find out for itself when
+/// there is room too.
 pub(crate) const LOOK: Duration = Duration::from_millis(50);
 
 /// Read what there is, until `deadline`.
