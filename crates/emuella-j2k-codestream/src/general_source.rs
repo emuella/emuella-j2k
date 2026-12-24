@@ -44,6 +44,7 @@ pub struct GeneralPart1Source<S> {
     source: S,
     header_bytes: Vec<u8>,
     codestream: Codestream,
+    uses_part2: bool,
     admission: GeneralPart1Admission,
     payload_spans: BTreeMap<u16, Vec<SourcePayloadSpan>>,
     reuse: SourceReuse,
@@ -106,6 +107,7 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
             source,
             header_bytes: scan.marker_bytes,
             codestream: scan.codestream,
+            uses_part2: scan.part2.is_some(),
             admission,
             payload_spans: scan.payload_spans,
             reuse: SourceReuse::default(),
@@ -136,6 +138,24 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
     /// [`inspect_part1_source`] reports it.
     pub fn inspect(&self) -> Result<Part1SourceInspection> {
         inspect_part1_source_codestream(&self.codestream, self.admission.image_siz())
+    }
+
+    /// Whether the headers use an extension of ISO/IEC 15444-2, which
+    /// [`crate::parse`] refuses.
+    pub fn uses_part2(&self) -> bool {
+        self.uses_part2
+    }
+
+    /// Where the codestream ends in its source, just after the EOC marker that
+    /// follows its last tile-part.
+    pub fn end(&self) -> u64 {
+        self.payload_spans
+            .values()
+            .flatten()
+            .map(|span| span.source_offset + span.len as u64)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(2)
     }
 
     /// The number of tile-parts the headers hold.

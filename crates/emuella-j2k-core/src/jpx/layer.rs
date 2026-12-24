@@ -5,6 +5,7 @@
 //! has the contract, and each reading chosen where the text is unclear.
 
 mod channels;
+pub(super) mod check;
 mod colour;
 #[cfg(test)]
 pub(super) mod tests;
@@ -13,7 +14,7 @@ use super::map_error;
 use crate::general_presentation::{Axis, channel_format, native_value};
 use crate::*;
 use alloc::format;
-use channels::{Channel, Number, Opacity, Used, layer_channels, table};
+use channels::{Channel, Meanings, Number, Opacity, layer_channels, table};
 use colour::{Colour, Conversion};
 
 /// Pixels that are worked on together.
@@ -86,7 +87,9 @@ const RUN: usize = 4096;
 /// # Errors
 /// - [`J2kError::InvalidParameter`] when the file has no layer of this number.
 /// - [`J2kError::Unsupported`], naming the rule, for a file that breaks one of
-///   [`JpxRule`]. The same, naming the feature, for a colourspace, an opacity
+///   [`JpxRule`] in a way that leaves a picture in doubt
+///   ([`JpxDeparture::doubt`]). [`JpxFile::departures`] lists every rule that
+///   the file breaks. The same, naming the feature, for a colourspace, an opacity
 ///   or a registration that is not rendered, for a sample that is not a number,
 ///   and for what the codestreams use that is not decoded.
 /// - [`J2kError::InvalidInput`] when the file's boxes contradict one another or
@@ -161,11 +164,11 @@ pub(super) fn render_layer(
     }
 
     let channels = layer_channels(file, &members)?;
-    charge((specifications.len() as u64).saturating_mul(channels.len() as u64))?;
+    charge((specifications.len() as u64).saturating_add(channels.len() as u64))?;
+    let mut meanings = Meanings::new(file, layer, &channels);
     let (used, rendering) = colour::choose(specifications, |specification| {
         let colour = Colour::new(&specification.method, options)?;
-        let mut used = Used::default();
-        let meaning = channels::meaning(file, layer, &channels, colour.channels(), &mut used)?;
+        let (used, meaning) = meanings.of(colour.channels())?;
         Ok((used, Rendering::new(colour, meaning)?))
     })?;
     if options.target_layout == ComponentLayout::Interleaved

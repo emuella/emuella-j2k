@@ -57,7 +57,7 @@ about quantisation. `CodestreamInfo::part2` describes the ATK marker segments.
 | A kernel in use with a finite 128-bit number that is too large for 64-bit floating point | Its arithmetic is in 64 bits |
 | A reversible tile-component whose samples leave 32 bits during synthesis | The samples would wrap |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
-| `decode_rendered_partial` and `decode_rendered_partial_into` | These take the presentation of a container |
+| `decode_rendered_partial` and `decode_rendered_partial_into` | Not implemented for a codestream that needs Part 2; `decode` renders the whole image |
 
 These are invalid input:
 

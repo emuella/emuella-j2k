@@ -299,15 +299,13 @@ caller's, derived or expounded, and the codestream names them as it does without
 a trellis (Equation D-1, page 58).
 
 A code-block is quantised in the scan of Part 1 D.1 from state 0 (D.2, page 58).
-There are two quantisers, and each state has one of them. Both have the value
-zero. Away from it the values of each are a whole step apart, and those of the
-one lie half a step from those of the other, so that the one that has the odd
-halves has its first values half a step from zero. The parity of an index
-decides the next state. The text leaves the choice of indices to the encoder and
-gives a method without requiring it (D.3, pages 59 and 60). This one keeps, for
-each of the eight states, the best way into it, and so finds the indices whose
-values have the least sum of squared errors over the code-block. It does not
-weigh the bits that they take.
+Each state has one of two quantisers. The values of either are a whole step apart,
+but for the one that is half a step from zero, and those of the two together half
+a step. The parity of an index decides the next state. The text leaves the choice
+of indices to the encoder and gives a method without requiring it (D.3, pages 59
+and 60). This one keeps, for each of the eight states, the best way into it, and
+so finds the indices whose values have the least sum of squared errors over the
+code-block. It does not weigh the bits that they take.
 
 With HT code-blocks the encoder writes the cleanup pass of the last bit-plane.
 `GeneralEncodeHtPasses::Refinement` would replace that pass, without which a

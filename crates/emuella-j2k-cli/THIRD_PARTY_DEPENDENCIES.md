@@ -4,7 +4,7 @@
 
 Distribution target: `cli` (`emuella-j2k-cli`)
 
-Locked graph: repository `Cargo.lock` SHA-256 `0c4935df5c1d7297d637e6c19fc2ea99d57b1e768b8662053ae09593d23d542e`.
+Locked graph: repository `Cargo.lock` SHA-256 `fe2ea74585ed6de7c25fe17531001c5430973c9f034004ebfa0aab067f0df799`.
 
 This inventory is derived from `cargo metadata --locked --format-version 1`
 without a platform filter, so `runtime` is the conservative union of normal,
@@ -16,9 +16,19 @@ release binary. Workspace-authored Emuella crates are excluded because their
 licensing and derived-source provenance are documented by the distribution's
 primary `LICENSE`, `NOTICE`, and `THIRD_PARTY.md` files.
 
-Summary: 0 external runtime package(s), 0 external
+Summary: 11 external runtime package(s), 0 external
 build-only package(s), and 0 external dev-only package(s).
 
 | Package | Version | Binary role | Locked source | Package checksum | SPDX licence expression | Bundled licence/notice text |
 | --- | --- | --- | --- | --- | --- | --- |
-| _None_ | — | — | — | — | — | No external Cargo dependencies |
+| `adler2` | `2.0.1` | runtime | `registry+https://github.com/rust-lang/crates.io-index` | `320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa` | `0BSD OR MIT OR Apache-2.0` | `THIRD_PARTY_LICENSES/adler2-2.0.1/LICENSE-APACHE`<br>`THIRD_PARTY_LICENSES/adler2-2.0.1/LICENSE-MIT`<br>Alternative not taken, text not bundled: `LICENSE-0BSD` |
+| `bitflags` | `2.13.1` | runtime | `registry+https://github.com/rust-lang/crates.io-index` | `b588b76d00fde79687d7646a9b5bdf3cc0f655e0bbd080335a95d7e96f3587da` | `MIT OR Apache-2.0` | `THIRD_PARTY_LICENSES/bitflags-2.13.1/LICENSE-APACHE`<br>`THIRD_PARTY_LICENSES/bitflags-2.13.1/LICENSE-MIT` |
+| `cfg-if` | `1.0.4` | runtime | `registry+https://github.com/rust-lang/crates.io-index` | `9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801` | `MIT OR Apache-2.0` | `THIRD_PARTY_LICENSES/cfg-if-1.0.4/LICENSE-APACHE`<br>`THIRD_PARTY_LICENSES/cfg-if-1.0.4/LICENSE-MIT` |
+| `crc32fast` | `1.5.6` | runtime | `registry+https://github.com/rust-lang/crates.io-index` | `fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945` | `MIT OR Apache-2.0` | `THIRD_PARTY_LICENSES/crc32fast-1.5.6/LICENSE-APACHE`<br>`THIRD_PARTY_LICENSES/crc32fast-1.5.6/LICENSE-MIT` |
+| `fdeflate` | `0.3.7` | runtime | `registry+https://github.com/rust-lang/crates.io-index` | `1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c` | `MIT OR Apache-2.0` | `THIRD_PARTY_LICENSES/fdeflate-0.3.7/LICENSE-APACHE`<br>`THIRD_PARTY_LICENSES/fdeflate-0.3.7/LICENSE-MIT` |
+| `flate2` | `1.1.11` | runtime | `registry+https://github.com/rust-lang/crates.io-index` | `626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4` | `MIT OR Apache-2.0` | `THIRD_PARTY_LICENSES/flate2-1.1.11/LICENSE-APACHE`<br>`THIRD_PARTY_LICENSES/flate2-1.1.11/LICENSE-MIT` |
+| `miniz_oxide` | `0.8.9` | runtime | `registry+https://github.com/rust-lang/crates.io-index` | `1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316` | `MIT OR Zlib OR Apache-2.0` | `THIRD_PARTY_LICENSES/miniz_oxide-0.8.9/LICENSE`<br>`THIRD_PARTY_LICENSES/miniz_oxide-0.8.9/LICENSE-APACHE.md`<br>`THIRD_PARTY_LICENSES/miniz_oxide-0.8.9/LICENSE-MIT.md`<br>`THIRD_PARTY_LICENSES/miniz_oxide-0.8.9/LICENSE-ZLIB.md` |
+| `miniz_oxide` | `0.9.1` | runtime | `registry+https://github.com/rust-lang/crates.io-index` | `b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c` | `MIT OR Zlib OR Apache-2.0` | `THIRD_PARTY_LICENSES/miniz_oxide-0.9.1/LICENSE`<br>`THIRD_PARTY_LICENSES/miniz_oxide-0.9.1/LICENSE-APACHE.md`<br>`THIRD_PARTY_LICENSES/miniz_oxide-0.9.1/LICENSE-MIT.md`<br>`THIRD_PARTY_LICENSES/miniz_oxide-0.9.1/LICENSE-ZLIB.md` |
+| `png` | `0.18.1` | runtime | `registry+https://github.com/rust-lang/crates.io-index` | `60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61` | `MIT OR Apache-2.0` | `THIRD_PARTY_LICENSES/png-0.18.1/LICENSE-APACHE`<br>`THIRD_PARTY_LICENSES/png-0.18.1/LICENSE-MIT` |
+| `simd-adler32` | `0.3.10` | runtime | `registry+https://github.com/rust-lang/crates.io-index` | `3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea` | `MIT` | `THIRD_PARTY_LICENSES/simd-adler32-0.3.10/LICENSE.md` |
+| `zlib-rs` | `0.6.10` | runtime | `registry+https://github.com/rust-lang/crates.io-index` | `7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14` | `Zlib` | `THIRD_PARTY_LICENSES/zlib-rs-0.6.10/LICENSE` |

@@ -1,0 +1,106 @@
+{
+  "format": "jph",
+  "bytes": "BYTES",
+  "decodes": {
+    "rendered": true,
+    "rendered_error": null,
+    "needs_icc_intent": false,
+    "components": true,
+    "components_error": null
+  },
+  "image": {
+    "width": 40,
+    "height": 24,
+    "components": 3,
+    "color_model": "rgb"
+  },
+  "components": [
+    {
+      "index": 0,
+      "width": 40,
+      "height": 24,
+      "x_origin": 0,
+      "y_origin": 0,
+      "horizontal_separation": 1,
+      "vertical_separation": 1,
+      "precision": 8,
+      "signed": false,
+      "decomposition_levels": 2,
+      "transform": "reversible_5_3",
+      "code_block_width": 32,
+      "code_block_height": 16
+    },
+    {
+      "index": 1,
+      "width": 40,
+      "height": 24,
+      "x_origin": 0,
+      "y_origin": 0,
+      "horizontal_separation": 1,
+      "vertical_separation": 1,
+      "precision": 8,
+      "signed": false,
+      "decomposition_levels": 2,
+      "transform": "reversible_5_3",
+      "code_block_width": 32,
+      "code_block_height": 16
+    },
+    {
+      "index": 2,
+      "width": 40,
+      "height": 24,
+      "x_origin": 0,
+      "y_origin": 0,
+      "horizontal_separation": 1,
+      "vertical_separation": 1,
+      "precision": 8,
+      "signed": false,
+      "decomposition_levels": 2,
+      "transform": "reversible_5_3",
+      "code_block_width": 32,
+      "code_block_height": 16
+    }
+  ],
+  "codestream": {
+    "kind": "htj2k",
+    "tile_width": 32,
+    "tile_height": 16,
+    "tile_origin_x": 0,
+    "tile_origin_y": 0,
+    "layers": 1,
+    "progression": "RPCL",
+    "component_transform": true,
+    "part2_extensions": []
+  },
+  "container": {
+    "brand": "jph ",
+    "compatible_brands": [
+      "jph "
+    ],
+    "codestreams": 1,
+    "color": "srgb",
+    "capture_resolution": {
+      "horizontal_numerator": 5,
+      "horizontal_denominator": 2,
+      "horizontal_exponent": 4,
+      "vertical_numerator": 3000,
+      "vertical_denominator": 1,
+      "vertical_exponent": 1
+    },
+    "display_resolution": null
+  },
+  "metadata": [
+    {
+      "place": "file",
+      "kind": "xml",
+      "bytes": 4
+    },
+    {
+      "place": "file",
+      "kind": "uuid",
+      "id": "01234567-89ab-cdef-0123-456789abcdef",
+      "bytes": 3
+    }
+  ],
+  "metadata_error": null
+}

@@ -2,9 +2,9 @@
 
 use emuella_j2k_core::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeHtPasses, GeneralEncodeLayers, GeneralEncodePacketHeaders,
-    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
-    ProgressionOrder,
+    GeneralEncodeComment, GeneralEncodeFrameRate, GeneralEncodeHtPasses, GeneralEncodeLayers,
+    GeneralEncodePacketHeaders, GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeStep,
+    GeneralEncodeTileParts, GeneralEncodeVolume, ProgressionOrder,
 };
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -53,6 +53,21 @@ pub(super) fn tile_parts(name: &str) -> PyResult<GeneralEncodeTileParts> {
             ("single", GeneralEncodeTileParts::Single),
             ("by_resolution", GeneralEncodeTileParts::ByResolution),
             ("by_component", GeneralEncodeTileParts::ByComponent),
+        ],
+    )
+}
+
+/// A profile and its frame rate: how many frames there are in how many seconds.
+pub(super) fn profile(
+    (name, (frames, seconds)): (String, (u32, u32)),
+) -> PyResult<GeneralEncodeProfile> {
+    let rate = GeneralEncodeFrameRate::new(frames, seconds);
+    choice(
+        "profile",
+        &name,
+        &[
+            ("cinema_2k", GeneralEncodeProfile::Cinema2k(rate)),
+            ("cinema_4k", GeneralEncodeProfile::Cinema4k(rate)),
         ],
     )
 }

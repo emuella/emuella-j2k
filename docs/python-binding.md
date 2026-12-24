@@ -5,9 +5,9 @@ built from `crates/emuella-j2k-python`; no package or wheel is published, and
 its Python surface carries no compatibility promise before the first release.
 
 The binding is an adapter over the [Rust facade](rust-api.md). It calls the
-facade's in-memory operations and adds no codec behaviour: admission, sample
-values, descriptors, encoded bytes and refusals are the facade's. The module also keeps the
-earlier `Htj2kCodec` class and `version()` function unchanged.
+facade and adds no codec behaviour: admission, sample values, descriptors,
+encoded bytes and refusals are the facade's. The module also keeps the earlier
+`Htj2kCodec` class and `version()` function unchanged.
 
 ## Decoding
 
@@ -43,7 +43,7 @@ red = rendered.planes[0]  # a numpy array of shape (height, width)
 | Member | Facade operation | Result |
 | --- | --- | --- |
 | `info` | `inspect` | dictionary of format, support status, image, codestream kind and container boxes |
-| `rendered_shape()` | `decode_shape` | dictionary describing the whole-image rendered output |
+| `rendered_shape(**icc)` | `decode_shape` | dictionary describing the whole-image rendered output, with the two ICC arguments below |
 | `describe(**request)` | `decode_partial_info` and `decode_partial_component_info` | dictionary of the window, colour model and component descriptors |
 | `decode(**request)` | `decode_partial`, `decode` or `decode_rendered_partial` | `DecodedImage` |
 
@@ -67,11 +67,18 @@ Requests take keyword arguments only:
 | `component_domain` | `"image"` | `"image"` or `"codestream"` component indices |
 | `max_threads` | `None` (the facade's default budget) | the facade's thread limit, honoured exactly |
 | `max_output_samples` | `None` | the facade's output-sample limit |
+| `any_icc_profile` | `None` | an intent with which to render any ICC profile: `"perceptual"`, `"media_relative_colorimetric"`, `"saturation"` or `"icc_absolute_colorimetric"` |
+| `icc_black_point_compensation` | `False` | whether that rendering compensates for the profile's black point |
 
 Component mode calls `decode_partial`. Rendered mode calls `decode` for the
 whole image and `decode_rendered_partial` for a region, tile or reduction; a
 whole-image rendered request must use the image component domain. The facade
 validates every other combination and refuses it with a typed exception.
+
+The ICC arguments are the facade's
+[`any_icc_profile` and `icc_black_point_compensation`](rust-api.md) options.
+They apply to every rendered request, for the whole image or for a region, tile
+or reduction. As in the facade, a component-mode request does not use them.
 
 ### Results
 
@@ -87,9 +94,93 @@ the component's signedness: `uint8`, `int8`, `uint16`, `int16`, `uint32` or
 values sign-extended. Each descriptor's `dtype` key names that type.
 
 Colour models are `"grayscale"`, `"rgb"`, `"rgba"`, `"rgba_premultiplied"`,
-`"ycbcr"` and `"unknown"`. `decode` needs numpy at run time; inspection,
-descriptions and refusals do not. The package metadata does not yet declare
-numpy as a dependency.
+`"ycbcr"`, `"cmyk"` and `"unknown"`. Only the arrays of `decode` use
+[numpy](#numpy); inspection, descriptions and refusals do not import it.
+
+### Sources read as needed
+
+`SourceDecoder(source)` decodes a raw codestream that it does not hold in
+memory. `source` is a path, as `str` or `os.PathLike`, or a binary file object
+with `seek`, `tell` and `read`. Opening reads the headers once, and each request
+then reads the packets of the tiles that it needs.
+
+```python
+decoder = emuella_j2k.SourceDecoder("large.j2k")
+window = decoder.decode(region=(40_000, 25_000, 1024, 1024), max_threads=4)
+```
+
+| Member | Facade operation | Result |
+| --- | --- | --- |
+| `SourceDecoder(source, max_header_bytes=None, max_markers=None, max_tile_parts=None)` | `SourceDecoder::open_with_limits` | a decoder |
+| `describe(**request)` | `SourceDecoder::info` and `component_info` | the dictionary that `Decoder.describe` returns, without a read |
+| `decode(cancel=None, **request)` | `SourceDecoder::decode_with_stop` | `DecodedImage` |
+| `retained_bytes`, `release_retained()` | the same names | the bytes of plans and storage kept for later requests, and their release |
+
+Requests take the arguments of `Decoder` but `mode` and the ICC arguments,
+because the facade's `SourceDecoder` gives native components alone. `cancel`
+takes a `CancelFlag`, whose `cancel()` from another thread stops the decode with
+`CancelledError`. An opening limit that the codestream exceeds raises
+`UnsupportedError`, as the facade refuses it.
+
+A JP2 or JPH file raises `UnsupportedError` with feature `"input_format"`:
+`SourceFileDecoder(source)` reads those. It takes the same sources and gives
+rendered images and native components.
+
+```python
+decoder = emuella_j2k.SourceFileDecoder("large.jp2")
+window = decoder.decode(mode="rendered", region=(40_000, 25_000, 1024, 1024))
+```
+
+| Member | Facade operation | Result |
+| --- | --- | --- |
+| `SourceFileDecoder(source, max_boxes=None, max_bytes=None, max_header_bytes=None, max_markers=None, max_tile_parts=None)` | `SourceFileDecoder::open_with_limits` | a decoder |
+| `info` | `metadata` | the dictionary that `Decoder.info` is, though `support_detail` can give a more exact reason |
+| `rendered_shape(**icc)` | `rendered_shape` | what `Decoder.rendered_shape` returns, without a read |
+| `describe(**request)` | `partial_info` and `partial_component_info` | what `Decoder.describe` returns or raises, without a read |
+| `decode(cancel=None, **request)` | `decode_partial_with_stop`, `decode_rendered_with_stop` or `decode_rendered_partial_with_stop` | `DecodedImage` |
+| `retained_bytes`, `release_retained()` | the same names | as for `SourceDecoder` |
+
+Requests take all the arguments of `Decoder`, with one difference: component
+requests are served as `SourceDecoder` serves them. Opening reads the headers of
+the file's boxes, the contents of those that describe the image and the headers
+of the codestream, and passes over the rest. `max_boxes` and `max_bytes` limit
+the first two and raise `ResourceLimitError`; lower `max_bytes`, which is 256 MiB,
+for a file that is not trusted, because the boxes within those contents can take
+many times their length in memory. The facade's
+[files read on demand](jp2-presentation.md#files-read-on-demand) says what is
+refused at another time than in memory.
+
+With either class, the source must not change while the decoder is in use.
+Nothing else may move a file object's position, which the decoder leaves
+anywhere, or close it. Several threads may share a decoder. They read a file
+object in turn, holding the global interpreter lock only within its methods.
+Those methods cannot use the decoder, nor wait for a thread that does.
+
+A source that cannot be opened, ends early or fails raises `SourceError`. What
+a file object raised, or the `OSError` of a path that does not open, is its
+`__cause__`. An exception that is not an `Exception`, such as
+`KeyboardInterrupt`, passes through unchanged.
+
+### Metadata of files
+
+`read_file_metadata(data, max_boxes=None, max_bytes=None)` calls the facade's
+function of that name. It returns the XML, UUID, UUID Info and Intellectual
+Property boxes of a JP2 or JPH file, given as `bytes`, in the file's order. It
+does not read the codestream.
+
+`read_source_file_metadata(source, max_boxes=None, max_bytes=None)` returns the
+same from a path or a file object, as `SourceFileDecoder` takes them, and passes
+over the contents of every other box but those that describe the image.
+
+```python
+for found in emuella_j2k.read_file_metadata(data):
+    if found["box"][0] == "xml":
+        print(found["place"], found["box"][1].decode())
+```
+
+Each box is a dictionary. `place` is `"file"`, or `"jp2_header"` for a box
+within the JP2 Header box. `box` is a tuple as the `metadata` of
+[`FileOptions`](#files) takes it, with UUIDs as 16 `bytes`.
 
 ## Encoding
 
@@ -98,9 +189,8 @@ numpy as a dependency.
 `encode_general_with` and `encode_general_file`, so the
 [general encoding guide](general-encode.md) says what each parameter means,
 which combinations are refused, how layers meet their targets and how much
-storage an encode needs. Regions of interest, the digital cinema profiles and
-the extensions of Part 2 cannot be chosen from Python yet. Encoding does not need
-numpy.
+storage an encode needs. The extensions of Part 2 cannot be chosen from Python
+yet. Encoding reads the buffer protocol and does not import numpy.
 
 ```python
 import emuella_j2k
@@ -150,10 +240,26 @@ samples are signed.
 | `cancel` (not `requirements`) | `None` | a `CancelFlag` |
 
 `Component(samples, precision=None, separation=(1, 1), quantization=None,
-guard_bits=None, coding=None)` gives a component a precision, a horizontal and
-vertical distance between samples and a coding of its own. What it leaves out
-is the call's precision and the encoder's coding. Its array must have exactly
-the rows and columns that a component of that separation has in the image area.
+guard_bits=None, coding=None, region=None)` gives a component a precision, a
+horizontal and vertical distance between samples, a coding and a region of
+interest of its own. What it leaves out is the call's precision and the
+encoder's coding. Its array must have exactly the rows and columns that a
+component of that separation has in the image area.
+
+`region` marks the samples that are coded before all others, by the facade's
+[region of interest](general-encode.md#region-of-interest). It is a tuple
+`(x, y, width, height)` in the columns and rows of the component's array, or a
+mask: an array of that shape, of booleans or 8-bit integers, whose samples that
+are not zero make the region. A mask is copied with the samples. Under
+`component_transform`, give components 0, 1 and 2 the same region, because a
+sample of the image is made of all three.
+
+```python
+layers = ("bytes", [20_000, None])  # the face is whole before the rest
+encoder = emuella_j2k.Encoder(layers=layers, component_transform=True)
+planes = [emuella_j2k.Component(image[..., i], region=face) for i in range(3)]
+codestream = encoder.encode(planes)
+```
 
 A sample outside its precision is refused, never clipped or masked, whatever
 the width of the array's type.
@@ -177,11 +283,19 @@ Every parameter of `Encoder` is a keyword argument:
 | `packet_headers` | `"bit_stream"` | `"bit_stream"`, `"main_header"` or `"tile_part_headers"` |
 | `comments` | `[]` | a `str` for text, which ISO/IEC 8859-15 must hold, and `bytes` for binary data |
 | `layers` | `None` | one layer, or a kind and a number for each layer |
+| `profile` | `None` | `("cinema_2k", (frames, seconds))` or `("cinema_4k", (frames, seconds))`, such as `(24, 1)` or `(24000, 1001)` |
 | `max_threads`, `max_working_bytes`, `max_output_bytes` | `None` | the facade's limits, of which the defaults set none on storage |
 
 The kinds of `layers` are `"passes"`, `"bytes"`, `"millibits_per_sample"` and
 `"psnr_millidecibels"`, as `("bytes", [20_000, 80_000, None])`. `None` stands
 for every coding pass, in all but `"millibits_per_sample"`.
+
+A `profile` sets no other argument. An image or argument that breaks a
+constraint of the [profile](general-encode.md#digital-cinema-profiles) raises
+`InvalidArgumentError` with its name. `Encoder.max_frame_bytes` and
+`Encoder.max_component_bytes` are the sizes that the profile allows at its frame
+rate, or `None` without one, and `layers=("bytes", [None])` asks for the best
+frame that they have room for.
 
 `Coding(decomposition_levels=5, code_block_size=(64, 64), code_block_style=[],
 block_coder="classic", ht_passes=None, precincts=None)` takes sizes in samples,
@@ -266,8 +380,8 @@ Every refusal raises a subclass of `emuella_j2k.J2kError`, itself an
 `"progression_order"`, `"wavelet_transform"`, `"entropy_coder"`,
 `"color_model"`, `"component_layout"`, `"partial_decode_mode"`,
 `"incremental_input"` or `"other"`. Rendering a JPH file with any-ICC colour
-(`METH` 3), for example, raises `UnsupportedError` with feature
-`"color_model"`.
+(`METH` 3) without `any_icc_profile`, for example, raises `UnsupportedError`
+with feature `"color_model"`.
 
 `SampleRangeError` has the attributes `component`, `x` and `y`.
 `LayerTargetError` has `layer`, counted from 0, `target`, and either `needed`,
@@ -280,9 +394,31 @@ such parameter could hold raises `OverflowError`.
 
 ## Boundaries
 
-The binding works in memory only: it offers no positioned-source decoder,
-caller-owned output, allocation callbacks or cancellation of a decode. It does
-not read the metadata of a file.
+The binding offers no caller-owned output or allocation callbacks. `Decoder`
+holds the whole input in memory and cannot be cancelled.
+
+`Encoder` takes whole arrays and returns whole `bytes`: it neither reads an
+image nor writes to a path or file object in parts. It writes raw codestreams,
+JP2 and JPH files, but no JPX or Motion JPEG 2000. Of the facade's older
+encoders of fixed profiles, `Htj2kCodec` alone calls any.
+
+## numpy
+
+The package metadata requires [numpy](https://numpy.org) 2.1.0 or later, so an
+installer brings numpy with the package. That version is the first for Python
+3.13, the oldest Python that the package supports.
+
+numpy is not bundled: no file of it is in the wheel or the source distribution,
+and whoever installs it receives its licence files with it. numpy itself is under
+BSD-3-Clause, and the metadata of its recent releases gives the expression
+`BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0`. Its binary wheels also
+contain libraries under further licences: OpenBLAS and LAPACK under forms of the
+BSD licence, and the GCC runtime under the GPL with the GCC runtime exception.
+The wheel of 2.1.0 for x86-64 Linux has libquadmath too, under LGPL-2.1-or-later.
+The licence files in each wheel give the details for that wheel.
+
+The `numpy` crate that the package's `THIRD_PARTY_DEPENDENCIES.md` lists is
+another work, the Rust bindings to numpy, which the extension does contain.
 
 ## Tests
 
@@ -295,15 +431,25 @@ For decoding, the example writes the project-authored general-path and
 container inputs that the C ABI tests also use, with the facade's inspection,
 descriptions, refusals and packed planes. The tests require the binding to
 answer every request as the facade does and to return arrays equal to the
-facade's planes, and check damaged input and invalid requests.
+facade's planes, and check damaged input and invalid requests. A synthetic file
+with an ICC profile covers the arguments that render it and parts of it.
+
+`SourceDecoder` answers the requests of raw codestreams from paths, from memory
+and from a file object whose reads are short, as the facade's `SourceDecoder`
+answers them, and `SourceFileDecoder` answers those of files as the facade's
+does. Other tests count the bytes that a request reads, share a file object
+between threads, and make a file object fail, shrink, interrupt, cancel or use
+the decoder that is reading it. Metadata is read from the files that the binding
+writes, and refused where it is damaged or exceeds a limit.
 
 For encoding, the example writes the samples of images made from arithmetic,
 the arguments of each call and the facade's answer to the same request. The
-tests require equal bytes for every type, byte order, arrangement and
+tests require equal bytes for every type, byte order, arrangement, region and
 parameter, and equal messages for refusals. They make those arrays with
-`memoryview` and `ctypes`, so they need no numpy. With numpy they also give the
-same arrays with other strides and require the decoder to return what was
-encoded.
+`memoryview` and `ctypes`, and one encodes where numpy cannot be imported. Others
+give the same arrays with other strides, made with numpy, and require the
+decoder to return what was encoded.
 
-Without numpy the comparisons that need it are skipped and the script says so;
-set `PYTHON` to choose the interpreter.
+The script fails if the interpreter has no numpy, and skips no comparison. Set
+`PYTHON` to choose the interpreter; the
+[testing guide](testing.md#canonical-local-gate) says what hosted CI uses.

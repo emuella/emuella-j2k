@@ -130,7 +130,7 @@ bare codestream. That holds for a field also. `write_frame` does not take one.
 |---|---|---|
 | A whole picture, rendered or as components | `decode` | `decode` |
 | Components of a region or a tile, or at a lower resolution | `decode_partial` | `decode_partial` |
-| A rendered region | `decode_rendered_partial` | `decode_rendered_partial` where that serves the file, and otherwise `decode` and then a crop |
+| A rendered region or tile, or at a lower resolution or quality | `decode_rendered_partial` | `decode_rendered_partial` |
 
 `Mj2Picture` says which picture of the frame. Where a sample has two fields:
 

@@ -6,14 +6,19 @@
 //! facade's description and decode: the image, the component descriptors and
 //! a `.planes` file of packed planes in output order, or the typed exception
 //! and refused feature the binding should raise. The values are spelt out
-//! here from the facade's records, not through the binding under test.
+//! here from the facade's records, not through the binding under test. A
+//! request of a raw codestream also has, as `source`, the answers of the
+//! facade's `SourceDecoder`, and each input that is a file has, as `source`,
+//! those of its `SourceFileDecoder`. `support/python_icc.rs` adds a file with an ICC
+//! profile and the options that render it.
 //! `encode.json` records encodes in the same way; `support/python_encoding.rs`
 //! describes it.
 use std::path::{Path, PathBuf};
 
 use emuella_j2k::{
-    ColorModel, ComponentInfo, GridResolution, Image, ImageData, ImageInfo, InputFormat, J2kError,
-    Metadata, SampleEndian, SupportStatus, UnsupportedFeature,
+    ColorModel, ComponentInfo, DecodeMode, DecodeOptions, GridResolution, Image, ImageData,
+    ImageInfo, InputFormat, J2kError, Metadata, PartialDecodeOptions, SampleEndian, SliceSource,
+    SourceFileDecoder, SupportStatus, UnsupportedFeature,
 };
 use serde_json::{Value, json};
 
@@ -25,6 +30,8 @@ mod capi {
 
 #[path = "support/python_encoding.rs"]
 mod encoding;
+#[path = "support/python_icc.rs"]
+mod icc;
 
 fn feature(feature: UnsupportedFeature) -> &'static str {
     match feature {
@@ -74,6 +81,7 @@ fn color_model(model: ColorModel) -> &'static str {
         ColorModel::Rgba => "rgba",
         ColorModel::RgbaPremultiplied => "rgba_premultiplied",
         ColorModel::YCbCr => "ycbcr",
+        ColorModel::Cmyk => "cmyk",
         _ => "unknown",
     }
 }
@@ -169,8 +177,8 @@ fn info(metadata: &Metadata) -> Value {
     })
 }
 
-fn rendered_shape(bytes: &[u8]) -> Value {
-    match emuella_j2k::decode_shape(bytes, &emuella_j2k::DecodeOptions::default()) {
+fn rendered_shape(shape: emuella_j2k::Result<emuella_j2k::DecodeShape>) -> Value {
+    match shape {
         Ok(shape) => json!({
             "width": shape.width,
             "height": shape.height,
@@ -185,6 +193,15 @@ fn rendered_shape(bytes: &[u8]) -> Value {
     }
 }
 
+/// The binding's own refusal to describe a rendered request that the facade
+/// admits.
+fn rendered_undescribed() -> Value {
+    json!({"error": {
+        "exception": "UnsupportedError",
+        "feature": "component_layout",
+    }})
+}
+
 /// The facade's description of a component-mode request, or for a rendered
 /// request its refusal, or the binding's own rendered-description refusal.
 fn describe(
@@ -195,10 +212,7 @@ fn describe(
     if let Some(rendered) = rendered {
         return match rendered {
             Err(error) => refusal(&error),
-            Ok(()) => json!({"error": {
-                "exception": "UnsupportedError",
-                "feature": "component_layout",
-            }}),
+            Ok(()) => rendered_undescribed(),
         };
     }
     let described = emuella_j2k::decode_partial_info(bytes, options).and_then(|info| {
@@ -207,6 +221,10 @@ fn describe(
             emuella_j2k::decode_partial_component_info(bytes, options)?,
         ))
     });
+    description(described)
+}
+
+fn description(described: emuella_j2k::Result<(ImageInfo, Vec<ComponentInfo>)>) -> Value {
     match described {
         Ok((info, components)) => json!({
             "width": info.width,
@@ -245,6 +263,66 @@ fn decoded(result: emuella_j2k::Result<Image>, destination: &Path, name: &str) -
         "planes": name,
         "byte_orders": byte_orders,
     })
+}
+
+/// A request of a file, in the terms of the facade's `SourceFileDecoder`.
+enum FileRequest {
+    Components(PartialDecodeOptions),
+    Rendered(DecodeOptions),
+    RenderedPartial(PartialDecodeOptions),
+}
+
+/// The facade's `SourceFileDecoder` over a file, and what it says of it.
+struct FileSource<'a> {
+    decoder: SourceFileDecoder<SliceSource<'a>>,
+    name: String,
+    answers: usize,
+}
+
+impl<'a> FileSource<'a> {
+    fn new(name: &str, bytes: &'a [u8]) -> Self {
+        Self {
+            decoder: SourceFileDecoder::open(SliceSource::new(bytes)).unwrap(),
+            name: name.into(),
+            answers: 0,
+        }
+    }
+
+    fn opened(&self) -> Value {
+        json!({
+            "info": info(self.decoder.metadata()),
+            "rendered_shape": rendered_shape(self.decoder.rendered_shape(&Default::default())),
+        })
+    }
+
+    fn answer(&mut self, request: &FileRequest, destination: &Path) -> Value {
+        let decoder = &self.decoder;
+        let undescribed = |refused: Option<J2kError>| match refused {
+            Some(error) => refusal(&error),
+            None => rendered_undescribed(),
+        };
+        let (description, image) = match request {
+            FileRequest::Components(options) => (
+                description(
+                    decoder
+                        .partial_info(options)
+                        .and_then(|info| Ok((info, decoder.partial_component_info(options)?))),
+                ),
+                decoder.decode_partial(options),
+            ),
+            FileRequest::Rendered(options) => (
+                undescribed(decoder.rendered_shape(options).err()),
+                decoder.decode_rendered(options),
+            ),
+            FileRequest::RenderedPartial(options) => (
+                undescribed(decoder.rendered_partial_info(options).err()),
+                decoder.decode_rendered_partial(options),
+            ),
+        };
+        let name = format!("{}-{}-source.planes", self.name, self.answers);
+        self.answers += 1;
+        json!({"describe": description, "decode": decoded(image, destination, &name)})
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -289,6 +367,8 @@ fn main() {
         let file = format!("{}.j2k", general.name);
         std::fs::write(destination.join(&file), &general.bytes).unwrap();
         let bytes = general.bytes.as_slice();
+        let source =
+            emuella_j2k::SourceDecoder::open(emuella_j2k::SliceSource::new(bytes)).unwrap();
         let mut cases = Vec::new();
         for (index, case) in capi::GENERAL_CASES.iter().enumerate() {
             let options = case.options();
@@ -309,6 +389,16 @@ fn main() {
                     &destination,
                     &format!("{}-{index}.planes", general.name),
                 ),
+                "source": {
+                    "describe": description(source.info(&options).and_then(|info| {
+                        Ok((info, source.component_info(&options)?))
+                    })),
+                    "decode": decoded(
+                        source.decode(&options),
+                        &destination,
+                        &format!("{}-{index}-source.planes", general.name),
+                    ),
+                },
             }));
         }
         // The whole rendered image of a raw codestream, through `decode`.
@@ -337,7 +427,7 @@ fn main() {
             "name": general.name,
             "file": file,
             "info": info(&emuella_j2k::inspect(bytes, &Default::default()).unwrap()),
-            "rendered_shape": rendered_shape(bytes),
+            "rendered_shape": rendered_shape(emuella_j2k::decode_shape(bytes, &Default::default())),
             "cases": cases,
         }));
     }
@@ -346,29 +436,28 @@ fn main() {
         let file = format!("{}.{}", container.name, container.extension);
         std::fs::write(destination.join(&file), &container.bytes).unwrap();
         let bytes = container.bytes.as_slice();
+        let mut source = FileSource::new(container.name, bytes);
         let mut cases = Vec::new();
         for (index, case) in capi::CONTAINER_CASES.iter().enumerate() {
             let options = case.partial_options();
-            let rendered = case.rendered.then(|| {
-                if case.region.is_some() || case.discard_levels != 0 {
-                    emuella_j2k::decode_rendered_partial_info(bytes, &options).map(|_| ())
-                } else {
-                    let mut limits = emuella_j2k::DecodeLimits::default();
-                    if case.max_threads != 0 {
-                        limits = limits.with_max_threads(case.max_threads as usize);
-                    }
-                    emuella_j2k::decode_component_info(
-                        bytes,
-                        &emuella_j2k::DecodeOptions::default()
-                            .with_requested_components(case.selection())
-                            .with_max_quality_layers(
-                                (case.max_quality_layers != 0).then_some(case.max_quality_layers),
-                            )
-                            .with_limits(limits),
-                    )
-                    .map(|_| ())
-                }
-            });
+            let whole = DecodeOptions::default()
+                .with_mode(DecodeMode::Rendered)
+                .with_requested_components(options.components.clone())
+                .with_max_quality_layers(options.max_quality_layers)
+                .with_limits(options.limits);
+            let (rendered, asked) = if !case.rendered {
+                (None, FileRequest::Components(options.clone()))
+            } else if case.region.is_some() || case.discard_levels != 0 {
+                (
+                    Some(emuella_j2k::decode_rendered_partial_info(bytes, &options).map(|_| ())),
+                    FileRequest::RenderedPartial(options.clone()),
+                )
+            } else {
+                (
+                    Some(emuella_j2k::decode_component_info(bytes, &whole).map(|_| ())),
+                    FileRequest::Rendered(whole),
+                )
+            };
             cases.push(json!({
                 "request": request(
                     case.rendered,
@@ -386,17 +475,20 @@ fn main() {
                     &destination,
                     &format!("{}-{index}.planes", container.name),
                 ),
+                "source": source.answer(&asked, &destination),
             }));
         }
         fixtures.push(json!({
+            "source": source.opened(),
             "name": container.name,
             "file": file,
             "info": info(&emuella_j2k::inspect(bytes, &Default::default()).unwrap()),
-            "rendered_shape": rendered_shape(bytes),
+            "rendered_shape": rendered_shape(emuella_j2k::decode_shape(bytes, &Default::default())),
             "cases": cases,
         }));
     }
 
+    fixtures.push(icc::fixture(&destination));
     std::fs::write(
         destination.join("manifest.json"),
         serde_json::to_string_pretty(&json!({"fixtures": fixtures})).unwrap(),

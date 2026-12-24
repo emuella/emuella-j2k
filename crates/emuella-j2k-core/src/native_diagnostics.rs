@@ -48,7 +48,7 @@ impl DecodeRoute {
 /// # Errors
 /// Returns the error [`decode`] returns for the same input and options.
 pub fn decode_with_route(input: &[u8], options: &DecodeOptions) -> Result<(Image, DecodeRoute)> {
-    decode_routed(input, options)
+    decode_routed(input, options, None)
 }
 
 /// [`decode_partial`] that also reports which route produced the image.
@@ -124,7 +124,7 @@ pub fn decode_partial_general_part1(input: &[u8], options: &PartialDecodeOptions
         image,
         options,
     )?;
-    decode_general_part1_plan(input, &metadata, plan, options)
+    decode_general_part1_plan(input, &metadata, plan, options, None)
 }
 
 /// Render a request through the general presentation alone, never trying the
@@ -157,7 +157,7 @@ pub fn decode_general_presentation(input: &[u8], options: &DecodeOptions) -> Res
                 "the general presentation does not render this input",
             )
         })?
-        .decode(options)
+        .decode(options, None)
 }
 
 /// Whether the codestream and image domains differ for `components` of
