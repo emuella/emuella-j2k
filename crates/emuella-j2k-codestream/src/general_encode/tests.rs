@@ -850,7 +850,9 @@ fn coefficients_are_quantised_as_equation_e_9() {
         let image = GeneralEncodeImage::new(2, 2, &components);
         let options = GeneralEncodeOptions::default().with_decomposition_levels(1);
         let grid = check_grid(&image, &options).unwrap();
-        let part = parts(&image, &options, &grid, grid.image).next().unwrap();
+        let part = parts(&image, &options, Default::default(), &grid, grid.image)
+            .next()
+            .unwrap();
         quantize(&part, &plane, 2).unwrap()
     };
     // Step sizes 2^(8-8) = 1 in LL, 2^(9-8) = 2 in HL and LH, 2^(10-8) = 4
@@ -922,6 +924,7 @@ fn guard_bits_cover_the_coefficients_within_thirty_planes() {
                 .with_block_coder(coder)
                 .with_decomposition_levels(levels)
                 .with_component_transform(true),
+            &Coded::unextended(bits, true),
         )
     };
     let quantization =
@@ -960,7 +963,10 @@ fn guard_bits_cover_the_coefficients_within_thirty_planes() {
         }
         let component = GeneralEncodeComponent::new(8, true, &[], 0).with_guard_bits(2);
         let options = GeneralEncodeOptions::default().with_block_coder(coder);
-        assert_eq!(Quantization::new(0, &component, &options).guard_bits, 2);
+        assert_eq!(
+            Quantization::new(0, &component, &options, &Coded::unextended(8, true)).guard_bits,
+            2
+        );
     }
 }
 
@@ -2197,7 +2203,7 @@ fn worst_case(level: u8, start: u64, length: usize, reversible: bool) -> [(f64, 
             .unwrap();
             plane.into_iter().map(f64::from).collect()
         } else {
-            let mut plane = widen(plane).unwrap();
+            let mut plane = widen(plane, &Coded::unextended(8, true)).unwrap();
             forward_irreversible_wavelet(
                 &line,
                 &mut plane,

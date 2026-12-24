@@ -47,6 +47,9 @@ requests remain bounded while the project prepares its first release.
   which the arithmetic coding bypass starts.
 - [Part 2 visual masking](part2-visual-masking.md) does the same for the
   expansion of coefficients by their neighbourhood.
+- [Part 2 encoding](part2-encoding.md) gives the model by which the general encoder
+  writes extensions of ISO/IEC 15444-2, those that it writes now, and what it
+  refuses beside them.
 - [General encoding](general-encode.md) records the design, public API, limits
   and staging of the construct-based encoder.
 - [Writing JP2 and JPH files](file-writing.md) describes the boxes written round
