@@ -910,11 +910,27 @@ fn decompositions_and_kernels_come_through_the_facade() {
         GeneralEncodeSplit::Both,
         GeneralEncodeSplit::Vertical,
     ];
-    let further = [GeneralEncodeSplit::Both];
-    let shape = GeneralEncodeDecomposition::new(&splits).with_sub_levels(&[2, 1], &further);
-    // LL; HL or LH of a level of one direction; and three of the level of both.
-    // The finest level's one is split both ways.
-    assert_eq!(shape.sub_band_gains().unwrap(), [0, 1, 1, 1, 2, 1, 2, 2, 3]);
+    let further = [
+        GeneralEncodeSplit::Both,
+        GeneralEncodeSplit::Both,
+        GeneralEncodeSplit::None,
+        GeneralEncodeSplit::Both,
+        GeneralEncodeSplit::Horizontal,
+    ];
+    let shape = GeneralEncodeDecomposition::new(&splits).with_sub_levels(&[2], &further);
+    // LL, and then the parts of each level from the coarsest: LH alone, split
+    // across; HL, LH and HH, of which LH stays whole; and HL alone, split both
+    // ways.
+    let gains = [
+        &[0][..],
+        &[1, 2],
+        &[1, 2, 2, 3],
+        &[1],
+        &[2, 3, 3, 4],
+        &[1, 2, 2, 3],
+    ]
+    .concat();
+    assert_eq!(shape.sub_band_gains().unwrap(), gains);
     let steps = [
         GeneralEncodeReversibleStep::new(3, 0, &[-7, 3]),
         GeneralEncodeReversibleStep::new(3, 4, &[1, 1]),
