@@ -137,8 +137,9 @@ is one of these:
 
 Choose by `name` and `feature`, not by the message. An exception that the
 caller's own object throws while it is read passes through unchanged. Calling a
-decoder after `free()` throws a plain `Error`. A getter among the options may
-use the package, but must not free the decoder whose call reads it.
+decoder after `free()` throws a plain `Error`, but do not rely on it: after
+some 8,000 such calls the instance refuses every call. A getter among the
+options may use the package, but must not free the decoder whose call reads it.
 
 The codec reports most storage that it could not have as an `InvalidInputError`
 whose message says that a size overflowed the parser's limits, as it does
@@ -185,9 +186,9 @@ The default admits an RGB image of 44 megapixels. It is lower than the native
 default because the address space is 4 GiB. On generated 8-bit RGB images, the
 module's memory, with the input in it, peaked at about 5 bytes for each output
 sample in one tile, 479 MiB for 33 megapixels. In tiles of 1,024 by 1,024,
-`decode` needed a quarter of that and `decodeRgba` a half. The result needs its own memory outside the module as well. Set a lower limit for
-untrusted files on small devices, and decode large images by `region` or with
-`reduce`.
+`decode` needed a quarter of that and `decodeRgba` a half. The result needs its
+own memory outside the module as well. Set a lower limit for untrusted files on
+small devices, and decode large images by `region` or with `reduce`.
 
 ## Left out
 

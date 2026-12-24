@@ -41,6 +41,7 @@ pub struct Decoder {
 
 // Options are taken by value: wasm-bindgen keeps a borrowed argument in one of
 // 1,024 places, and a call on a freed decoder throws without giving it back.
+// Such a call still loses 128 bytes of the module's stack of 1 MiB.
 #[wasm_bindgen]
 impl Decoder {
     /// Copy and inspect a whole codestream or file.
