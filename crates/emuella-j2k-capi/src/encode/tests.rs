@@ -8,13 +8,13 @@ use static_assertions::assert_impl_all;
 assert_impl_all!(EncodedState: Send, Sync);
 
 /// A failure as C sees it: the status, the feature and the diagnostic.
-type Refusal = (EmuellaJ2kStatus, u8, String);
+pub(crate) type Refusal = (EmuellaJ2kStatus, u8, String);
 
 fn refusal(failure: AbiFailure) -> Refusal {
     (failure.status, failure.feature, failure.message)
 }
 
-fn take_error(error: *mut EmuellaJ2kError) -> Refusal {
+pub(crate) fn take_error(error: *mut EmuellaJ2kError) -> Refusal {
     assert!(!error.is_null());
     let mut feature = 0xee;
     let mut size = 0;
@@ -188,7 +188,11 @@ macro_rules! headered {
     };
 }
 
-fn component(samples: &[u8], stride_bytes: usize, bits: u8) -> EmuellaJ2kEncodeComponentV0 {
+pub(crate) fn component(
+    samples: &[u8],
+    stride_bytes: usize,
+    bits: u8,
+) -> EmuellaJ2kEncodeComponentV0 {
     headered!(EmuellaJ2kEncodeComponentV0 {
         samples: samples.as_ptr(),
         sample_bytes: samples.len(),
@@ -218,7 +222,7 @@ fn component(samples: &[u8], stride_bytes: usize, bits: u8) -> EmuellaJ2kEncodeC
     })
 }
 
-fn image(
+pub(crate) fn image(
     width: u32,
     height: u32,
     components: &[EmuellaJ2kEncodeComponentV0],
@@ -234,7 +238,7 @@ fn image(
     })
 }
 
-fn options() -> EmuellaJ2kEncodeOptionsV0 {
+pub(crate) fn options() -> EmuellaJ2kEncodeOptionsV0 {
     headered!(EmuellaJ2kEncodeOptionsV0 {
         coding: ptr::null(),
         tile_width: 0,
@@ -286,7 +290,7 @@ fn markers() -> EmuellaJ2kEncodeMarkersV0 {
     })
 }
 
-fn control() -> EmuellaJ2kEncodeControlV0 {
+pub(crate) fn control() -> EmuellaJ2kEncodeControlV0 {
     headered!(EmuellaJ2kEncodeControlV0 {
         max_working_bytes: 0,
         max_output_bytes: 0,
@@ -305,7 +309,7 @@ const NO_RESOLUTION: EmuellaJ2kGridResolutionV0 = EmuellaJ2kGridResolutionV0 {
     reserved_bytes: [0; 6],
 };
 
-fn file(format: u8, color: u8) -> EmuellaJ2kFileOptionsV0 {
+pub(crate) fn file(format: u8, color: u8) -> EmuellaJ2kFileOptionsV0 {
     headered!(EmuellaJ2kFileOptionsV0 {
         format: format,
         color: color,
@@ -1988,13 +1992,13 @@ fn encoded() -> *mut EmuellaJ2kEncoded {
 
 /// What a writer callback was given.
 #[derive(Default)]
-struct Pieces {
-    taken: Vec<(u64, Vec<u8>)>,
+pub(crate) struct Pieces {
+    pub(crate) taken: Vec<(u64, Vec<u8>)>,
     /// How many pieces to take, and the status after them.
-    refusal: Option<(usize, EmuellaJ2kStatus)>,
+    pub(crate) refusal: Option<(usize, EmuellaJ2kStatus)>,
 }
 
-unsafe extern "C" fn take_piece(
+pub(crate) unsafe extern "C" fn take_piece(
     context: *mut c_void,
     offset: u64,
     bytes: *const u8,
@@ -2259,7 +2263,7 @@ fn a_panic_does_not_cross_the_boundary() {
     Request::new(&image).encode().unwrap();
 }
 
-fn cancel() -> *mut EmuellaJ2kCancel {
+pub(crate) fn cancel() -> *mut EmuellaJ2kCancel {
     let mut cancel = ptr::null_mut();
     // SAFETY: The output is local storage.
     let status = unsafe { emuella_j2k_cancel_create(&mut cancel, ptr::null_mut()) };

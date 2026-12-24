@@ -239,7 +239,7 @@ type Header<Format> = (u32, u32, Vec<Format>);
 /// What to write round a codestream: the format, colour and other boxes of a
 /// JP2 or JPH file.
 #[pyclass(frozen, module = "emuella_j2k")]
-pub(super) struct FileOptions {
+pub(crate) struct FileOptions {
     format: FileFormat,
     color: Color,
     palette: Option<Palette>,
@@ -251,7 +251,7 @@ pub(super) struct FileOptions {
 
 impl FileOptions {
     /// Call `write` with the facade's description of the file.
-    pub(super) fn with<T>(&self, write: impl FnOnce(&FileWriteOptions<'_>) -> T) -> T {
+    pub(crate) fn with<T>(&self, write: impl FnOnce(&FileWriteOptions<'_>) -> T) -> T {
         let metadata: Vec<_> = self.metadata.iter().map(Metadata::describe).collect();
         let mut options = FileWriteOptions::new(self.format, self.color.describe())
             .with_channels(&self.channels)

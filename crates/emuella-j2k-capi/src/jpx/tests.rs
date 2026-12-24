@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 assert_impl_all!(JpxFileState: Send, Sync);
 
 pub(crate) type Refusal = [u8; 2];
-type Errors = *mut *mut EmuellaJ2kError;
+pub(crate) type Errors = *mut *mut EmuellaJ2kError;
 
 pub(crate) const INVALID: Refusal = [EMUELLA_J2K_STATUS_INVALID_ARGUMENT as u8, 0];
-const LIMITED: Refusal = [EMUELLA_J2K_STATUS_RESOURCE_LIMIT as u8, 0];
+pub(crate) const LIMITED: Refusal = [EMUELLA_J2K_STATUS_RESOURCE_LIMIT as u8, 0];
 
 /// Every fixture, by name.
 pub(crate) fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
@@ -128,7 +128,7 @@ pub(crate) fn open(bytes: &[u8]) -> Open {
 }
 
 /// All `count` structures of a list, asked for at once.
-fn list<T: Default + Clone>(
+pub(crate) fn list<T: Default + Clone>(
     count: usize,
     export: impl FnOnce(usize, usize, *mut T, Errors) -> EmuellaJ2kStatus,
 ) -> Vec<T> {
@@ -139,7 +139,10 @@ fn list<T: Default + Clone>(
 }
 
 /// All of the bytes that a function copies, after which one more is untouched.
-fn copied(count: usize, export: impl Fn(*mut u8, usize, Errors) -> EmuellaJ2kStatus) -> Vec<u8> {
+pub(crate) fn copied(
+    count: usize,
+    export: impl Fn(*mut u8, usize, Errors) -> EmuellaJ2kStatus,
+) -> Vec<u8> {
     if count != 0 {
         let mut short = vec![0xee; count];
         let refused = refusal(|error| export(short.as_mut_ptr(), count - 1, error));

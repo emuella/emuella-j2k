@@ -13,7 +13,9 @@
 //! profile and the options that render it.
 //! `encode.json` records encodes in the same way; `support/python_encoding.rs`
 //! describes it. `jpx.json` records JPX files and what the facade says of them;
-//! `support/jpx_answers.rs` describes that.
+//! `support/jpx_answers.rs` describes that. `mj2.json` records Motion JPEG 2000
+//! files in the same way, and the calls that write some of them, which
+//! `support/mj2_answers.rs` describes.
 use std::path::{Path, PathBuf};
 
 use emuella_j2k::{
@@ -28,6 +30,9 @@ mod capi {
     include!("../../emuella-j2k-capi/tests/native/general_fixtures.rs");
     include!("../../emuella-j2k-capi/tests/native/container_fixtures.rs");
     include!("../../emuella-j2k-capi/tests/native/jpx_fixtures.rs");
+    include!("../../emuella-j2k-capi/tests/native/jpx_answers.rs");
+    include!("../../emuella-j2k-capi/tests/native/mj2_fixtures.rs");
+    include!("../../emuella-j2k-capi/tests/native/mj2_answers.rs");
 }
 
 #[path = "support/python_encoding.rs"]
@@ -38,6 +43,8 @@ mod icc;
 mod icc_profile;
 #[path = "support/jpx_answers.rs"]
 mod jpx;
+#[path = "support/mj2_answers.rs"]
+mod mj2;
 
 fn feature(feature: UnsupportedFeature) -> &'static str {
     match feature {
@@ -496,6 +503,7 @@ fn main() {
 
     fixtures.push(icc::fixture(&destination));
     jpx::write(&destination);
+    mj2::write(&destination);
     std::fs::write(
         destination.join("manifest.json"),
         serde_json::to_string_pretty(&json!({"fixtures": fixtures})).unwrap(),

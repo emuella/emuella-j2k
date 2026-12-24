@@ -18,13 +18,13 @@ use super::icc_profile::{element, illuminant, profile};
 /// The most pictures of one presentation, some of which have no end.
 const FRAMES: usize = 12;
 
-fn bytes(bytes: &[u8]) -> Value {
+pub fn bytes(bytes: &[u8]) -> Value {
     let digits = bytes.iter().map(|byte| format!("{byte:02x}"));
     json!({"bytes": digits.collect::<String>()})
 }
 
 /// A profile that is the grey of its samples, as light.
-fn grey_profile() -> Vec<u8> {
+pub fn grey_profile() -> Vec<u8> {
     let linear = element(b"curv", &[0; 4]);
     let white = element(b"XYZ ", &illuminant());
     profile(b"mntr", b"GRAY", &[(b"kTRC", linear), (b"wtpt", white)])

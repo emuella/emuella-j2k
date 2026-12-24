@@ -78,11 +78,13 @@ requests remain bounded while the project prepares its first release.
   [rate control](encoder-rate-control-calibration.md) and
   [lossy HTJ2K](ht-lossy-public-api.md) contain encoder limits and evidence.
 - [C ABI safety contract](c-abi-safety-contract.md) covers the experimental
-  native interface, for decoding, encoding, and reading and writing JPX files.
+  native interface, for decoding, encoding, and reading and writing JPX and Motion
+  JPEG 2000 files.
 - [Python binding](python-binding.md) covers the experimental
   inspection, decode to numpy arrays from memory or as needed from a path or
   file object, metadata reading, the layers and pictures of JPX files, encode
-  from arrays, and its typed exceptions.
+  from arrays, reading and writing Motion JPEG 2000 files, and its typed
+  exceptions.
 - [JPX and Motion JPEG 2000 in the adapters](adapters.md) names each operation
   of the facade on such files in C, Python, the command line and WebAssembly, says
   which are built, and what each adapter leaves out and why.

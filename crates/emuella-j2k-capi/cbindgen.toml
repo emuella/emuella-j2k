@@ -12,8 +12,9 @@ header = """
  * exactly once after all calls using it have quiesced; destroy accepts null.
  *
  * A decoder borrows the source context until decoder destruction. Only
- * emuella_j2k_container_decoder_create, emuella_j2k_file_metadata_read and
- * emuella_j2k_jpx_file_create_positioned need it no longer than their one call.
+ * emuella_j2k_container_decoder_create, emuella_j2k_file_metadata_read,
+ * emuella_j2k_jpx_file_create_positioned and
+ * emuella_j2k_mj2_movie_create_positioned need it no longer than their one call.
  * The source bytes, length and context identity must remain unchanged, and
  * read_at must be safe for concurrent invocation, fill the requested range
  * completely, retain no destination pointer, use no related handle but to

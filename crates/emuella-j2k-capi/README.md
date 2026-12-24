@@ -4,7 +4,8 @@ Experimental C ABI that decodes raw JPEG 2000 Part 1 and HTJ2K codestreams, and
 JP2 and JPH files, from positioned sources, reads the metadata of those files,
 and encodes caller-owned planes to all of them. Any thread can ask such a decode
 or encode to stop. It also describes and writes [JPX files](#jpx-files), and
-decodes their layers and the pictures that they make together.
+decodes their layers and the pictures that they make together, and reads and
+writes [Motion JPEG 2000 files](#motion-jpeg-2000-files).
 The generated header in `include/emuella_j2k.h` is not yet an ABI-major-one
 compatibility promise. See the repository C ABI safety contract for ownership,
 threading and callback requirements.
@@ -341,11 +342,90 @@ Every structure, list and byte that a description names must stay valid and
 unwritten until the call returns, and nothing uses it afterwards. The whole file
 is checked before it is given, and a refusal gives none of it.
 
+## Motion JPEG 2000 files
+
+`emuella_j2k_mj2_movie_create_positioned` reads a [Motion JPEG 2000
+file](../../docs/motion-jpeg-2000.md) once, keeps its bytes, and gives an
+`EmuellaJ2kMj2Movie`. `emuella_j2k_mj2_movie_info` has the number of tracks, and
+`emuella_j2k_mj2_movie_track` describes them, with the `id` that every other
+function takes. `emuella_j2k_mj2_movie_decode` decodes a frame or a field of one,
+with the request and the ICC options of a JP2 file, and
+`emuella_j2k_mj2_movie_sample_at` finds the sample that a track shows at a time.
+
+```c
+EmuellaJ2kMj2Movie *movie = NULL;
+if (emuella_j2k_mj2_movie_create_positioned(&source, NULL, &movie, &error) !=
+    EMUELLA_J2K_STATUS_OK)
+  return report(error);
+EmuellaJ2kContainerDecodeRequestV0 request = {sizeof(request), EMUELLA_J2K_ABI_VERSION};
+request.mode = EMUELLA_J2K_DECODE_MODE_RENDERED;
+request.window = EMUELLA_J2K_WINDOW_IMAGE;
+/* What track 1 shows two and a half seconds after the start. */
+EmuellaJ2kMj2PresentedV0 shown;
+emuella_j2k_mj2_movie_sample_at(movie, 1, 5, 2, &shown, &error);
+if (shown.is_shown) {
+  EmuellaJ2kImage *image = NULL;
+  emuella_j2k_mj2_movie_decode(movie, 1, shown.sample.index,
+                               EMUELLA_J2K_MJ2_PICTURE_FRAME, &request, NULL, &image, &error);
+  /* Copy the planes, and emuella_j2k_image_destroy(image). */
+}
+emuella_j2k_mj2_movie_destroy(movie);
+```
+
+`emuella_j2k_mj2_movie_sample` describes samples in decoding order, and
+`emuella_j2k_mj2_movie_copy_samples` copies the bytes of a run of them: audio is
+given as it is in the file, and a frame as the boxes of its codestreams. The boxes
+of the movie are read again in every call, so ask for a long list in few parts. A
+handle is immutable, and any number of threads may use it at once.
+
+### Writing them a frame at a time
+
+An `EmuellaJ2kMj2Writer` is a file that is being written. Each function that adds
+to it takes a writer, whose callback gets what the call adds at the next offsets of
+the file. No frame is kept, and nothing that was written changes later, so a file
+may be longer than memory and go to a pipe.
+
+```c
+EmuellaJ2kWriterV0 writer = {sizeof(writer), EMUELLA_J2K_ABI_VERSION};
+writer.context = file;
+writer.write = append;
+EmuellaJ2kMj2WriteOptionsV0 options = {sizeof(options), EMUELLA_J2K_ABI_VERSION};
+options.timescale = 1000;
+EmuellaJ2kMj2Writer *movie = NULL;
+emuella_j2k_mj2_writer_create(&writer, &options, &movie, &error);
+
+EmuellaJ2kFileOptionsV0 color = {sizeof(color), EMUELLA_J2K_ABI_VERSION};
+color.format = EMUELLA_J2K_FORMAT_JP2;
+color.color = EMUELLA_J2K_FILE_COLOR_SRGB;
+EmuellaJ2kMj2VideoOptionsV0 video = {sizeof(video), EMUELLA_J2K_ABI_VERSION};
+video.file = &color;
+video.timescale = 25;
+uint32_t track = 0;
+emuella_j2k_mj2_writer_add_video_track(movie, &video, &track, &error);
+for (/* each frame */)
+  emuella_j2k_mj2_writer_encode_frame(movie, &writer, track, &image, NULL, NULL, NULL,
+                                      cancel, 1, &error);
+status = emuella_j2k_mj2_writer_finish(movie, &writer, &error);
+emuella_j2k_mj2_writer_destroy(movie);
+```
+
+`emuella_j2k_mj2_writer_write_frame` adds a frame that is already encoded, and
+`emuella_j2k_mj2_writer_write_audio` samples of a track that
+`emuella_j2k_mj2_writer_add_audio_track` made. `emuella_j2k_mj2_writer_set_edits`
+says when a track shows its media.
+
+Check every status. A call that is refused or cancelled passes nothing on and
+leaves the file as it was, so the next one may put it right. After a callback that
+returns non-zero, `EMUELLA_J2K_STATUS_WRITER_IO`, only
+`emuella_j2k_mj2_writer_destroy` is left, and what was written is to be discarded.
+The file is whole only once `emuella_j2k_mj2_writer_finish` has succeeded. One call
+at a time may use the handle, and another is refused, not kept waiting.
+
 ## Cancellation
 
 `emuella_j2k_cancel_create` makes an `EmuellaJ2kCancel`. Give it to
-`emuella_j2k_general_decode_cancellable`, `emuella_j2k_container_decode_with` or
-`emuella_j2k_encode_cancellable`, and call `emuella_j2k_cancel_request` from any
+`emuella_j2k_general_decode_cancellable`, `emuella_j2k_container_decode_with`,
+`emuella_j2k_encode_cancellable` or `emuella_j2k_mj2_writer_encode_frame`, and call `emuella_j2k_cancel_request` from any
 other thread, or from a source callback, to stop every operation that has it.
 Each of them returns `EMUELLA_J2K_STATUS_CANCELLED` at its next tile or
 code-block and gives no image or bytes; its decoder can be used again. One that

@@ -50,7 +50,7 @@ fn frame_options_of([instructions, samples, held]: [u64; 3]) -> EmuellaJ2kJpxFra
 }
 
 /// The options that `jpx_answer_options` has.
-fn icc_options_of() -> [Option<EmuellaJ2kIccOptionsV0>; 2] {
+pub(crate) fn icc_options_of() -> [Option<EmuellaJ2kIccOptionsV0>; 2] {
     let any = EmuellaJ2kIccOptionsV0 {
         struct_size: size_of::<EmuellaJ2kIccOptionsV0>(),
         abi_version: EMUELLA_J2K_ABI_VERSION,
@@ -66,7 +66,7 @@ fn pointer<T>(value: Option<&T>) -> *const T {
 }
 
 /// What an image has, as `jpx_image_answer` writes it. The image is destroyed.
-fn image_answer(image: *mut EmuellaJ2kImage) -> String {
+pub(crate) fn image_answer(image: *mut EmuellaJ2kImage) -> String {
     let mut info = EmuellaJ2kImageInfoV0::default();
     let mut model = 0;
     // SAFETY: The image is live, and released once; the rest is local storage.
@@ -215,7 +215,7 @@ pub(crate) fn threads(file: &Open) -> String {
     answer
 }
 
-fn as_refusal<T>(answer: Result<T, *mut EmuellaJ2kError>) -> Result<T, Refusal> {
+pub(crate) fn as_refusal<T>(answer: Result<T, *mut EmuellaJ2kError>) -> Result<T, Refusal> {
     // SAFETY: A failed call publishes one live error handle.
     answer.map_err(|error| unsafe { crate::tests::take_refusal(error) })
 }
