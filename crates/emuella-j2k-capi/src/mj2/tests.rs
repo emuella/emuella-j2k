@@ -87,7 +87,7 @@ fn matrix_answer(one: EmuellaJ2kMj2MatrixV0) -> String {
 
 fn track_answer(one: &EmuellaJ2kMj2TrackV0) -> String {
     check_prefix!(*one);
-    assert_eq!(one.reserved_byte, 0);
+    assert_eq!(one.reserved_bytes, [0; 5]);
     let [red, green, blue] = one.opcolor;
     format!(
         "track {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {red} {green} {blue} {} {} {} \

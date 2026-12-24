@@ -3451,7 +3451,7 @@ typedef struct EmuellaJ2kMj2TrackV0 {
    * Zero for a track whose samples cannot be read.
    */
   uint8_t has_samples;
-  uint8_t reserved_byte;
+  uint8_t reserved_bytes[5];
 } EmuellaJ2kMj2TrackV0;
 
 /**
@@ -3596,7 +3596,7 @@ typedef struct EmuellaJ2kMj2VideoOptionsV0 {
   uint8_t has_clean_aperture;
   uint8_t has_display_size;
   uint8_t has_matrix;
-  uint8_t reserved_bytes[7];
+  uint8_t reserved_bytes[11];
 } EmuellaJ2kMj2VideoOptionsV0;
 
 /**
@@ -4141,71 +4141,6 @@ EmuellaJ2kStatus emuella_j2k_encode(const struct EmuellaJ2kEncodeImageV0 *image,
                                     struct EmuellaJ2kError **error_output);
 
 /**
- * Encode an image to a raw codestream, or to a JP2 or JPH file.
- *
- * A null `file` gives the raw codestream. `options`, `markers` and `control`
- * may be null for the defaults. The bytes are those of the Rust facade's
- * `encode_general_with` and `encode_general_file` for the same description.
- * Read the result with `emuella_j2k_encoded_size` and
- * `emuella_j2k_encoded_copy`, or `emuella_j2k_encoded_write`. Failure clears
- * `output` to null and publishes nothing.
- *
- * Set both ceilings of `control` where the image or its parameters come from
- * someone who is not trusted; `EmuellaJ2kEncodeControlV0` says why.
- *
- * A description that cannot be encoded, a quality layer's target included,
- * fails with `INVALID_ARGUMENT`, a sample outside its declared precision with
- * `INVALID_INPUT`, and an exceeded limit of `control` or bound of the encoder
- * with `RESOURCE_LIMIT`. A stride, step or dimensions whose products overflow,
- * and memory that the system does not give the encoder, are also
- * `INVALID_INPUT`, with the cause in the diagnostic.
- *
- * # Safety
- * Every non-null input structure must provide a readable, initialised
- * size/version prefix and as much of the initialised structure as its
- * `struct_size` states. An image's components must be
- * `component_count` such structures, each `struct_size` bytes after the one
- * before. Every pointer with a non-zero count must name that many readable,
- * initialised, consecutive values, padding in and between rows of samples
- * included. All of it must stay readable and unwritten throughout this
- * synchronous call, by any thread; nothing is retained after it. `output` must
- * provide writable storage for one handle and a non-null `error_output` for
- * one error pointer, disjoint from every input and from each other. Returned
- * handles belong to the caller and must be released exactly once with their
- * matching destroy function. Null, misaligned and overflowing arguments are
- * rejected where checked; these checks do not establish allocation validity.
- */
-EmuellaJ2kStatus emuella_j2k_encode(const struct EmuellaJ2kEncodeImageV0 *image,
-                                    const struct EmuellaJ2kEncodeOptionsV0 *options,
-                                    const struct EmuellaJ2kEncodeMarkersV0 *markers,
-                                    const struct EmuellaJ2kEncodeControlV0 *control,
-                                    const struct EmuellaJ2kFileOptionsV0 *file,
-                                    struct EmuellaJ2kEncoded **output,
-                                    struct EmuellaJ2kError **error_output);
-
-/**
- * Encode as `emuella_j2k_encode` does, until `cancel` is requested.
- *
- * A request that is seen returns `EMUELLA_J2K_STATUS_CANCELLED` and clears
- * `output` to null. It is looked for before each code-block, each level of a
- * wavelet transform and each tile. A null `cancel` is an encode that cannot be
- * stopped.
- *
- * # Safety
- * The obligations of `emuella_j2k_encode` apply. `cancel` must be null or an
- * exact live cancellation handle from this library, not destroyed during the
- * call.
- */
-EmuellaJ2kStatus emuella_j2k_encode_cancellable(const struct EmuellaJ2kEncodeImageV0 *image,
-                                                const struct EmuellaJ2kEncodeOptionsV0 *options,
-                                                const struct EmuellaJ2kEncodeMarkersV0 *markers,
-                                                const struct EmuellaJ2kEncodeControlV0 *control,
-                                                const struct EmuellaJ2kFileOptionsV0 *file,
-                                                const struct EmuellaJ2kCancel *cancel,
-                                                struct EmuellaJ2kEncoded **output,
-                                                struct EmuellaJ2kError **error_output);
-
-/**
  * Encode as `emuella_j2k_encode` does, until `cancel` is requested.
  *
  * A request that is seen returns `EMUELLA_J2K_STATUS_CANCELLED` and clears
@@ -4246,43 +4181,6 @@ EmuellaJ2kStatus emuella_j2k_encode_requirements(const struct EmuellaJ2kEncodeIm
                                                  struct EmuellaJ2kError **error_output);
 
 /**
- * Tell what an image needs to be encoded, making every check of
- * `emuella_j2k_encode` that comes before the samples.
- *
- * `samples` and `sample_bytes` of each component are not read; the other
- * fields are. `options` and `markers` may be null for the defaults.
- *
- * # Safety
- * The obligations of `emuella_j2k_encode` for `image`, `options`, `markers`
- * and `error_output` apply, but for the samples. `output` must provide
- * writable storage for one structure, disjoint from every input.
- */
-EmuellaJ2kStatus emuella_j2k_encode_requirements(const struct EmuellaJ2kEncodeImageV0 *image,
-                                                 const struct EmuellaJ2kEncodeOptionsV0 *options,
-                                                 const struct EmuellaJ2kEncodeMarkersV0 *markers,
-                                                 struct EmuellaJ2kEncodeRequirementsV0 *output,
-                                                 struct EmuellaJ2kError **error_output);
-
-/**
- * Copy an encoded codestream or file to caller-owned memory.
- *
- * A `capacity` below the size that `emuella_j2k_encoded_size` gives fails with
- * `INVALID_ARGUMENT` before a byte is written. Bytes beyond the size are left
- * as they are.
- *
- * # Safety
- * `encoded` must be null or an exact live handle from this library, kept alive
- * for the call. `destination` must provide `capacity` writable bytes,
- * exclusively accessible during the call and disjoint from the handle. A
- * non-null `error_output` must provide writable, disjoint storage for one error
- * pointer.
- */
-EmuellaJ2kStatus emuella_j2k_encoded_copy(const struct EmuellaJ2kEncoded *encoded,
-                                          uint8_t *destination,
-                                          size_t capacity,
-                                          struct EmuellaJ2kError **error_output);
-
-/**
  * Copy an encoded codestream or file to caller-owned memory.
  *
  * A `capacity` below the size that `emuella_j2k_encoded_size` gives fails with
@@ -4312,16 +4210,6 @@ EmuellaJ2kStatus emuella_j2k_encoded_copy(const struct EmuellaJ2kEncoded *encode
 void emuella_j2k_encoded_destroy(struct EmuellaJ2kEncoded *encoded);
 
 /**
- * Destroy an encoded codestream or file.
- *
- * # Safety
- * `encoded` must be null or the exact live handle returned by this library. A
- * non-null handle transfers ownership back exactly once, after every call
- * using it has returned, and must not be used again or destroyed concurrently.
- */
-void emuella_j2k_encoded_destroy(struct EmuellaJ2kEncoded *encoded);
-
-/**
  * Read the exact size of an encoded codestream or file.
  *
  * # Safety
@@ -4332,41 +4220,6 @@ void emuella_j2k_encoded_destroy(struct EmuellaJ2kEncoded *encoded);
 EmuellaJ2kStatus emuella_j2k_encoded_size(const struct EmuellaJ2kEncoded *encoded,
                                           size_t *output,
                                           struct EmuellaJ2kError **error_output);
-
-/**
- * Read the exact size of an encoded codestream or file.
- *
- * # Safety
- * `encoded` must be null or an exact live handle from this library, kept alive
- * for the call. `output` must provide writable storage for one value and a
- * non-null `error_output` for one error pointer, disjoint from each other.
- */
-EmuellaJ2kStatus emuella_j2k_encoded_size(const struct EmuellaJ2kEncoded *encoded,
-                                          size_t *output,
-                                          struct EmuellaJ2kError **error_output);
-
-/**
- * Pass an encoded codestream or file to a writer callback.
- *
- * The callback runs on the calling thread, once for each piece of at most
- * `max_piece_bytes`, in ascending offsets without gaps. Its first non-zero
- * return ends the writing with `WRITER_IO`, and what it took is the caller's to
- * discard. The handle does not change, so the writing may start again.
- *
- * # Safety
- * `encoded` must be null or an exact live handle from this library, kept alive
- * for the call. `writer` must provide a readable, initialised size/version
- * prefix and, when it advertises the full size, the complete structure, with a
- * context valid for its callback throughout the call. The callback must use
- * the platform C calling convention, return normally without unwinding, read
- * no more than `length` bytes, neither write to them nor retain the pointer,
- * and not destroy the handle. It may otherwise call this library, with the
- * same handle too. A non-null
- * `error_output` must provide writable, disjoint storage for one error pointer.
- */
-EmuellaJ2kStatus emuella_j2k_encoded_write(const struct EmuellaJ2kEncoded *encoded,
-                                           const struct EmuellaJ2kWriterV0 *writer,
-                                           struct EmuellaJ2kError **error_output);
 
 /**
  * Pass an encoded codestream or file to a writer callback.
@@ -5954,25 +5807,6 @@ EmuellaJ2kStatus emuella_j2k_workspace_create(struct EmuellaJ2kWorkspace **outpu
  * be used again or destroyed concurrently.
  */
 void emuella_j2k_workspace_destroy(struct EmuellaJ2kWorkspace *workspace);
-
-/**
- * Write a JP2 or JPH file around a codestream, whose bytes do not change.
- *
- * The bytes are those of the Rust facade's `wrap_codestream`. A codestream
- * that is damaged or truncated fails with `INVALID_INPUT`, and one that the
- * file cannot describe with the status of the reason. Failure clears `output`
- * to null and publishes nothing.
- *
- * # Safety
- * `codestream` must provide `codestream_bytes` readable, initialised bytes.
- * `file` must not be null. The obligations of `emuella_j2k_encode` for `file`,
- * `output` and `error_output`, and for inputs that must stay unwritten, apply.
- */
-EmuellaJ2kStatus emuella_j2k_wrap_codestream(const uint8_t *codestream,
-                                             size_t codestream_bytes,
-                                             const struct EmuellaJ2kFileOptionsV0 *file,
-                                             struct EmuellaJ2kEncoded **output,
-                                             struct EmuellaJ2kError **error_output);
 
 /**
  * Write a JP2 or JPH file around a codestream, whose bytes do not change.

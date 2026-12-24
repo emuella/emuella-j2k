@@ -492,6 +492,38 @@ class Paths(Writing):
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640)
         self.assertEqual(Mj2Movie(link).track(1)["sample_count"], 1)
 
+    @unittest.skipUnless(os.name == "posix", "the links of POSIX")
+    def test_a_link_to_a_file_that_is_not_there_yet(self):
+        (self.folder / "reels").mkdir()
+        (self.folder / "folder").symlink_to("reels")
+        for name, target, file in (
+            ("near", "near.mj2", "near.mj2"),
+            ("whole", str(self.folder / "whole.mj2"), "whole.mj2"),
+            ("inner", "folder/inner.mj2", "reels/inner.mj2"),
+            ("second", "near-again", "again.mj2"),
+        ):
+            with self.subTest(name=name):
+                link = self.folder / name
+                link.symlink_to(target)
+                if name == "second":
+                    (self.folder / target).symlink_to("again.mj2")
+                film = self.film(link)
+                film.encode_frame(1, picture(), encoder(), 1)
+                self.assertFalse(link.exists())
+                film.finish()
+                self.assertTrue(link.is_symlink())
+                self.assertFalse((self.folder / file).is_symlink())
+                self.assertEqual(Mj2Movie(self.folder / file).track(1)["sample_count"], 1)
+
+    @unittest.skipUnless(os.name == "posix", "the links of POSIX")
+    def test_links_that_lead_nowhere(self):
+        for name, target in ("a", "b"), ("b", "a"), ("c", "none/film.mj2"):
+            (self.folder / name).symlink_to(target)
+        for name in "abc":
+            with self.subTest(name=name):
+                self.assertRaises(OSError, Mj2Writer, self.folder / name, 600)
+        self.assertEqual(self.names(), ["a", "b", "c"])
+
     def test_a_path_that_cannot_have_a_file(self):
         for path in (self.folder, self.folder / "none" / "film.mj2", ""):
             with self.subTest(path=path):

@@ -16,6 +16,9 @@ const PIECE_BYTES: usize = 1 << 20;
 /// The names that are tried for a temporary file.
 const TEMPORARY_NAMES: u32 = 1 << 20;
 
+/// The links that are followed to a file that is not there yet.
+const MAX_LINKS: usize = 40;
+
 pub(super) enum Output {
     Path(File, Temporary),
     /// A device or pipe, which cannot be replaced.
@@ -65,9 +68,7 @@ impl Output {
     }
 
     fn create(path: &Path) -> io::Result<Self> {
-        // The name of a link stays, and the file that it leads to is replaced.
-        // The program may change its folder before the end.
-        let target = fs::canonicalize(path).or_else(|_| std::path::absolute(path))?;
+        let target = destination(path)?;
         let existing = fs::metadata(&target).ok();
         if existing
             .as_ref()
@@ -120,12 +121,36 @@ impl Output {
             return Ok(());
         };
         py.detach(|| {
-            // An open file cannot be renamed everywhere.
+            // A file system may tell only here, or in a close that says nothing,
+            // that it has not stored what it took.
+            let stored = file.sync_all();
+            // An open file cannot be renamed or removed everywhere.
             drop(file);
+            stored?;
             temporary.rename()
         })?;
         Ok(())
     }
+}
+
+/// Where the file of `path` goes: the name of a link stays, and what it leads to
+/// is replaced or, where there is nothing, made. The program may change its
+/// folder before the end.
+fn destination(path: &Path) -> io::Result<PathBuf> {
+    let error = match fs::canonicalize(path) {
+        Ok(target) => return Ok(target),
+        Err(error) => error,
+    };
+    let mut target = std::path::absolute(path)?;
+    for _ in 0..MAX_LINKS {
+        let Ok(next) = fs::read_link(&target) else {
+            return Ok(target);
+        };
+        // A link leads on from the folder that it is in, unless it has a whole path.
+        target.pop();
+        target.push(next);
+    }
+    Err(error)
 }
 
 /// Let only the user open the files that `options` makes, until [`keep_mode`]

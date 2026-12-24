@@ -58,7 +58,7 @@ ASSERT_OFFSET(EmuellaJ2kMj2TrackV0, size_is_aspect_ratio, 143);
 ASSERT_OFFSET(EmuellaJ2kMj2TrackV0, has_duration, 144);
 ASSERT_OFFSET(EmuellaJ2kMj2TrackV0, has_media_duration, 145);
 ASSERT_OFFSET(EmuellaJ2kMj2TrackV0, has_samples, 146);
-ASSERT_OFFSET(EmuellaJ2kMj2TrackV0, reserved_byte, 147);
+ASSERT_OFFSET(EmuellaJ2kMj2TrackV0, reserved_bytes, 147);
 ASSERT_LAYOUT(EmuellaJ2kMj2EditV0, 24, 8);
 ASSERT_OFFSET(EmuellaJ2kMj2EditV0, duration, 0);
 ASSERT_OFFSET(EmuellaJ2kMj2EditV0, media_time, 8);

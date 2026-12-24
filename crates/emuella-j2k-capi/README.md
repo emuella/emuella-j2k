@@ -425,12 +425,12 @@ at a time may use the handle, and another is refused, not kept waiting.
 
 `emuella_j2k_cancel_create` makes an `EmuellaJ2kCancel`. Give it to
 `emuella_j2k_general_decode_cancellable`, `emuella_j2k_container_decode_with`,
-`emuella_j2k_encode_cancellable` or `emuella_j2k_mj2_writer_encode_frame`, and call `emuella_j2k_cancel_request` from any
-other thread, or from a source callback, to stop every operation that has it.
-Each of them returns `EMUELLA_J2K_STATUS_CANCELLED` at its next tile or
-code-block and gives no image or bytes; its decoder can be used again. One that
-was almost complete may still succeed. A source read that is waiting is not
-interrupted.
+`emuella_j2k_encode_cancellable` or `emuella_j2k_mj2_writer_encode_frame`, and
+call `emuella_j2k_cancel_request` from any other thread, or from a source
+callback, to stop every operation that has it. Each of them returns
+`EMUELLA_J2K_STATUS_CANCELLED` at its next tile or code-block and gives no image
+or bytes; its decoder can be used again. One that was almost complete may still
+succeed. A source read that is waiting is not interrupted.
 
 The request stays until `emuella_j2k_cancel_reset`, for which no operation that
 has the handle may be running. Destroy the handle with

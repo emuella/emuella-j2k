@@ -18,7 +18,7 @@ use pyo3::types::{PyBytes, PyDict};
 
 use crate::encode::parameters::choice;
 use crate::general::{
-    DecodedImage, Request, codec_error, invalid, partial_options, rendered_options, request,
+    DecodedImage, Request, codec_error, partial_options, rendered_options, request,
 };
 use crate::source::Source;
 
@@ -85,7 +85,11 @@ fn missing(what: &'static str) -> CodecError {
     let (parameter, message) = match what {
         "track" => ("track", "the movie has no track of this number"),
         "frame" => ("index", "the track has no frame of this number"),
-        _ => ("index", "the track has no sample of this number"),
+        "sample" => ("index", "the track has no sample of this number"),
+        _ => (
+            "count",
+            "the track does not have so many samples from there",
+        ),
     };
     CodecError::InvalidParameter { parameter, message }
 }
@@ -115,8 +119,8 @@ fn length_within<'a>(
 /// `seek`, `tell` and `read`. The movie keeps the bytes, or reads the whole file
 /// once and closes the path. `max_file_bytes` limits its length, by default to
 /// 256 MiB for a path or file object. Opening reads the boxes that describe the
-/// movie, and no frame. Requests run without the interpreter lock, so several
-/// threads may share a movie.
+/// movie, and no frame. Requests run without the interpreter lock, but for making
+/// what they return, so several threads may share a movie.
 #[pyclass(frozen, module = "emuella_j2k")]
 struct Mj2Movie {
     contents: Contents,
@@ -125,21 +129,21 @@ struct Mj2Movie {
 impl Mj2Movie {
     /// Call `read` with the description of the file, without the interpreter
     /// lock.
-    fn read<T: Send>(
-        &self,
+    fn read<'a, T: Send>(
+        &'a self,
         py: Python<'_>,
-        read: impl FnOnce(&Movie<'_>) -> CodecResult<T> + Send,
+        read: impl FnOnce(&Movie<'a>) -> CodecResult<T> + Send,
     ) -> PyResult<T> {
         py.detach(|| read(&Movie::read(self.contents.bytes())?))
             .map_err(|error| codec_error(py, error))
     }
 
     /// Call `read` with a track of the file, without the interpreter lock.
-    fn read_track<T: Send>(
-        &self,
+    fn read_track<'a, T: Send>(
+        &'a self,
         py: Python<'_>,
         track: u32,
-        read: impl FnOnce(&Track<'_>) -> CodecResult<T> + Send,
+        read: impl FnOnce(&Track<'a>) -> CodecResult<T> + Send,
     ) -> PyResult<T> {
         self.read(py, |movie| {
             read(movie.track(track).ok_or_else(|| missing("track"))?)
@@ -209,14 +213,10 @@ impl Mj2Movie {
     /// Where sample `index` of a track is in the file, how many bytes it has and
     /// when it is decoded and shown. Samples count from zero in decoding order.
     fn sample<'py>(&self, py: Python<'py>, track: u32, index: u32) -> PyResult<Bound<'py, PyDict>> {
-        self.describe(py, |movie| {
-            let sample = movie
-                .track(track)
-                .ok_or_else(|| missing("track"))
-                .and_then(|track| track.sample(index)?.ok_or_else(|| missing("sample")))
-                .map_err(|error| codec_error(py, error))?;
-            describe::sample(py, &sample)
-        })
+        let sample = self.read_track(py, track, |track| {
+            track.sample(index)?.ok_or_else(|| missing("sample"))
+        })?;
+        describe::sample(py, &sample)
     }
 
     /// The bytes of `count` samples of a track from sample `first` on, one after
@@ -230,31 +230,28 @@ impl Mj2Movie {
         first: u32,
         count: u32,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        self.describe(py, |movie| {
-            let refused = |error| codec_error(py, error);
-            let track = movie
-                .track(track)
-                .ok_or_else(|| refused(missing("track")))?;
-            let samples = track.samples_from(first).map_err(refused)?;
-            let length = track.sample_count().unwrap_or(0);
-            if length.checked_sub(first).is_none_or(|left| count > left) {
-                return Err(invalid(&format!(
-                    "{count} samples from {first} are not in a track of {length}"
-                )));
+        let maximum = self.contents.bytes().len();
+        let (samples, length) = self.read_track(py, track, |track| {
+            let samples = track.samples_from(first)?;
+            let left = track.sample_count().unwrap_or(0).checked_sub(first);
+            if left.is_none_or(|left| count > left) {
+                return Err(missing("samples"));
             }
             let samples = samples.take(count as usize);
-            let maximum = self.contents.bytes().len();
-            let bytes = py
-                .detach(|| length_within(samples.clone(), maximum))
-                .map_err(refused)?;
-            PyBytes::new_with(py, bytes, |mut rest| {
+            let length = length_within(samples.clone(), maximum)?;
+            Ok((samples, length))
+        })?;
+        PyBytes::new_with(py, length, |bytes| {
+            // Nobody else has the object yet.
+            py.detach(move || {
+                let mut rest = bytes;
                 for sample in samples {
                     let (start, end) = rest.split_at_mut(sample.data.len());
                     start.copy_from_slice(sample.data);
                     rest = end;
                 }
-                Ok(())
-            })
+            });
+            Ok(())
         })
     }
 
@@ -269,15 +266,9 @@ impl Mj2Movie {
         time: u64,
         timescale: u32,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        self.describe(py, |movie| {
-            movie
-                .track(track)
-                .ok_or_else(|| missing("track"))
-                .and_then(|track| track.sample_at(time, timescale))
-                .map_err(|error| codec_error(py, error))?
-                .map(|presented| describe::presented(py, &presented))
-                .transpose()
-        })
+        self.read_track(py, track, |track| track.sample_at(time, timescale))?
+            .map(|presented| describe::presented(py, &presented))
+            .transpose()
     }
 
     /// Decode frame `index` of a track into a `DecodedImage` whose planes are

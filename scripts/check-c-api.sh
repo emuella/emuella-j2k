@@ -53,11 +53,11 @@ for language in c cc; do
   source="$crate/tests/native/consumer.$language"
   shared="$native_output/consumer-$language-shared"
   static="$native_output/consumer-$language-static"
-  "$compiler" "$standard" -Wall -Wextra -Werror -I"$crate/include" "$source" \
+  "$compiler" "$standard" -Wall -Wextra -Wredundant-decls -Werror -I"$crate/include" "$source" \
     -L"$CARGO_TARGET_DIR/release" -lemuella_j2k_capi \
     -Wl,-rpath,"$CARGO_TARGET_DIR/release" -pthread -o "$shared"
   "$shared" "$fixture" "$native_output"
-  "$compiler" "$standard" -Wall -Wextra -Werror -I"$crate/include" "$source" \
+  "$compiler" "$standard" -Wall -Wextra -Wredundant-decls -Werror -I"$crate/include" "$source" \
     "$CARGO_TARGET_DIR/release/libemuella_j2k_capi.a" -ldl -pthread -lm -o "$static"
   "$static" "$fixture" "$native_output"
 done

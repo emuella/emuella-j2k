@@ -127,7 +127,7 @@ fn video(file: &EmuellaJ2kFileOptionsV0) -> EmuellaJ2kMj2VideoOptionsV0 {
         has_clean_aperture: 0,
         has_display_size: 0,
         has_matrix: 0,
-        reserved_bytes: [0; 7],
+        reserved_bytes: [0; 11],
     }
 }
 
@@ -797,7 +797,7 @@ fn options_are_validated() {
     refused!(add_video, "smaller", plain, { struct_size: 8 });
     refused!(add_video, "ABI version", plain, { abi_version: 9 });
     refused!(add_video, "reserved", plain, { reserved: 1 });
-    refused!(add_video, "reserved", plain, { reserved_bytes: [0, 0, 0, 0, 0, 0, 1] });
+    refused!(add_video, "reserved", plain, { reserved_bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] });
     refused!(add_video, "file must be non-null", plain, { file: ptr::null() });
     refused!(add_video, "timescale", plain, { timescale: 0 });
     refused!(add_video, "fields", plain, { fields: 4 });
