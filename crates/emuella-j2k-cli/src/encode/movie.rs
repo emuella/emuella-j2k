@@ -48,6 +48,15 @@ impl Input {
     fn is_picture(&self) -> bool {
         self.codestream.is_empty()
     }
+
+    /// How many channels it has, of the file at `path`.
+    fn channels(&self, path: &Path) -> Result<usize, String> {
+        let components = match self.is_picture() {
+            true => self.source.planes.len(),
+            false => jpx::image(path, &self.codestream)?.components.into(),
+        };
+        Ok(self.source.channels(components))
+    }
 }
 
 impl Movie {
@@ -65,6 +74,10 @@ impl Movie {
             .file
             .describe(&first.source, described())
             .map_err(failed)?;
+        // Every other frame has as many, or is refused.
+        description
+            .check_channels(first.channels(path)?)
+            .map_err(|error| failed(format!("{} {error}", path.display())))?;
         let (timescale, duration) = self.rate;
         let mut options = description.track(timescale);
         if let Some(order) = self.fields {

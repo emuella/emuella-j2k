@@ -535,7 +535,9 @@ emuella-j2k encode --frame-rate 24000/1001 frame-*.png film.mj2
 A shell puts the names of `frame-*.png` in the order of their characters, so
 number such files with as many digits each. A PGX file is a frame of one
 component. An INPUT can also be a raw J2K or HTJ2K codestream, which goes in byte
-for byte and, as the first, needs `--color`.
+for byte and, as the first, needs `--color`. As in a JPX file, more channels than
+that colour has also need `--channels`; [several pictures](#several-pictures) has
+an example. In a movie it has to say what every channel is.
 
 - `--frame-rate N`, or `N/M`, is needed: N frames in M seconds, for all of them.
   With `--profile` it is the rate of the profile too.
@@ -626,7 +628,12 @@ their files exists, they write none. They refuse an OUTPUT that names a file tha
 they read, or that is a symbolic link to one.
 
 The contents of every file that they make are in storage, and not only accepted
-by the system, before they succeed or replace another file.
+by the system, before they succeed or replace another file. That takes the
+storage some time for each file, which a command that writes many of them feels,
+such as `decode` with every frame of a movie. On the busy Linux machine where it
+was measured, with an NVMe drive and Btrfs, it was between one and two
+milliseconds for each small file, so a minute or two for 65,536 of them. A slower
+drive takes longer.
 
 `--force` writes to a new file beside OUTPUT, named `.emuella-j2k-*.tmp`, and
 gives it the name of OUTPUT once everything is written. A file that replaces

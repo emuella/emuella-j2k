@@ -360,6 +360,24 @@ impl Description<'_> {
         options
     }
 
+    /// Refuse a picture of `count` channels that has more than its colourspace
+    /// has colours, unless something says what they are: each would be a colour,
+    /// and a reader cannot show one that the colourspace does not have.
+    pub(super) fn check_channels(&self, count: usize) -> Result<(), String> {
+        let colors = match self.color {
+            FileColor::Grayscale => 1,
+            FileColor::Srgb | FileColor::Sycc => 3,
+            // The others do not say how many they have.
+            _ => return Ok(()),
+        };
+        if self.channels.is_empty() && count > colors {
+            return Err(format!(
+                "has {count} channels, and its colourspace has {colors}; name another with --color, or say with --channels what each channel is"
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether another picture has the same colours, palette and channels.
     pub(super) fn is_like(&self, other: &Description<'_>) -> bool {
         (self.color, self.palette, &self.channels) == (other.color, other.palette, &other.channels)
