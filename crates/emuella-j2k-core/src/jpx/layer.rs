@@ -87,7 +87,9 @@ const RUN: usize = 4096;
 /// # Errors
 /// - [`J2kError::InvalidParameter`] when the file has no layer of this number.
 /// - [`J2kError::Unsupported`], naming the rule, for a file that breaks one of
-///   [`JpxRule`]. The same, naming the feature, for a colourspace, an opacity
+///   [`JpxRule`] in a way that leaves a picture in doubt
+///   ([`JpxDeparture::doubt`]). [`JpxFile::departures`] lists every rule that
+///   the file breaks. The same, naming the feature, for a colourspace, an opacity
 ///   or a registration that is not rendered, for a sample that is not a number,
 ///   and for what the codestreams use that is not decoded.
 /// - [`J2kError::InvalidInput`] when the file's boxes contradict one another or

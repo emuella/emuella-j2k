@@ -232,10 +232,17 @@ pub(super) fn composition<'a>(
 ) -> Result<JpxComposition<'a>> {
     let mut composition = None;
     for child in reader.children(item)? {
-        if child.kind() == CROSS_REFERENCE {
-            reader.depart(JpxRule::CrossReferencePlace, child.record.header_offset);
+        let reference = (child.kind() == CROSS_REFERENCE).then_some(child.record.header_offset);
+        if let Some(offset) = reference {
+            reader.depart(JpxRule::CrossReferencePlace, offset);
         }
-        reader.resolved(&child, |_, child| {
+        reader.resolved(&child, |reader, child| {
+            // The text has a reader take a box from elsewhere for a header, and
+            // not for a composition. What is skipped anyway is no doubt.
+            if let (COMPOSITION_OPTIONS | INSTRUCTION_SET, Some(offset)) = (child.kind(), reference)
+            {
+                reader.doubt(JpxRule::CrossReferencePlace, offset);
+            }
             match (child.kind(), &mut composition) {
                 (COMPOSITION_OPTIONS, composition @ None) => *composition = Some(options(child)?),
                 (COMPOSITION_OPTIONS, _) => {

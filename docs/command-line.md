@@ -30,7 +30,7 @@ that a name may start with a hyphen.
 writes one message to standard error, writes nothing to standard output, and
 exits with status 2.
 
-The other commands, `inspect`, `compare-pgx`, `measure-pgx`,
+The other commands, `inspect`, `compare-pgx`, `measure-pgx`, `measure-jpx`,
 `compare-rendered-tiff-rgb` and `compare-component-pgm`, serve the project's own
 measurements and are described with [testing](testing.md). Their output may
 change, so a script should not use them.
@@ -68,7 +68,8 @@ versions, so a reader should pass over those it does not know.
 
 `color` is `grayscale`, `srgb`, `sycc`, `restricted_icc_profile`,
 `any_icc_profile`, `enumerated_N` for another enumerated colour space or
-`method_N` for another method. The coding members are `null` for a codestream
+`method_N` for another method. `method_5` is [colour code
+points](colour-code-points.md) of Rec. ITU-T H.273. The coding members are `null` for a codestream
 with ISO/IEC 15444-2 extensions. The components are then those that it decodes
 to, and none when this version does not decode it.
 

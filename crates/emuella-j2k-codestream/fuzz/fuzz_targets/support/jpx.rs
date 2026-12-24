@@ -37,8 +37,13 @@ fn ends(count: usize, most: usize) -> impl Iterator<Item = usize> {
     (0..half).chain(count.saturating_sub(most / 2).max(half)..count)
 }
 
-/// Each codestream is the bytes that the file says, and those of a file with a
-/// departure are refused.
+/// Whether no broken rule leaves a picture of the file in doubt.
+fn certain(file: &JpxFile<'_>) -> bool {
+    file.departures().iter().all(|one| one.doubt.is_none())
+}
+
+/// Each codestream is the bytes that the file says, and those of a file that
+/// leaves a picture in doubt are refused.
 fn codestreams(bytes: &[u8], file: &JpxFile<'_>) {
     let count = file.codestreams.len();
     assert!((1..=count).contains(&file.top_level_codestreams));
@@ -46,7 +51,7 @@ fn codestreams(bytes: &[u8], file: &JpxFile<'_>) {
         let Ok(codestream) = read_jpx_codestream(file, index) else {
             continue;
         };
-        assert!(file.departures().is_empty());
+        assert!(certain(file));
         let piece = |offset: u64, length: u64| {
             let start = usize::try_from(offset).expect("a place in the file");
             &bytes[start..start + usize::try_from(length).expect("a length in the file")]
@@ -77,7 +82,7 @@ fn layers(file: &JpxFile<'_>) {
         assert!(streams.iter().all(|one| *one < file.codestreams.len()));
         match decode_jpx_layer(file, index, &options()) {
             Ok(image) => {
-                assert!(file.departures().is_empty());
+                assert!(certain(file));
                 assert_samples(&image);
             }
             Err(error) => assert_sound(&error),
@@ -187,7 +192,7 @@ fn pictures(file: &JpxFile<'_>) {
                 continue;
             }
         };
-        assert!(file.departures().is_empty());
+        assert!(certain(file));
         // When the next one can start at the earliest.
         let mut earliest = Some(0);
         let mut formats = None;

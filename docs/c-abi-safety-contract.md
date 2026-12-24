@@ -359,7 +359,8 @@ Property boxes through the facade's `read_source_file_metadata`.
 `emuella_j2k_file_metadata_read` returns an immutable handle that owns the
 contents of the boxes, within the same two limits on boxes and bytes. Because the
 handle copies what the facade read before that is released, the call can briefly
-hold about twice `max_bytes`. The handle keeps neither the source nor its
+hold about twice `max_bytes`, and up to 30 times the length of a JP2 Header box
+that is made of empty boxes. The handle keeps neither the source nor its
 context. The kinds are the numbers that the encoder
 takes, so that boxes that were read can be written, and each box says whether it
 was at the top level or in the JP2 Header box. The contents cross the boundary

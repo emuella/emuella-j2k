@@ -128,6 +128,26 @@ static void test_files_positioned(const char *directory) {
   }
   emuella_j2k_image_destroy(image);
 
+  /* A region takes the same options, and is cut from the same image. */
+  request.window = EMUELLA_J2K_WINDOW_REGION;
+  request.x = 5;
+  request.y = 3;
+  request.width = 8;
+  request.height = 9;
+  assert(file_decode_refusal(decoder, &request, NULL, NULL) == EMUELLA_J2K_STATUS_UNSUPPORTED);
+  image = NULL;
+  assert(emuella_j2k_container_decode_with(decoder, &request, &icc, cancel, &image, &error) ==
+         EMUELLA_J2K_STATUS_OK);
+  assert(error == NULL);
+  for (uint16_t output = 0; output < 3; ++output) {
+    uint8_t plane[8 * 9];
+    assert(emuella_j2k_image_copy_component(image, output, plane, sizeof(plane), 8, NULL) ==
+           EMUELLA_J2K_STATUS_OK);
+    for (size_t row = 0; row < 9; ++row)
+      assert(memcmp(plane + row * 8, expected + (output * 20 + 3 + row) * 24 + 5, 8) == 0);
+  }
+  emuella_j2k_image_destroy(image);
+
   /* The callback asks its own decode to stop. */
   context.cancel = cancel;
   assert(file_decode_refusal(decoder, &request, &icc, cancel) == EMUELLA_J2K_STATUS_CANCELLED);

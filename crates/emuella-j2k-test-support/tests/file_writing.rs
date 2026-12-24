@@ -3,12 +3,13 @@
 //! round trips go through the facade's reader.
 
 use emuella_j2k::{
-    ColorModel, DecodeMode, DecodeOptions, FileColor, FileFormat, FileImageHeader,
+    ColorCodePoints, ColorModel, DecodeMode, DecodeOptions, FileColor, FileFormat, FileImageHeader,
     FileWriteOptions, GeneralEncodeBlockCoder, GeneralEncodeCoding, GeneralEncodeComponent,
     GeneralEncodeControl, GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers,
     GeneralEncodeMarkers, GeneralEncodeOptions, IccRenderingIntent, ImageData, J2kError,
     SampleFormat, UnsupportedFeature, decode, encode_general, encode_general_file,
-    encode_general_file_into, encode_general_with, wrap_codestream, wrap_codestream_into,
+    encode_general_file_into, encode_general_with, inspect_color_code_points, wrap_codestream,
+    wrap_codestream_into,
 };
 
 #[path = "file_writing/channels.rs"]
@@ -509,6 +510,81 @@ fn a_jph_file_takes_any_input_profile() {
             &icc_header(&ihdr, 3, &inks),
         );
     }
+}
+
+/// ISO/IEC 15444-15:2019 D.4.3: method 5, then three numbers of two bytes and
+/// the range flag in the first bit of a byte.
+#[test]
+fn a_jph_file_takes_colour_code_points() {
+    let ihdr = b"\0\0\0\x16ihdr\0\0\0\x03\0\0\0\x05\0\x03\x07\x07\0\0";
+    let picture = Picture::new(5, 3, &[8, 8, 8]);
+    let jph = |points| FileWriteOptions::new(FileFormat::Jph, FileColor::CodePoints(points));
+    for (points, colr) in [
+        (
+            ColorCodePoints::new(1, 13, 0, true),
+            b"\x05\0\0\0\x01\0\x0d\0\0\x80",
+        ),
+        (
+            ColorCodePoints::new(9, 16, 9, false),
+            b"\x05\0\0\0\x09\0\x10\0\x09\0",
+        ),
+        // The text gives these a meaning, if only that they are not known.
+        (
+            ColorCodePoints::new(2, 2, 2, false),
+            b"\x05\0\0\0\x02\0\x02\0\x02\0",
+        ),
+    ] {
+        let header = [&ihdr[..], &boxed(b"colr", colr)].concat();
+        let file = writes(
+            &picture,
+            &high_throughput(),
+            &jph(points),
+            JPH_START,
+            &header,
+        );
+        assert_eq!(inspect_color_code_points(&file).unwrap(), Some(points));
+        if points.matrix == 0 {
+            // They are those of sRGB, which rendering leaves alone.
+            assert_eq!(
+                rendered(&file, &DecodeOptions::default()),
+                (ColorModel::Rgb, picture.samples())
+            );
+        }
+    }
+    // A reserved value of each.
+    for [primaries, transfer, matrix] in [[3, 13, 0], [1, 19, 0], [1, 13, 18], [257, 13, 0]] {
+        let points = ColorCodePoints::new(primaries, transfer, matrix, true);
+        refuses(
+            &picture,
+            &high_throughput(),
+            &jph(points),
+            ("color", "reserves"),
+        );
+    }
+    let points = FileColor::CodePoints(ColorCodePoints::new(1, 13, 0, true));
+    refuses(
+        &picture,
+        &classic(),
+        &FileWriteOptions::new(FileFormat::Jp2, points),
+        ("color", "only a JPH file"),
+    );
+    // Of the matrices, only that of 0 leaves red, green and blue.
+    let transformed = high_throughput().with_component_transform(true);
+    picture
+        .file(&transformed, &jph(ColorCodePoints::new(1, 13, 0, true)))
+        .unwrap();
+    refuses(
+        &picture,
+        &transformed,
+        &jph(ColorCodePoints::new(1, 13, 1, true)),
+        ("color", "component transform"),
+    );
+    refuses(
+        &Picture::new(5, 3, &[8]),
+        &high_throughput(),
+        &jph(ColorCodePoints::new(1, 13, 0, true)),
+        ("color", "more channels"),
+    );
 }
 
 /// Require both writers to refuse `picture` with the error that `expected`

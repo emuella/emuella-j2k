@@ -5,7 +5,10 @@ The boxes are written by the binding's own `FileOptions`, whose bytes
 needs numpy.
 """
 
+import io
+import pathlib
 import struct
+import tempfile
 import unittest
 import uuid
 
@@ -118,6 +121,78 @@ class Metadata(unittest.TestCase):
         self.assertEqual(
             emuella_j2k.read_file_metadata(data, max_boxes=1000, max_bytes=len(data)), found
         )
+
+
+class Reads(io.BytesIO):
+    """A file object that adds up what is read from it."""
+
+    total = 0
+
+    def read(self, size=-1):
+        data = super().read(size)
+        self.total += len(data)
+        return data
+
+
+class SourceMetadata(unittest.TestCase):
+    """`read_source_file_metadata` answers as `read_file_metadata` does."""
+
+    def test_paths_and_file_objects(self):
+        data = in_header(file(METADATA), box(b"xml ", b"<header/>"))
+        found = emuella_j2k.read_file_metadata(data)
+        self.assertEqual(len(found), len(METADATA) + 1)
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory, "image.jp2")
+            path.write_bytes(data)
+            for source in (path, str(path), io.BytesIO(data)):
+                with self.subTest(source=type(source).__name__):
+                    self.assertEqual(emuella_j2k.read_source_file_metadata(source), found)
+            with open(path, "rb") as opened:
+                self.assertEqual(emuella_j2k.read_source_file_metadata(opened), found)
+
+    def test_the_codestream_is_passed_over(self):
+        # A codestream and a free box that end the file, both of them long.
+        data = file(METADATA)
+        data += box(b"free", bytes(1 << 16)) + box(b"jp2c", bytes(1 << 16))
+        source = Reads(data)
+        self.assertEqual(
+            emuella_j2k.read_source_file_metadata(source), emuella_j2k.read_file_metadata(data)
+        )
+        self.assertLess(source.total, 1000)
+
+    def test_refusals(self):
+        data = file(METADATA)
+        read = emuella_j2k.read_source_file_metadata
+        with self.assertRaises(emuella_j2k.UnsupportedError) as raised:
+            read(io.BytesIO(codestream()))
+        self.assertEqual(raised.exception.feature, "input_format")
+        for damaged in (b"", data[:20], data[:-3], file() + box(b"uuid", ID.bytes[:8])):
+            with self.subTest(length=len(damaged)):
+                with self.assertRaises(emuella_j2k.InvalidInputError):
+                    read(io.BytesIO(damaged))
+        for limits in ({"max_boxes": 1}, {"max_bytes": 1}):
+            with self.subTest(**limits):
+                source = Reads(data)
+                with self.assertRaises(emuella_j2k.ResourceLimitError):
+                    read(source, **limits)
+                # No contents are read.
+                self.assertLess(source.total, 32)
+        with self.assertRaises(emuella_j2k.SourceError) as raised:
+            read("/nonexistent/image.jp2")
+        self.assertIsInstance(raised.exception.__cause__, FileNotFoundError)
+        for source in (data, None):
+            with self.assertRaises(TypeError):
+                read(source)
+
+    def test_a_read_that_raises(self):
+        class Gone(io.BytesIO):
+            def read(self, size=-1):
+                raise cause
+
+        cause = OSError("the disc is gone")
+        with self.assertRaisesRegex(emuella_j2k.SourceError, "the disc is gone") as raised:
+            emuella_j2k.read_source_file_metadata(Gone(file()))
+        self.assertIs(raised.exception.__cause__, cause)
 
 
 if __name__ == "__main__":

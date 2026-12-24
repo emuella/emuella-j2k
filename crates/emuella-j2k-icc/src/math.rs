@@ -47,7 +47,8 @@ pub fn encode_srgb(linear: f64) -> f64 {
 }
 
 /// The natural logarithm of a positive finite `x`.
-fn logarithm(x: f64) -> f64 {
+#[must_use]
+pub fn logarithm(x: f64) -> f64 {
     let mut bits = x.to_bits();
     let mut exponent = 0_i64;
     if bits >> 52 == 0 {

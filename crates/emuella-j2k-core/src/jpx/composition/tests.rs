@@ -8,6 +8,7 @@ use super::*;
 use crate::part2_decode_tests as part2;
 use alloc::vec;
 
+mod departures;
 mod threads;
 
 /// Bits of the Ityp field (Table M.38).
@@ -446,12 +447,6 @@ fn what_cannot_be_composed_is_refused_by_name() {
     let inks = [1, 2, 3, 4].map(|_| plane(8, &[9]));
     let inks = (Stream::new((1, 1), &inks), colours(&[space(12)]));
     unsupported_by(play(&composed(&set(), &[inks])), "layer 0 is in CMYK");
-
-    // The minor version, after the boxes' headers and the brand.
-    let mut broken = composed(&set(), &[good()]);
-    play(&broken).unwrap();
-    broken[12 + 8 + 7] = 0;
-    unsupported_by(play(&broken), "M.8");
 
     let none = super::super::layer::tests::one(&[1], &good().0, &[space(17)]);
     assert!(matches!(

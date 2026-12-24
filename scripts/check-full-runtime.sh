@@ -6,6 +6,7 @@ python3 scripts/test-layer2-decoded-pixel-canary.py
 python3 scripts/test-layer2-derived-set.py
 python3 scripts/test-layer2-rendered-pixel.py
 python3 scripts/test-layer2-extended-codestreams.py
+python3 scripts/test-layer2-jpx-files.py
 cargo fmt --all --check
 cargo fmt \
   --manifest-path crates/emuella-j2k-codestream/fuzz/Cargo.toml \

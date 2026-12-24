@@ -70,10 +70,14 @@ The gate also runs `sh scripts/check-python-binding.sh`, which builds the
 Python extension and checks its inspection, descriptions, refusals and arrays
 against the facade's answers for the project-authored general-path and
 container fixtures, from memory and from paths and file objects, and its
-encodes against the facade's bytes. The
-comparisons of numpy arrays are skipped, with a printed notice, when the
-interpreter lacks numpy. See the
-[Python binding](python-binding.md#tests) for the test design.
+encodes against the facade's bytes. The interpreter that runs them, `python3`
+or the one that `PYTHON` names, must have numpy 2.1.0 or later. The check
+fails before it builds anything if numpy cannot be imported there. Hosted CI
+makes a virtual environment of Python 3.13 for these tests alone and installs
+there the version and hash in
+`crates/emuella-j2k-python/tests/requirements.txt`, the oldest numpy that the
+package admits. See the [Python binding](python-binding.md#tests) for the test
+design.
 
 It runs `sh scripts/check-wasm.sh` as well, which builds the
 [WebAssembly package](wasm.md#tests) and compares it with the native facade in
@@ -251,6 +255,67 @@ of [Part 2 offsets and deadzones](part2-offsets-and-deadzones.md),
 [precinct-dependent quantisation](part2-precinct-quantisation.md), the
 [early bypass](part2-block-coder.md), and
 [visual masking](part2-visual-masking.md) have no case in Annex H.
+
+### Annex H JPX files
+
+The suite's `jpx_file_comparison` table binds the three JPX files of Annex H to
+the TIFF references of their pictures. The rules above hold for them too: the
+runner measures, and no result is a pass.
+
+```sh
+cargo build -p emuella-j2k-cli
+python3 scripts/run-layer2-jpx-files.py \
+  --testdata /path/to/emuella-testdata \
+  --case annex-h/jpx/multi-img
+```
+
+The codec's `measure-jpx` command, which is for this runner, reads a file once.
+It lists [the rules that the file breaks](jpx.md#departures), renders every
+compositing layer, and compares layer `i` with reference `i`. The runner holds
+the pictures and the references to what the case declares.
+
+- An integer picture is compared as `decode_jpx_layer` renders it.
+- Rendering clips numbers to the nominal range, and the reference of the picture
+  in half floats goes beyond it. That layer is rendered too, but what is compared
+  is the samples of its codestream, widened from half floats without rounding or
+  clipping.
+- The references must be upright, with the high bit first. A fourth channel must
+  be opaque everywhere, and is not compared. An ICC profile is reported and not
+  applied.
+- A picture without a reference is only rendered.
+- A layer must have one colour specification, and the half floats must be its
+  colours in order. Otherwise the case fails.
+- The report counts the broken rules. It says `broken_rules=unknown` when the
+  worker measured nothing and listed none.
+
+Annex H does not say which picture a reference shows, and each reference records
+how the catalogue settled it. When a file has several references of one shape,
+each picture is compared with all of them. The report then says if its own is the
+`nearest`. If it is not, the mapping is `contradicted`, and no reference is
+exchanged.
+
+At codec revision `5d584e4` (pull request #344) and catalogue revision `503d2d2`
+the runner measured every case as follows, with one thread and with four. No
+result is a pass.
+
+| Case | Picture | Broken rules | Peak absolute error | Mean-squared error |
+|---|---|---|---|---|
+| `float` | The only one | `MinorVersion` | 0.00208 to 0.00415 | 3.70e-8 to 6.29e-8 |
+| `multi-img` | 0 | `MinorVersion` | 1 | 0.067 to 0.118 |
+| `multi-img` | 1 | The same | 1 | 0.076 to 0.127 |
+| `reboxing` | 0 | Six: all but `ExtensionMetadataPlace` | 1 | 0.000039 to 0.000046 |
+| `reboxing` | 1 | The same | No reference | No reference |
+
+Each figure is the range over the three channels. Those of `float` are in the
+units of its numbers, where 1 is the nominal white. The others are in steps of 8
+bits.
+
+The mapping of `multi-img` is supported. The mean-squared errors of either
+picture against the other's reference are from 8946 to 11235. The mapping of
+`reboxing` rests on the shape of the picture alone. Both references of
+`multi-img` are upright with the high bit first, and embed the same ICC profile.
+It describes sRGB: its colorants are within 0.0002 of those of sRGB, and its
+curves within 0.00001. The profile therefore calls for no conversion.
 
 Pinned qualification in CI is Layer 3. It should record the codec revision,
 catalogue revision, pack ID and version, and pack digest. Restricted packs must
@@ -975,6 +1040,13 @@ revision only orders the references of the Annex H table anew and records the
 order of each case. The inspection run, all four derived sets and the rendered
 comparisons give the same counts again.
 
+P9 increment 3b repinned the lock to suite revision 28 (catalogue
+`503d2d21831e1ea894c923ad41b1904abe047c92`; the pack is unchanged). That
+revision only adds the [table of JPX files](#annex-h-jpx-files). The inspection
+run, all four derived sets, the records above for both decoder families, the
+rendered comparisons and the Annex H codestreams give the results of revision
+27.
+
 ### Mapped JP2 presentation
 
 The [mapped presentation matrix](jp2-presentation.md#independent-acceptance-evidence)
@@ -1634,11 +1706,12 @@ damaged multi-tile requests; see
 | R12 | equal | none | none needed |
 | R23 | equal | the Q6 description through `prepare_part1_decode`; the source-backed items describe colour model `Unknown` on exactly the 18 fixtures the test names, where the general path gives `Grayscale` or `RGB` | decision 19 (Q5 and Q6) |
 | C ABI decoder | equal | none; the C ABI publishes no colour model | none needed |
-| R4 | equal on all 384 window and layout cases | its codestream-domain, reduced and irreversible refusals, where the general presentation renders the irreversible image | R4's admission is kept; decision 10 |
+| R4 | equal on all 384 window and layout cases | R4 refused reduced windows and windows of an irreversible file, which are now those of the whole image rendered in the same way; the codestream domain is still refused, since it has no rendered form | decision 10 |
 
-R4 keeps its admission and renders each window from the general Part 1 path
-and the general presentation's sample and hold and sYCC conversion. Its
-windows include every window of two 5 by 3 files, so chroma at every odd and
+Every window is now rendered from the general Part 1 path and the general
+presentation's sample and hold and sYCC conversion, and R4's admission is gone
+([parts of an image](jp2-presentation.md#parts-of-an-image)). The windows
+compared include every window of two 5 by 3 files, so chroma at every odd and
 even window edge is compared.
 
 The realistic-input probe reads the RarePlanes streams and P0.09 from the
@@ -2311,7 +2384,8 @@ component-pair syntax as informational metadata. ISO/IEC 15444-1:2024, Annex
 A, A.9–A.9.1 and Table A.42, PDF pages 61–62, states that CRG has no effect on
 codestream decoding. The selected raw component samples therefore remain
 unchanged. Rendered registration, component placement and resampling remain
-unsupported except for sYCC, whose subsampled channels the
+unsupported except for sYCC and [colour code points](colour-code-points.md) with
+chroma, whose subsampled channels the
 [general presentation](jp2-presentation.md#subsampled-sycc) holds on the image
 grid.
 
