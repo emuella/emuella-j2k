@@ -1,5 +1,6 @@
-# numpy for the binding's tests in hosted CI, on CPython 3.13 for x86-64 Linux.
-# It is the oldest version that pyproject.toml admits, so that the declared
-# bound stays tested. Elsewhere, any version that pyproject.toml admits serves.
+# numpy for the binding's tests in hosted CI, on CPython 3.13 for x86-64 Linux
+# and, with the second hash, Windows. It is the oldest version that pyproject.toml
+# admits, so that the declared bound stays tested. Elsewhere, any version that pyproject.toml admits serves.
 numpy==2.1.0 \
-    --hash=sha256:0ab32eb9170bf8ffcbb14f11613f4a0b108d3ffee0832457c5d4808233ba8977
+    --hash=sha256:0ab32eb9170bf8ffcbb14f11613f4a0b108d3ffee0832457c5d4808233ba8977 \
+    --hash=sha256:de844aaa4815b78f6023832590d77da0e3b6805c644c33ce94a1e449f16d6ab5

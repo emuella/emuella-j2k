@@ -461,3 +461,10 @@ replace are as they were. Two cases are different. The files of a PGX set get
 their names one after another, so if that fails for one, those before it are
 already replaced. A command that is killed can leave `.emuella-j2k-*.tmp` files
 behind, which may be deleted.
+
+On Windows a new file has the permissions that its folder gives, also when it
+replaces another. A file that is marked as read-only is not replaced, nor is one
+that another program has opened without letting others delete it. The name of a
+device, such as `NUL`, is a file that exists, and `--force` writes to it directly.
+Names that differ only in case are the same file, and text ends its lines with a
+line feed alone, as on other systems.

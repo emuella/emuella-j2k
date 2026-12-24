@@ -50,6 +50,12 @@ consumers against both shared and static Linux x86-64 libraries. Each consumer
 also drives one decoder concurrently from two threads with distinct workspaces
 and outputs; its positioned callback proves that the operations overlap.
 
+`python scripts/check-c-api-windows.py` does the same on Windows x86-64 with
+Visual Studio's compiler, and links with the import library
+`emuella_j2k_capi.dll.lib` or the static library `emuella_j2k_capi.lib`. A program
+that links the static library also needs `kernel32.lib`, `ntdll.lib`,
+`userenv.lib`, `ws2_32.lib` and `dbghelp.lib`, and the dynamic C runtime (`/MD`).
+
 The additive `emuella_j2k_decode_components_region` request selects one through
 four distinct component indices in caller order. All selected components share
 one region, reduction and layer limit. Unused inline indices and reserved

@@ -70,9 +70,13 @@ fn a_response_that_breaks_the_rules_is_an_error() {
     let malformed: Is = |error| matches!(error, ClientError::Message(Error::Malformed));
     let limit: Is = |error| matches!(error, ClientError::Limit(_));
     let lost: Is = |error| match error {
-        ClientError::Io(error) => {
-            [ErrorKind::UnexpectedEof, ErrorKind::ConnectionReset].contains(&error.kind())
-        }
+        ClientError::Io(error) => [
+            ErrorKind::UnexpectedEof,
+            ErrorKind::ConnectionReset,
+            // Windows says this for some of the same losses.
+            ErrorKind::ConnectionAborted,
+        ]
+        .contains(&error.kind()),
         _ => false,
     };
     let endless = "x".repeat(40 << 10);

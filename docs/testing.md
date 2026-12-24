@@ -74,18 +74,48 @@ encodes against the facade's bytes. The interpreter that runs them, `python3`
 or the one that `PYTHON` names, must have numpy 2.1.0 or later. The check
 fails before it builds anything if numpy cannot be imported there. Hosted CI
 makes a virtual environment of Python 3.13 for these tests alone and installs
-there the version and hash in
+there the version and hashes in
 `crates/emuella-j2k-python/tests/requirements.txt`, the oldest numpy that the
 package admits. See the [Python binding](python-binding.md#tests) for the test
 design.
 
-It runs `sh scripts/check-wasm.sh` as well, which builds the
+The gate also runs `sh scripts/check-wasm.sh`, which builds the
 [WebAssembly package](wasm.md#tests) and compares it with the native facade in
 Node. The TypeScript declarations are compiled only where `tsc` or Deno is
 installed. The runner image of hosted CI, `ubuntu-latest`, lists neither, so
 there the test prints `NOT CHECKED` for that part and reports it as `SKIP`. Run
 the script with one of them installed after a change to the declarations or the
 example.
+
+## Windows
+
+Hosted CI also builds and tests on Windows x86-64 with Visual Studio's tools, in
+two jobs beside the Linux one that wait for nothing:
+
+| Job | Runs |
+|---|---|
+| `windows-tests` | The `workspace` configuration, which has the tests of the command line, and the documentation tests |
+| `windows-adapters` | The C library with its native consumers, the Python binding, and Clippy over what is compiled for Windows |
+
+They repeat what can depend on the system. The Linux job alone runs the canonical
+gate, with its audits, the policy of dependencies, the public API snapshot, the
+fuzz workspace, WebAssembly, and the tests of optional features and of optimised
+builds. A change that takes the [documentation route](documentation-verification.md)
+there still runs both Windows jobs.
+
+To run the same on Windows, with Python 3.11 or later:
+
+```sh
+python scripts/run-nextest.py workspace --workspace
+python scripts/check-c-api-windows.py
+sh scripts/check-python-binding.sh
+```
+
+The last is for the shell that comes with Git, and takes the interpreter from
+`PYTHON`. The [C library's README](../crates/emuella-j2k-capi/README.md) says how to
+link on Windows. The canonical gate itself needs the file modes of a Unix system.
+Every text file is checked out with the line endings that it has in the
+repository, on every system.
 
 ## Nextest configurations and reports
 
