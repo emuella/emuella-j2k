@@ -64,7 +64,8 @@ for language in c cc; do
   esac
   consumer="$output/consumer-$language"
   # shellcheck disable=SC2086 # The flags are words.
-  "$compiler" "$standard" -g -O1 $consumer_flags -I"$crate/include" \
+  "$compiler" "$standard" -g -O1 $consumer_flags \
+    -I"$crate/tests/native/sanitised" -I"$crate/include" \
     "$crate/tests/native/consumer.$language" "$library" -ldl -pthread -lm -o "$consumer"
   "$consumer" "$fixture" "$output"
 done
