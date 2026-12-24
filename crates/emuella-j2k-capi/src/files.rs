@@ -38,9 +38,12 @@ pub struct EmuellaJ2kBoxLimitsV0 {
     /// Most bytes in the contents of the boxes that are kept, together, or zero
     /// for 256 MiB. The contents of a codestream box are never kept. Those of a
     /// JP2 Header box can take up to 30 times their length in memory, if they
-    /// are nothing but empty boxes, which `max_boxes` does not count.
+    /// are nothing but empty boxes.
     pub max_bytes: u64,
-    /// Most boxes, or zero for 65536.
+    /// Most boxes at the top level of the file, and most that
+    /// `emuella_j2k_file_metadata_read` returns, or zero for 65536. The other
+    /// boxes in the JP2 Header box are not counted, nor are the brands in the
+    /// File Type box.
     pub max_boxes: u32,
     pub reserved_word: u32,
 }

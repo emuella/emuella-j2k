@@ -115,7 +115,9 @@ volumes, layers and comments are lists that the caller owns: markers borrow
 them, while options stay plain values without a lifetime.
 
 Steps are the exponents and mantissas of the marker segment rather than sizes
-in sample units, so nothing is rounded on the caller's behalf. There is no
+in sample units, so nothing is rounded unseen. A caller that has a size takes
+`GeneralEncodeStep::derived_for_size`, which gives the nearest step for scalar
+derived quantisation and refuses a size that no exponent reaches. There is no
 default step: what loss is acceptable is the caller's to say, and choosing
 steps for a rate or a quality target is separate work.
 
@@ -1608,14 +1610,12 @@ them exactly.
 ### The older HT encoder without a rate target
 
 `encode_htj2k` writes one guard bit, so FFmpeg's first cause above applies to
-it. Of 4000 random images with one decomposition level, 1790 were left out: they
-have a sub-band whose largest magnitude is one, which that encoder [writes
-wrongly](https://github.com/emuella/emuella-j2k/issues/291). OpenJPEG and
-OpenJPH read the other 2210 exactly, raw and as JPH. FFmpeg misread 1676 of the
-raw files, every one with a sub-band that fills its bit-planes, and none of the
-44 without one. It did not open the JPH files by itself because it takes them
-for another container; told that they are JPEG 2000, it gave what it gave for
-the raw codestream. Its output is no evidence against either form.
+it. OpenJPEG and OpenJPH read all of 4000 random images with one decomposition
+level exactly, raw and as JPH. FFmpeg misread 2079 of the raw files, every one
+with a sub-band that fills its bit-planes, and none of the 44 without one. It
+did not open the JPH files by itself because it takes them for another
+container; told that they are JPEG 2000, it gave what it gave for the raw
+codestream. Its output is no evidence against either form.
 
 ## Time and memory
 
