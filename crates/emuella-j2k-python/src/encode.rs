@@ -7,8 +7,8 @@
 //! parameters, the layout of arrays and typed exceptions. It adds no codec
 //! behaviour.
 
-mod file;
-mod parameters;
+pub(crate) mod file;
+pub(crate) mod parameters;
 mod samples;
 
 use std::sync::Arc;
