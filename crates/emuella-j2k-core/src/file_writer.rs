@@ -821,12 +821,7 @@ pub(super) fn close_box(output: &mut Vec<u8>, start: usize, longest: u32) -> Res
 
 /// Make room for `bytes` more, or say that there is none.
 pub(super) fn reserve(output: &mut Vec<u8>, bytes: usize) -> Result<()> {
-    output
-        .try_reserve(bytes)
-        .map_err(|_| J2kError::InvalidInput {
-            offset: None,
-            message: alloc::format!("could not allocate {bytes} bytes for a file"),
-        })
+    output.try_reserve(bytes).map_err(|_| allocation_of(bytes))
 }
 
 #[cfg(test)]

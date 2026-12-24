@@ -8,7 +8,7 @@ use js_sys::{
 use wasm_bindgen::prelude::*;
 
 use crate::description::{color_model, components, object};
-use crate::errors::{internal, resource_limit, unsupported};
+use crate::errors::{allocation_failed, internal, unsupported};
 use crate::samples::{Reader, maximum, plane_len, to_8_bits, unpremultiplied};
 
 /// The bytes converted at a time, a multiple of every sample's size.
@@ -26,7 +26,7 @@ extern "C" {
 
 /// `count` items of `size` bytes in a new buffer that JavaScript owns.
 fn buffer(count: usize, size: usize) -> Result<(JsValue, Uint8Array), JsValue> {
-    let refused = || resource_limit("the JavaScript engine has no memory for the output");
+    let refused = || allocation_failed("the JavaScript engine has no memory for the output");
     // Both conversions are exact: the product stays below 2^53.
     let length = count as f64 * size as f64;
     if length > f64::from(u32::MAX) {
@@ -56,7 +56,7 @@ impl Writer {
         let mut chunk = Vec::new();
         chunk
             .try_reserve_exact(CHUNK_BYTES)
-            .map_err(|_| resource_limit("the module has no memory to convert the output"))?;
+            .map_err(|_| allocation_failed("the module has no memory to convert the output"))?;
         Ok(Self {
             target,
             offset: 0,

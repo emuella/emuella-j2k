@@ -8,7 +8,7 @@ use emuella_j2k::{
 use js_sys::JsString;
 use wasm_bindgen::prelude::*;
 
-use crate::errors::{invalid, resource_limit};
+use crate::errors::{allocation_failed, invalid};
 use crate::fields::{Fields, choose, list, narrow, narrow_signed, reserve};
 use crate::input;
 use crate::options::MAX_COMPONENTS;
@@ -88,7 +88,9 @@ impl Palette {
                     )));
                 }
                 if values.try_reserve(entry.len()).is_err() {
-                    return Err(resource_limit("the module has no memory for the palette"));
+                    return Err(allocation_failed(
+                        "the module has no memory for the palette",
+                    ));
                 }
                 values.extend(entry);
                 Ok(())
@@ -211,7 +213,7 @@ fn text(fields: &Fields, name: &str) -> Result<String, JsValue> {
     let mut text = String::new();
     // A UTF-16 code unit takes at most three bytes of UTF-8.
     text.try_reserve_exact(units.len().saturating_mul(3))
-        .map_err(|_| resource_limit("the module has no memory for a copy of the options"))?;
+        .map_err(|_| allocation_failed("the module has no memory for a copy of the options"))?;
     for character in char::decode_utf16(units) {
         text.push(character.map_err(|_| invalid(&format!("{path} has half of a surrogate pair")))?);
     }

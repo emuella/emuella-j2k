@@ -182,6 +182,13 @@ calls. Destroy it with `emuella_j2k_container_decoder_destroy`.
 `EMUELLA_J2K_FEATURE_COLOR_MODEL` for a restricted ICC profile that cannot be
 rendered; such a file still decodes in component mode.
 
+`emuella_j2k_error_allocation_failed` tells whether an
+`EMUELLA_J2K_STATUS_RESOURCE_LIMIT` failure is about storage that could not be
+had, rather than a limit that the options state. A size that overflows is
+`EMUELLA_J2K_STATUS_INVALID_INPUT`, as damaged input is. The error-handling
+guide says [which allocations are
+checked](../../docs/error-handling.md#storage-that-cannot-be-had).
+
 ### Files read on demand
 
 `emuella_j2k_container_decoder_create_positioned` opens the same handle without
@@ -449,9 +456,10 @@ EmuellaJ2kStatus status =
 A description that is malformed or that the encoder refuses fails with
 `EMUELLA_J2K_STATUS_INVALID_ARGUMENT` or `EMUELLA_J2K_STATUS_UNSUPPORTED`, a
 sample outside its precision with `EMUELLA_J2K_STATUS_INVALID_INPUT`, and an
-encode beyond a limit with `EMUELLA_J2K_STATUS_RESOURCE_LIMIT`. The planes and
-everything else that a call names stay the caller's: they must stay unwritten
-until the call returns, and the library keeps no pointer to them afterwards.
+encode beyond a limit, or without the storage that it needs, with
+`EMUELLA_J2K_STATUS_RESOURCE_LIMIT`. The planes and everything else that a call
+names stay the caller's: they must stay unwritten until the call returns, and
+the library keeps no pointer to them afterwards.
 
 The fixture generator encodes project-authored images with the in-memory facade,
 and both native languages describe the same images to the C ABI and compare

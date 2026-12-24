@@ -339,7 +339,7 @@ impl<'t, 'a> Mj2Frame<'t, 'a> {
             .try_fold(0usize, |sum, piece| sum.checked_add(piece.len()))
             .ok_or_else(sample_size_overflow)?;
         file.try_reserve_exact(bytes)
-            .map_err(|_| sample_size_overflow())?;
+            .map_err(|_| allocation_failed())?;
         for piece in pieces {
             file.extend_from_slice(piece);
         }

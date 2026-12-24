@@ -982,7 +982,7 @@ pub(crate) fn decode_admitted_controlled_into(
     let mut decoded = Vec::new();
     decoded
         .try_reserve_exact(resolved.needed.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     let mut work = GeneralPart1Work::default();
     let keep = |tile: GeneralPart1Tile, (samples, tile_work): TileSamples| -> Result<()> {
         work.add(&tile_work);
@@ -1446,7 +1446,7 @@ fn admit_with_part2(
     let mut tiles = Vec::new();
     tiles
         .try_reserve_exact(rects.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     for rect in rects {
         let tile_styles;
         let styles = match &resolved {
@@ -1982,7 +1982,7 @@ pub(crate) fn tile_component_styles(
     let mut styles = Vec::new();
     styles
         .try_reserve_exact(usize::from(component_count))
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     styles.resize(usize::from(component_count), default);
     if tile.is_none_or(|tile| tile.cod.is_none()) {
         for coc in state.main.coc.iter().rev() {
@@ -2040,7 +2040,7 @@ fn tile_quantization_declarations(
     let mut declarations = Vec::new();
     declarations
         .try_reserve_exact(component_count)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     declarations.resize(component_count, tile_qcd.unwrap_or(&state.main.qcd));
     if tile_qcd.is_none() {
         for qcc in state.main.qcc.iter().rev() {
@@ -2071,7 +2071,7 @@ pub(crate) fn tile_component_quantization(
     let mut quantization = Vec::new();
     quantization
         .try_reserve_exact(styles.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     let declarations = tile_quantization_declarations(state, styles.len(), tile_index)?;
     let mut decompositions = TileDecompositions::new(state.decompositions.as_ref(), tile_index);
     for ((component, declaration), style) in (0..).zip(declarations).zip(styles) {
@@ -2417,7 +2417,7 @@ fn resolve_request(
         if meets || request.region.is_none() {
             needed
                 .try_reserve(1)
-                .map_err(|_| CodestreamError::SizeOverflow)?;
+                .map_err(|_| CodestreamError::allocation_failed())?;
             needed.push(*tile);
         }
     }
@@ -2445,7 +2445,7 @@ fn region_windows(
     let mut windows = Vec::new();
     windows
         .try_reserve_exact(outputs.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     for index in outputs {
         let component = siz
             .components
@@ -2622,12 +2622,12 @@ fn decode_admitted_with_work(
     let mut planes = Vec::new();
     planes
         .try_reserve_exact(outputs.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     // Each plane's row stride in samples and its length in bytes.
     let mut extents = Vec::new();
     extents
         .try_reserve_exact(outputs.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     for (index, window) in outputs.iter().zip(&windows) {
         let component = siz
             .components
@@ -2719,12 +2719,12 @@ fn decode_admitted_with_work(
     let mut decoded = Vec::new();
     decoded
         .try_reserve_exact(selected.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     // How often the request still names each component.
     let mut wanted = Vec::new();
     wanted
         .try_reserve_exact(outputs.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     wanted.resize(outputs.len(), 0_usize);
     for index in &selected {
         let slot = outputs
@@ -2777,7 +2777,7 @@ fn zeroed_plane(len: usize) -> Result<Vec<u8>> {
     let mut plane = Vec::new();
     plane
         .try_reserve_exact(len)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     plane.resize(len, 0);
     Ok(plane)
 }
@@ -2826,7 +2826,7 @@ impl<'a, 'b> TargetRows<'a, 'b> {
         let mut layout = Vec::new();
         layout
             .try_reserve_exact(resolved.selected.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         for index in &resolved.selected {
             let slot = resolved
                 .outputs
@@ -2883,7 +2883,7 @@ impl<'a, 'b> TargetRows<'a, 'b> {
     ) -> Result<()> {
         let mut rows = Vec::new();
         rows.try_reserve_exact(decoded.len().saturating_mul(resolved.outputs.len()))
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         for (tile, tile_samples) in decoded {
             for (slot, (index, window)) in
                 resolved.outputs.iter().zip(&resolved.windows).enumerate()
@@ -2925,7 +2925,7 @@ impl<'a, 'b> TargetRows<'a, 'b> {
         let mut positions = Vec::new();
         positions
             .try_reserve_exact(resolved.selected.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         positions.extend(
             resolved
                 .selected
@@ -3526,11 +3526,11 @@ impl SourceTilePayload {
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(len)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         bytes.resize(len, 0);
         let mut ends = Vec::new();
         ends.try_reserve_exact(spans.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         let mut start = 0_usize;
         for span in spans {
             let end = start + span.len;
@@ -3653,17 +3653,17 @@ fn decode_tile(
     let mut windows = Vec::new();
     windows
         .try_reserve_exact(decode_set.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     if kept.is_none() {
         topologies
             .try_reserve_exact(decode_set.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         styles
             .try_reserve_exact(decode_set.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         shifts
             .try_reserve_exact(decode_set.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
     }
     let mut decompositions = TileDecompositions::new(
         match &header {
@@ -3684,7 +3684,7 @@ fn decode_tile(
     let mut masks_of_slots = Vec::new();
     masks_of_slots
         .try_reserve_exact(decode_set.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     for (slot, index) in decode_set.iter().enumerate() {
         let style = *match (&kept, &header) {
             (Some(plan), _) => plan.styles.get(slot),
@@ -3858,7 +3858,7 @@ fn decode_tile(
     let mut packable = Vec::new();
     packable
         .try_reserve_exact(decode_set.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     for (slot, (index, style)) in decode_set.iter().zip(styles).enumerate() {
         let component = siz
             .components
@@ -3993,7 +3993,7 @@ fn decode_tile(
     let mut samples = Vec::new();
     samples
         .try_reserve_exact(decode_set.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     // Each component's coefficients are released or kept for later requests
     // once its samples are packed, so a tile never holds every packed
     // component beside every coefficient plane. Threads therefore share the
@@ -4285,7 +4285,7 @@ impl TileLayout {
             #[cfg(test)]
             panic!("bands that may be a whole plane are held only where they suffice");
             #[cfg(not(test))]
-            CodestreamError::SizeOverflow
+            CodestreamError::allocation_failed()
         }
     }
 }
@@ -4672,7 +4672,7 @@ impl SlotWindow {
         let mut bands = Vec::new();
         bands
             .try_reserve_exact(retained + 1)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         bands.resize(retained + 1, BandWindow::default());
         // `needed` is the absolute span needed at `level`, inside its bounds.
         let mut needed = needed;
@@ -4900,7 +4900,7 @@ impl ComponentGeometry<'_> {
     ) -> Result<()> {
         let mut lens = Vec::new();
         lens.try_reserve_exact(planes.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         lens.resize(planes.len(), None);
         let mut samples = 0_usize;
         for slot in slots {
@@ -4920,7 +4920,7 @@ impl ComponentGeometry<'_> {
             plane.clear();
             plane
                 .try_reserve_exact(len)
-                .map_err(|_| CodestreamError::SizeOverflow)?;
+                .map_err(|_| CodestreamError::allocation_failed())?;
             if reserved.get(slot).copied().unwrap_or(false) {
                 continue;
             }
@@ -4930,7 +4930,7 @@ impl ComponentGeometry<'_> {
         let mut parts = Vec::new();
         parts
             .try_reserve_exact(lens.iter().flatten().count())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         parts.extend(
             planes
                 .iter_mut()
@@ -4971,7 +4971,7 @@ impl ComponentGeometry<'_> {
             let plane: &mut Vec<T> = planes.get_mut(slot).ok_or(CodestreamError::SizeOverflow)?;
             plane
                 .try_reserve_exact(len)
-                .map_err(|_| CodestreamError::SizeOverflow)?;
+                .map_err(|_| CodestreamError::allocation_failed())?;
             plane.resize(len, T::ZERO);
         }
         Ok(planes)
@@ -5003,7 +5003,7 @@ impl ComponentGeometry<'_> {
             {
                 order
                     .try_reserve(1)
-                    .map_err(|_| CodestreamError::SizeOverflow)?;
+                    .map_err(|_| CodestreamError::allocation_failed())?;
                 order.push((slot, index));
             }
         }
@@ -5206,7 +5206,7 @@ impl ComponentGeometry<'_> {
         let mut planes = Vec::new();
         planes
             .try_reserve_exact(self.decode_set.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         for slot in 0..self.decode_set.len() {
             // Visual masking holds a second plane beside the first.
             let planes_held = 1 + u64::from(self.mask(slot).is_some());
@@ -5225,7 +5225,7 @@ impl ComponentGeometry<'_> {
         let mut bands = Vec::new();
         bands
             .try_reserve_exact(self.decode_set.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         for (slot, plan) in plans.iter().enumerate() {
             let samples = planes[slot];
             let allowed = plan.as_ref().is_none_or(|plan| {
@@ -5374,7 +5374,7 @@ impl ComponentGeometry<'_> {
             let retained = self.retained_resolution(slot)?;
             bands
                 .try_reserve_exact(1 + 3 * usize::from(retained))
-                .map_err(|_| CodestreamError::SizeOverflow)?;
+                .map_err(|_| CodestreamError::allocation_failed())?;
             if let Some(plan) = plan {
                 for resolution in 0..=retained {
                     for subband in BandPlane::subbands(resolution) {
@@ -5476,7 +5476,7 @@ impl ComponentGeometry<'_> {
         let mut plans = Vec::new();
         plans
             .try_reserve_exact(self.decode_set.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         for slot in 0..self.decode_set.len() {
             plans.push(if eligible(slot)? {
                 self.window_plan(slot, self.style(slot)?.transform)
@@ -5890,7 +5890,7 @@ fn reconstruct_reversible(
     let mut direct = Vec::new();
     direct
         .try_reserve_exact(geometry.decode_set.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     for slot in 0..geometry.decode_set.len() {
         let unsynthesised = || -> Result<bool> {
             let output = geometry.output(slot)?;
@@ -5922,7 +5922,7 @@ fn reconstruct_reversible(
     let mut packed: Vec<Option<Vec<u8>>> = Vec::new();
     packed
         .try_reserve_exact(geometry.decode_set.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     packed.resize_with(geometry.decode_set.len(), || None);
     let component = |slot: usize| {
         geometry
@@ -6568,13 +6568,13 @@ fn band_peaks(slots: usize, resolutions: impl Fn(usize) -> Result<usize>) -> Res
     let mut peaks = Vec::new();
     peaks
         .try_reserve_exact(slots)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     for slot in 0..slots {
         let resolutions = resolutions(slot)?;
         let mut bands = Vec::new();
         bands
             .try_reserve_exact(resolutions)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         bands.resize(resolutions, [0.0; 4]);
         peaks.push(bands);
     }
@@ -7143,7 +7143,7 @@ fn empty_planes<T>(slots: usize) -> Result<Vec<Vec<T>>> {
     let mut planes = Vec::new();
     planes
         .try_reserve_exact(slots)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     planes.resize_with(slots, Vec::new);
     Ok(planes)
 }
@@ -7208,7 +7208,7 @@ fn wide_component_samples_to_bytes(
     let mut output = Vec::new();
     output
         .try_reserve_exact(output_len)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     for sample in samples {
         let value = sample?.saturating_add(level_shift).clamp(minimum, maximum);
         output.extend_from_slice(&value.to_le_bytes()[..bytes_per_sample]);

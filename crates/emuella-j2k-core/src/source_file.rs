@@ -24,7 +24,7 @@ fn outline_overflow() -> J2kError {
 
 /// Make room for one more item of `items`.
 fn reserve_one<T>(items: &mut Vec<T>) -> Result<()> {
-    items.try_reserve(1).map_err(|_| outline_overflow())
+    items.try_reserve(1).map_err(|_| allocation_failed())
 }
 
 /// Refuse `boxes` of them where `limits` admit fewer.
@@ -192,7 +192,7 @@ impl FileOutline {
         let bytes = &mut outline.bytes;
         bytes
             .try_reserve_exact(length)
-            .map_err(|_| outline_overflow())?;
+            .map_err(|_| allocation_of(length))?;
         let ends = outline.boxes.iter().skip(1).map(|next| next.start);
         for (entry, end) in outline.boxes.iter().zip(ends.chain([length])) {
             // Fits, as the walk checked.
@@ -391,6 +391,7 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
             Err(J2kError::Unsupported { feature, detail }) => {
                 SupportStatus::Unsupported { feature, detail }
             }
+            Err(error @ J2kError::AllocationFailed { .. }) => return Err(error),
             // A malformed presentation leaves component requests, as it does
             // in memory, and refuses a rendered one with this error.
             Err(error) => SupportStatus::Unsupported {

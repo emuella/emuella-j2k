@@ -171,7 +171,9 @@ fn resolve<'a>(
                     if any_icc.is_none()
                         && let Err(error) = resolve_jp2(input, &container, &admitted.0, None)
                     {
-                        return if has_code_points(&container) {
+                        return if has_code_points(&container)
+                            || matches!(error, J2kError::AllocationFailed { .. })
+                        {
                             Err(error)
                         } else {
                             Ok(None)
@@ -183,6 +185,7 @@ fn resolve<'a>(
                     let parsed = codestream::parse(bytes).map_err(map_codestream_error)?;
                     (bounded(bytes, &parsed) && presents(&container, bytes, &parsed))
                         .then(|| admit_general_part1_codestream(bytes, &parsed))
+                        .transpose()?
                         .flatten()
                         .map(|admission| (parsed, admission))
                 }
@@ -208,12 +211,12 @@ pub(crate) fn classify_jp2(
     container: &container::Container,
     codestream_bytes: &[u8],
     parsed: &codestream::Codestream,
-) -> GeneralPart1Inspection {
+) -> Result<GeneralPart1Inspection> {
     if !presents(container, codestream_bytes, parsed) {
-        return GeneralPart1Inspection::NotAttempted;
+        return Ok(GeneralPart1Inspection::NotAttempted);
     }
-    let Some(admission) = admit_general_part1_codestream(codestream_bytes, parsed) else {
-        return GeneralPart1Inspection::Refused;
+    let Some(admission) = admit_general_part1_codestream(codestream_bytes, parsed)? else {
+        return Ok(GeneralPart1Inspection::Refused);
     };
     let admitted = Box::new((parsed.clone(), admission));
     match resolve_jp2(input, container, parsed, None).and_then(|(outputs, _, converted)| {
@@ -224,11 +227,12 @@ pub(crate) fn classify_jp2(
             upsamples(converted.as_ref()),
         )
     }) {
-        Ok(()) => GeneralPart1Inspection::Admitted(admitted),
-        Err(J2kError::Unsupported { .. }) => GeneralPart1Inspection::Unpresentable(admitted),
+        Ok(()) => Ok(GeneralPart1Inspection::Admitted(admitted)),
+        Err(J2kError::Unsupported { .. }) => Ok(GeneralPart1Inspection::Unpresentable(admitted)),
+        Err(error @ J2kError::AllocationFailed { .. }) => Err(error),
         // Classification reports no new errors; a decode resolves the
         // presentation again and fails closed there.
-        Err(_) => GeneralPart1Inspection::NotAttempted,
+        Err(_) => Ok(GeneralPart1Inspection::NotAttempted),
     }
 }
 
@@ -907,7 +911,7 @@ impl Held {
                     .and_then(|pixels| pixels.checked_mul(bytes))
                     .ok_or_else(sample_size_overflow)?,
             )
-            .map_err(|_| sample_size_overflow())?;
+            .map_err(|_| allocation_failed())?;
         for row in &self.rows {
             for column in &self.columns {
                 let start = (row * width + column) * bytes;
@@ -1257,7 +1261,7 @@ impl<'a> Plan<'a> {
                         .checked_mul(bytes)
                         .ok_or_else(sample_size_overflow)?,
                 )
-                .map_err(|_| sample_size_overflow())?;
+                .map_err(|_| allocation_failed())?;
             for sample in native.chunks_exact(native_bytes) {
                 let index = native_value(sample, component.signed);
                 let value = usize::try_from(index)
@@ -1427,7 +1431,7 @@ fn convert_three(
                     .checked_mul(output_bytes)
                     .ok_or_else(sample_size_overflow)?,
             )
-            .map_err(|_| sample_size_overflow())?;
+            .map_err(|_| allocation_failed())?;
     }
     for pixel in 0..pixels {
         let value = |index: usize| {

@@ -12,14 +12,14 @@ pub(super) fn resource_error() -> CodestreamError {
         None,
         Some(Marker::Siz),
         UnsupportedConstruct::PacketDecode,
-        "irreversible HT resource limit or working allocation exceeded",
+        "irreversible HT resource limit exceeded",
     )
 }
 pub(super) fn reserved<T>(len: usize) -> Result<Vec<T>> {
     let mut values = Vec::new();
     values
         .try_reserve_exact(len)
-        .map_err(|_| resource_error())?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     Ok(values)
 }
 pub(super) fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
@@ -191,7 +191,7 @@ impl EncodedLossyTile {
         let mut output = self.header;
         output
             .try_reserve(self.packets.len() + 16)
-            .map_err(|_| resource_error())?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         write_tile_part(&mut output, 0, &self.packets, true)?;
         Ok(output)
     }

@@ -48,7 +48,7 @@ impl Coded {
                     .map(|part15| part15.code_block_mode);
             }
             // Of a use of ISO/IEC 15444-2 only the markers are read.
-            Err(_) if part2.is_some() => {
+            Err(error) if part2.is_some() && !error.is_allocation_failure() => {
                 if !bytes.ends_with(&[0xff, 0xd9]) {
                     return refuse("codestreams", "a codestream ends with its EOC marker");
                 }

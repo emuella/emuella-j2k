@@ -53,7 +53,7 @@ pub(super) fn metadata(count: usize) -> Result<Vec<SegmentLengths>> {
     let mut result = Vec::new();
     result
         .try_reserve_exact(count)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     if result.capacity() != count {
         return Err(CodestreamError::SizeOverflow);
     }

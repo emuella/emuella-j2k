@@ -74,7 +74,13 @@ pyo3::create_exception!(
     emuella_j2k,
     ResourceLimitError,
     J2kError,
-    "The request needs more than a limit allows."
+    "The request needs more than a limit allows, or there was no storage for it."
+);
+pyo3::create_exception!(
+    emuella_j2k,
+    AllocationFailedError,
+    ResourceLimitError,
+    "There was no storage for the work, whatever the limits allow."
 );
 pyo3::create_exception!(
     emuella_j2k,
@@ -105,6 +111,10 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("UnsupportedError", py.get_type::<UnsupportedError>())?;
     module.add("SourceError", py.get_type::<SourceError>())?;
     module.add("ResourceLimitError", py.get_type::<ResourceLimitError>())?;
+    module.add(
+        "AllocationFailedError",
+        py.get_type::<AllocationFailedError>(),
+    )?;
     module.add("CancelledError", py.get_type::<CancelledError>())?;
     module.add("InternalError", py.get_type::<InternalError>())?;
     Ok(())
@@ -123,6 +133,7 @@ pub(crate) fn codec_error(py: Python<'_>, error: CodecError) -> PyErr {
         CodecError::Unsupported { feature, .. } => unsupported(py, feature_name(feature), message),
         CodecError::Source { .. } => SourceError::new_err(message),
         CodecError::LimitExceeded { .. } => ResourceLimitError::new_err(message),
+        CodecError::AllocationFailed { .. } => AllocationFailedError::new_err(message),
         CodecError::SampleOutOfRange { component, x, y } => with_attributes(
             py,
             SampleRangeError::new_err(message),

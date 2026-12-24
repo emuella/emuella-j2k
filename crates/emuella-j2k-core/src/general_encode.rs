@@ -351,10 +351,7 @@ fn encode_error(error: GeneralEncodeError) -> J2kError {
             target,
         },
         GeneralEncodeError::Cancelled => J2kError::Cancelled,
-        GeneralEncodeError::AllocationFailed { bytes } => J2kError::InvalidInput {
-            offset: None,
-            message: alloc::format!("could not allocate {bytes} bytes for encoding"),
-        },
+        GeneralEncodeError::AllocationFailed { bytes } => allocation_of(bytes),
         GeneralEncodeError::Internal { message } => J2kError::InternalInvariant {
             message: message.into(),
         },
@@ -441,7 +438,7 @@ mod tests {
             (GeneralEncodeError::Cancelled, J2kError::Cancelled),
             (
                 GeneralEncodeError::AllocationFailed { bytes: 9 },
-                failed("could not allocate 9 bytes for encoding"),
+                J2kError::AllocationFailed { bytes: Some(9) },
             ),
             (
                 GeneralEncodeError::SizeOverflow,

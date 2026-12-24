@@ -208,7 +208,7 @@ impl Forward53Workspace {
             let mut samples = Vec::new();
             samples
                 .try_reserve_exact(plan.elements)
-                .map_err(|_| TransformError::SizeOverflow)?;
+                .map_err(|_| TransformError::allocation_failed())?;
             if samples.capacity() != plan.elements {
                 return Err(TransformError::SizeOverflow);
             }

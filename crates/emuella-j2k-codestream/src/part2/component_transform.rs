@@ -567,7 +567,7 @@ impl<'a> Builder<'a, '_> {
         let mut stages = Vec::new();
         stages
             .try_reserve_exact(order.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         let definitions = order
             .iter()
             .map(|index| {
@@ -628,7 +628,7 @@ impl<'a> Builder<'a, '_> {
         let mut resolved = Vec::new();
         resolved
             .try_reserve_exact(collections.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         for collection in collections {
             // Its inputs, outputs and offsets.
             self.charge(3, collection.inputs.len(), size_of::<u16>())?;
@@ -1136,7 +1136,7 @@ fn zeros<T: Copy + Default>(samples: usize) -> Result<Vec<T>> {
     let mut storage = Vec::new();
     storage
         .try_reserve_exact(samples)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     storage.resize(samples, T::default());
     Ok(storage)
 }

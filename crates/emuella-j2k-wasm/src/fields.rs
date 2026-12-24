@@ -9,7 +9,7 @@ use std::fmt::Display;
 use js_sys::{Array, JsString, Number, Reflect};
 use wasm_bindgen::prelude::*;
 
-use crate::errors::{invalid, invalid_quoting, resource_limit};
+use crate::errors::{allocation_failed, invalid, invalid_quoting};
 
 // These run the caller's code when they are given a proxy, so they must catch:
 // an exception that crosses Rust frames leaves a decoder borrowed for ever.
@@ -197,7 +197,7 @@ pub(crate) fn is_list(value: &JsValue) -> Result<bool, JsValue> {
 pub(crate) fn reserve<T>(items: &mut Vec<T>, count: usize) -> Result<(), JsValue> {
     items
         .try_reserve_exact(count)
-        .map_err(|_| resource_limit("the module has no memory for a copy of the options"))
+        .map_err(|_| allocation_failed("the module has no memory for a copy of the options"))
 }
 
 /// Match a string without copying it into the module's memory.

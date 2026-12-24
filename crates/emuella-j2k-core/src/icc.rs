@@ -58,7 +58,7 @@ pub(crate) fn transform(profile: &[u8], request: Request) -> Result<Transform<'_
             }
         })
         .map_err(|error| match error {
-            Error::OutOfMemory => sample_size_overflow(),
+            Error::OutOfMemory => allocation_failed(),
             _ => unsupported(UnsupportedFeature::ColorModel, alloc::format!("{error}")),
         })
 }
@@ -111,7 +111,7 @@ pub(crate) fn render(
     for plane in &mut planes {
         plane
             .try_reserve_exact(bytes)
-            .map_err(|_| sample_size_overflow())?;
+            .map_err(|_| allocation_failed())?;
     }
     let mut device = alloc::vec![0.0; channels.len()];
     for pixel in 0..pixels {

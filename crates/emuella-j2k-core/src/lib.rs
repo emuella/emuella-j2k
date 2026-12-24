@@ -8305,7 +8305,7 @@ fn inspect_metadata(
         #[cfg(feature = "std")]
         codestream::validate_part15_packet_signalling(input, &codestream)
             .map_err(map_codestream_error)?;
-        return Ok(metadata_from_codestream(input, codestream, options));
+        return metadata_from_codestream(input, codestream, options);
     }
 
     let container = container::parse(input).map_err(map_container_error)?;
@@ -8365,7 +8365,7 @@ impl GeneralPart1Inspection {
             Self::Refused => Ok(None),
             Self::NotAttempted => {
                 let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-                Ok(admit_general_part1_codestream(codestream_bytes, &parsed)
+                Ok(admit_general_part1_codestream(codestream_bytes, &parsed)?
                     .map(|admission| (parsed, admission)))
             }
         }
@@ -8404,7 +8404,7 @@ impl GeneralPart1Inspection {
                 let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
                 Ok(
                     general_part1_whole_image_is_bounded(Some(codestream_bytes), &parsed)
-                        && admit_general_part1_codestream(codestream_bytes, &parsed).is_some(),
+                        && admit_general_part1_codestream(codestream_bytes, &parsed)?.is_some(),
                 )
             }
         }
@@ -8456,17 +8456,22 @@ std::thread_local! {
     static INSPECTIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// The complete general Part 1 admission of `parsed`, or `None` when the
-/// general path refuses it. Every admission that a decode, discovery or
+/// The complete general Part 1 admission of `parsed`, `None` when the general
+/// path refuses it, or the error of storage that the admission could not
+/// have, which refuses nothing. Every admission that a decode, discovery or
 /// caller-owned request resolves for the general path goes through here, so
 /// that tests can count them.
 fn admit_general_part1_codestream(
     input: &[u8],
     parsed: &codestream::Codestream,
-) -> Option<codestream::GeneralPart1Admission> {
+) -> Result<Option<codestream::GeneralPart1Admission>> {
     #[cfg(all(test, feature = "std"))]
     GENERAL_PART1_ADMISSIONS.with(|count| count.set(count.get() + 1));
-    codestream::plan_general_part1_codestream(input, parsed).ok()
+    match codestream::plan_general_part1_codestream(input, parsed) {
+        Ok(admission) => Ok(Some(admission)),
+        Err(error) if error.is_allocation_failure() => Err(map_codestream_error(error)),
+        Err(_) => Ok(None),
+    }
 }
 
 /// How a request's output samples are counted against [`DecodeLimits`].
@@ -8890,7 +8895,7 @@ fn general_part1_layer_limit(
     let admitted = match general {
         GeneralPart1Inspection::NotAttempted => {
             let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-            match admit_general_part1_codestream(codestream_bytes, &parsed) {
+            match admit_general_part1_codestream(codestream_bytes, &parsed)? {
                 Some(admission) => GeneralPart1Inspection::Admitted(Box::new((parsed, admission))),
                 None => GeneralPart1Inspection::Refused,
             }
@@ -9235,7 +9240,7 @@ fn decode_general_part1_rows(
             }
             planes
                 .try_reserve_exact(target_planes.len())
-                .map_err(|_| sample_size_overflow())?;
+                .map_err(|_| allocation_failed())?;
             for plane in target_planes.iter_mut() {
                 planes.push(codestream::GeneralPart1PlaneMut {
                     samples: &mut *plane.samples,
@@ -9432,7 +9437,7 @@ fn general_part1_after_refusal(
         return Ok(general);
     }
     let parsed = codestream::parse(input).map_err(map_codestream_error)?;
-    Ok(match admit_general_part1_codestream(input, &parsed) {
+    Ok(match admit_general_part1_codestream(input, &parsed)? {
         Some(admission) => GeneralPart1Inspection::Admitted(Box::new((parsed, admission))),
         None => GeneralPart1Inspection::Refused,
     })
@@ -9464,7 +9469,7 @@ fn general_part1_partial_after_refusal(
     };
     let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
     Ok(
-        match admit_general_part1_codestream(codestream_bytes, &parsed) {
+        match admit_general_part1_codestream(codestream_bytes, &parsed)? {
             Some(admission) => GeneralPart1Inspection::Admitted(Box::new((parsed, admission))),
             None => GeneralPart1Inspection::Refused,
         },
@@ -14387,7 +14392,7 @@ pub fn encode_htj2k_lossy(
                     for plane in &mut converted[..count] {
                         plane
                             .try_reserve_exact(plane_len)
-                            .map_err(|_| sample_size_overflow())?;
+                            .map_err(|_| allocation_failed())?;
                     }
                     for y in 0..info.height as usize {
                         for pixel in samples[y * stride_bytes..y * stride_bytes + packed_row]
@@ -14459,7 +14464,7 @@ pub fn encode_htj2k_lossy_jph(
         let mut output = Vec::new();
         output
             .try_reserve_exact(raw.len().checked_add(85).ok_or_else(sample_size_overflow)?)
-            .map_err(|_| sample_size_overflow())?;
+            .map_err(|_| allocation_failed())?;
         write_jph_encode_output(image_info(image), &raw, &mut output)?;
         Ok(output)
     }
@@ -14484,7 +14489,7 @@ pub fn encode_into(
         let bytes = encode_with_limits(image, options, &LosslessEncodeLimits::default())?;
         output
             .try_reserve(bytes.len())
-            .map_err(|_| sample_size_overflow())?;
+            .map_err(|_| allocation_failed())?;
         output.extend_from_slice(&bytes);
         return Ok(());
     }
@@ -16147,6 +16152,19 @@ pub enum J2kError {
     /// The caller's stop flag was found set, and the operation stopped. No
     /// output was returned or written. It says nothing about input validity.
     Cancelled,
+    /// Storage could not be had: the system refused it, or it is more than one
+    /// allocation of the platform can hold. It says nothing about input
+    /// validity, and the same request may be served where there is more
+    /// storage. A size that itself overflows is [`Self::InvalidInput`], and
+    /// one above a budget is [`Self::LimitExceeded`].
+    ///
+    /// Not every allocation is checked: the Rust runtime ends the process
+    /// where one that is not cannot be had. `docs/error-handling.md` says
+    /// which are.
+    AllocationFailed {
+        /// The bytes that were asked for, where the operation can say.
+        bytes: Option<u64>,
+    },
 }
 
 impl fmt::Display for J2kError {
@@ -16211,6 +16229,10 @@ impl fmt::Display for J2kError {
                 write!(f, "internal invariant failed: {message}")
             }
             Self::Cancelled => f.write_str("cancelled by the caller's stop flag"),
+            Self::AllocationFailed { bytes: Some(bytes) } => {
+                write!(f, "could not allocate {bytes} bytes of storage")
+            }
+            Self::AllocationFailed { bytes: None } => f.write_str("could not allocate storage"),
         }
     }
 }
@@ -16251,6 +16273,7 @@ fn map_container_error(error: container::ContainerError) -> J2kError {
 
 fn map_codestream_error(error: codestream::CodestreamError) -> J2kError {
     match error {
+        error if error.is_allocation_failure() => allocation_failed(),
         codestream::CodestreamError::Source {
             offset,
             requested,
@@ -16357,7 +16380,7 @@ fn metadata_from_container(
                         .into(),
                 }
             }
-            (_, Some(codestream)) => support_from_codestream(codestream, primary_codestream, false),
+            (_, Some(codestream)) => support_from_codestream(codestream, primary_codestream, false)?,
             (_, None) => SupportStatus::Unknown {
                 detail: "container parsed without a contiguous codestream box".into(),
             },
@@ -16369,7 +16392,7 @@ fn metadata_from_container(
     if let (SupportStatus::Unsupported { .. }, Some(bytes), Some(codestream)) =
         (&support, primary_codestream, &parsed_codestream)
     {
-        general = general_presentation::classify_jp2(input, &container, bytes, codestream);
+        general = general_presentation::classify_jp2(input, &container, bytes, codestream)?;
         if matches!(general, GeneralPart1Inspection::Admitted(_)) {
             support = SupportStatus::Supported;
         } else if let Some((feature, detail)) =
@@ -16836,7 +16859,7 @@ fn metadata_from_codestream(
     input: &[u8],
     codestream: codestream::Codestream,
     options: &InspectOptions,
-) -> (Metadata, GeneralPart1Inspection) {
+) -> Result<(Metadata, GeneralPart1Inspection)> {
     let format = match codestream.kind {
         codestream::CodestreamKind::J2k => InputFormat::J2kCodestream,
         codestream::CodestreamKind::Htj2k => InputFormat::Htj2kCodestream,
@@ -16844,7 +16867,7 @@ fn metadata_from_codestream(
     let image = image_info_from_codestream(&codestream);
     let mut general = None;
     let support = if options.classify_support {
-        support_from_codestream_with_general(&codestream, Some(input), true, &mut general)
+        support_from_codestream_with_general(&codestream, Some(input), true, &mut general)?
     } else {
         SupportStatus::Unknown {
             detail: "support classification was not requested".into(),
@@ -16866,7 +16889,7 @@ fn metadata_from_codestream(
             GeneralPart1Inspection::Admitted(Box::new((codestream, admission)))
         }
     };
-    (metadata, general)
+    Ok((metadata, general))
 }
 
 fn codestream_info_from_codestream(
@@ -16897,7 +16920,7 @@ fn support_from_codestream(
     codestream: &codestream::Codestream,
     bytes: Option<&[u8]>,
     raw_codestream: bool,
-) -> SupportStatus {
+) -> Result<SupportStatus> {
     support_from_codestream_with_general(codestream, bytes, raw_codestream, &mut None)
 }
 
@@ -16908,13 +16931,13 @@ fn support_from_codestream_with_general(
     bytes: Option<&[u8]>,
     raw_codestream: bool,
     general: &mut Option<Option<codestream::GeneralPart1Admission>>,
-) -> SupportStatus {
+) -> Result<SupportStatus> {
     #[cfg(feature = "std")]
     if codestream.kind == codestream::CodestreamKind::Htj2k
         && let Some(bytes) = bytes
     {
         if codestream::is_htj2k_native_component_grid_profile(bytes, codestream) {
-            return if raw_codestream {
+            return Ok(if raw_codestream {
                 SupportStatus::Supported
             } else {
                 SupportStatus::Unsupported {
@@ -16922,53 +16945,55 @@ fn support_from_codestream_with_general(
                     detail: "native HTJ2K component-grid decode is limited to a raw codestream"
                         .into(),
                 }
-            };
+            });
         }
         // The general Part 1 path decodes every other raw HTJ2K codestream
         // that it admits, those of the retired lossless and irreversible
         // routes included. A JP2 or JPH file's codestream is classified by
         // the general presentation after the refusal below.
         if raw_codestream {
-            let admission = admit_general_part1_codestream(bytes, codestream);
+            let admission = admit_general_part1_codestream(bytes, codestream)?;
             let admitted = admission.is_some();
             *general = Some(admission);
             if admitted {
-                return SupportStatus::Supported;
+                return Ok(SupportStatus::Supported);
             }
         }
-        return match codestream::htj2k_lossless_profile_unsupported_construct(bytes, codestream) {
-            Some((construct, detail)) => SupportStatus::Unsupported {
-                feature: unsupported_feature_from_construct(construct),
-                detail,
+        return Ok(
+            match codestream::htj2k_lossless_profile_unsupported_construct(bytes, codestream) {
+                Some((construct, detail)) => SupportStatus::Unsupported {
+                    feature: unsupported_feature_from_construct(construct),
+                    detail,
+                },
+                None => SupportStatus::Unsupported {
+                    feature: UnsupportedFeature::EntropyCoder,
+                    detail:
+                        "HTJ2K decode is limited to codestreams that the general Part 1 path admits"
+                            .into(),
+                },
             },
-            None => SupportStatus::Unsupported {
-                feature: UnsupportedFeature::EntropyCoder,
-                detail:
-                    "HTJ2K decode is limited to codestreams that the general Part 1 path admits"
-                        .into(),
-            },
-        };
+        );
     }
 
     if codestream.kind == codestream::CodestreamKind::J2k
         && bytes.is_some_and(codestream::is_algorithmic_baseline_profile)
     {
-        return SupportStatus::Supported;
+        return Ok(SupportStatus::Supported);
     }
     // The general Part 1 path decodes raw codestreams in component mode.
     if codestream.kind == codestream::CodestreamKind::J2k
         && raw_codestream
         && let Some(bytes) = bytes
     {
-        let admission = admit_general_part1_codestream(bytes, codestream);
+        let admission = admit_general_part1_codestream(bytes, codestream)?;
         let admitted = admission.is_some();
         *general = Some(admission);
         if admitted {
-            return SupportStatus::Supported;
+            return Ok(SupportStatus::Supported);
         }
     }
 
-    match codestream::unsupported_construct(codestream) {
+    Ok(match codestream::unsupported_construct(codestream) {
         Some((construct, detail)) => SupportStatus::Unsupported {
             feature: unsupported_feature_from_construct(construct),
             detail,
@@ -16984,7 +17009,7 @@ fn support_from_codestream_with_general(
             detail: "native HTJ2K decode is limited to the structurally admitted lossless profiles"
                 .into(),
         },
-    }
+    })
 }
 
 /// The native HTJ2K component-grid route and the domain adapter's full-decode
@@ -17372,12 +17397,9 @@ fn interleave_planes_on_threads(
     #[cfg(not(feature = "parallel"))]
     let _ = threads;
     let mut output = Vec::new();
-    output.try_reserve_exact(capacity).map_err(|_| {
-        unsupported(
-            UnsupportedFeature::ComponentLayout,
-            "interleaved output allocation could not be reserved",
-        )
-    })?;
+    output
+        .try_reserve_exact(capacity)
+        .map_err(|_| allocation_of(capacity))?;
     output.resize(capacity, 0_u8);
 
     if let [red, green, blue] = planes {
@@ -17466,12 +17488,9 @@ fn interleave_three<const S: usize, const P: usize>(
     debug_assert_eq!(P, 3 * S);
     let [red, green, blue] = planes.map(|plane| &plane.as_chunks::<S>().0[..pixels]);
     let mut output = Vec::<[u8; P]>::new();
-    output.try_reserve_exact(pixels).map_err(|_| {
-        unsupported(
-            UnsupportedFeature::ComponentLayout,
-            "interleaved output allocation could not be reserved",
-        )
-    })?;
+    output
+        .try_reserve_exact(pixels)
+        .map_err(|_| allocation_of(pixels.saturating_mul(P)))?;
     red.par_iter()
         .zip(green)
         .zip(blue)
@@ -18109,6 +18128,18 @@ fn pixel_count(width: u32, height: u32) -> Result<usize> {
         .checked_mul(height)
         .map(|value| value as usize)
         .ok_or_else(sample_size_overflow)
+}
+
+/// Storage could not be had, and how much is not told.
+fn allocation_failed() -> J2kError {
+    J2kError::AllocationFailed { bytes: None }
+}
+
+/// [`allocation_failed`] for `bytes` of storage.
+fn allocation_of(bytes: usize) -> J2kError {
+    J2kError::AllocationFailed {
+        bytes: Some(bytes as u64),
+    }
 }
 
 fn sample_size_overflow() -> J2kError {
@@ -22655,7 +22686,7 @@ mod effective_coding_style_tests {
                 &codestream::parse(&multitile_decomposition).unwrap(),
                 Some(&multitile_decomposition),
                 false
-            ),
+            ).unwrap(),
             SupportStatus::Unsupported {
                 feature: UnsupportedFeature::WaveletTransform,
                 ref detail,
@@ -22696,7 +22727,7 @@ mod effective_coding_style_tests {
                 &codestream::parse(&unspecified_tile_part_count).unwrap(),
                 Some(&unspecified_tile_part_count),
                 false
-            ),
+            ).unwrap(),
             SupportStatus::Unsupported {
                 feature: UnsupportedFeature::MarkerSegment,
                 ref detail,
@@ -22709,7 +22740,7 @@ mod effective_coding_style_tests {
         assert!(matches!(
             // The native classification alone; the general Part 1 path
             // parses the bytes again when it decodes.
-            support_from_codestream(&parsed, Some(&retained_payload_failure), false),
+            support_from_codestream(&parsed, Some(&retained_payload_failure), false).unwrap(),
             SupportStatus::Unsupported {
                 feature: UnsupportedFeature::MarkerSegment,
                 ref detail,

@@ -1577,6 +1577,8 @@ impl fmt::Display for Marker {
 /// Codestream parser and classifier error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodestreamError {
+    /// A source could not be read, or, where [`Self::is_allocation_failure`]
+    /// says so, storage could not be had.
     Source {
         offset: u64,
         requested: u64,
@@ -1599,7 +1601,42 @@ pub enum CodestreamError {
         construct: UnsupportedConstruct,
         message: &'static str,
     },
+    /// A size does not fit the platform. Storage that could not be had is
+    /// [`Self::is_allocation_failure`] instead.
     SizeOverflow,
+}
+
+impl CodestreamError {
+    /// The error of storage that could not be had, which says nothing of the
+    /// input.
+    ///
+    /// Tell it with [`Self::is_allocation_failure`]. The enum is exhaustive,
+    /// so the failure is a [`Self::Source`] that no source gives: a read of
+    /// nothing at the last offset, without a message.
+    #[must_use]
+    pub const fn allocation_failed() -> Self {
+        Self::Source {
+            offset: u64::MAX,
+            requested: 0,
+            available: 0,
+            message: String::new(),
+        }
+    }
+
+    /// Whether storage could not be had, as opposed to a size that overflowed,
+    /// a source that could not be read or damaged input.
+    #[must_use]
+    pub fn is_allocation_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::Source {
+                offset: u64::MAX,
+                requested: 0,
+                available: 0,
+                message,
+            } if message.is_empty()
+        )
+    }
 }
 
 /// Unsupported codestream constructs reported before decode is attempted.
@@ -1623,6 +1660,9 @@ pub enum UnsupportedConstruct {
 impl fmt::Display for CodestreamError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            error if error.is_allocation_failure() => {
+                f.write_str("storage for a codestream could not be allocated")
+            }
             Self::Source {
                 offset,
                 requested,
@@ -1683,18 +1723,30 @@ pub type Result<T> = core::result::Result<T, CodestreamError>;
 
 impl From<source::SourceError> for CodestreamError {
     fn from(error: source::SourceError) -> Self {
-        Self::Source {
+        let mut error = Self::Source {
             offset: error.offset,
             requested: error.requested,
             available: error.available,
             message: error.message,
+        };
+        // A caller's own source may give any value; only this crate reports
+        // storage.
+        if error.is_allocation_failure()
+            && let Self::Source { message, .. } = &mut error
+        {
+            message.push_str("the source gave no reason");
         }
+        error
     }
 }
 
 impl From<transform::TransformError> for CodestreamError {
-    fn from(_error: transform::TransformError) -> Self {
-        Self::SizeOverflow
+    fn from(error: transform::TransformError) -> Self {
+        if error.is_allocation_failure() {
+            Self::allocation_failed()
+        } else {
+            Self::SizeOverflow
+        }
     }
 }
 
@@ -4311,7 +4363,7 @@ fn encode_htj2k_empty_later_sets_test_fixture(layers: u16) -> Result<Vec<u8>> {
     let mut empty_later_packets = Vec::new();
     empty_later_packets
         .try_reserve_exact(added_len)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     for _ in 0..empty_packet_count {
         empty_later_packets.extend_from_slice(&empty_later_packet);
     }
@@ -4565,7 +4617,7 @@ pub fn encode_grayscale_u16_le_with_precision(
         let mut transformed = Vec::new();
         transformed
             .try_reserve_exact(tiles.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         for tile in tiles {
             let x_bytes = usize::try_from(tile.x)
                 .ok()
@@ -5771,7 +5823,7 @@ fn encode_ht_irreversible_reduced_fixture(
                 .checked_add(qcd_len)
                 .ok_or(CodestreamError::SizeOverflow)?,
         )
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     replacement.extend_from_slice(&[0xff, 0x5c]);
     replacement.extend_from_slice(
         &u16::try_from(qcd_len)
@@ -8882,7 +8934,7 @@ fn encode_ht_decomp_subband_with_block_size(
                 .checked_mul(usize::from(code_block_rows))
                 .ok_or(CodestreamError::SizeOverflow)?,
         )
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     let image_width_usize =
         usize::try_from(image_width).map_err(|_| CodestreamError::SizeOverflow)?;
     let subband_x = usize::try_from(spec.x).map_err(|_| CodestreamError::SizeOverflow)?;
@@ -8926,7 +8978,7 @@ fn encode_ht_decomp_subband_with_block_size(
                     let segment_len = encoded.segment.len();
                     segments
                         .try_reserve(segment_len)
-                        .map_err(|_| CodestreamError::SizeOverflow)?;
+                        .map_err(|_| CodestreamError::allocation_failed())?;
                     segments.extend_from_slice(&encoded.segment);
                     // The cleanup pass codes the last of the sub-band's
                     // bit-planes, so the zero bit-planes are all the others
@@ -10500,7 +10552,7 @@ fn write_native_decomp_packets_with_observer(
             // can produce longer headers. Reserve each actual append fallibly.
             output
                 .try_reserve(writer.bytes().len())
-                .map_err(|_| CodestreamError::SizeOverflow)?;
+                .map_err(|_| CodestreamError::allocation_failed())?;
             output.extend_from_slice(writer.bytes());
             let body = output.len();
             for subband in packet_subbands {
@@ -10508,7 +10560,7 @@ fn write_native_decomp_packets_with_observer(
                     let segment = checked_slice(segments, block.segment_offset, block.segment_len)?;
                     output
                         .try_reserve(segment.len())
-                        .map_err(|_| CodestreamError::SizeOverflow)?;
+                        .map_err(|_| CodestreamError::allocation_failed())?;
                     output.extend_from_slice(segment);
                 }
             }
@@ -10756,7 +10808,7 @@ fn packet_length_table_segment(packet_lengths: &[usize]) -> Result<Vec<u8>> {
         }
         encoded
             .try_reserve(count)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         for group_index in (0..count).rev() {
             let continuation = u8::from(group_index != 0) << 7;
             encoded.push(groups[group_index] | continuation);
@@ -10770,7 +10822,7 @@ fn packet_length_table_segment(packet_lengths: &[usize]) -> Result<Vec<u8>> {
     let mut segment = Vec::new();
     segment
         .try_reserve_exact(encoded.len().saturating_add(5))
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     segment.extend_from_slice(&Marker::Plt.code().to_be_bytes());
     segment.extend_from_slice(&marker_length.to_be_bytes());
     segment.push(0);
@@ -15985,7 +16037,8 @@ pub fn inspect_part1_source(
         width: u32::MAX,
         height: u32::MAX,
     };
-    let source_error = |error| match error {
+    let source_error = |error: CodestreamError| match error {
+        error if error.is_allocation_failure() => error,
         CodestreamError::Source {
             offset,
             requested,
@@ -16890,7 +16943,7 @@ fn append_bounded_marker_bytes(output: &mut Vec<u8>, bytes: &[u8], marker: Marke
     let new_len = checked_packet_organisation_len(output.len(), bytes.len(), marker)?;
     output
         .try_reserve_exact(new_len - output.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     output.extend_from_slice(bytes);
     Ok(())
 }
@@ -22182,7 +22235,7 @@ fn drop_resolved_mixed_placeholders(
 ) -> Result<Vec<usize>> {
     let mut keep = Vec::new();
     keep.try_reserve_exact(contributions.len())
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     let (mut undecided, mut retained) = (Vec::new(), 0_usize);
     for contribution in contributions.iter() {
         let method = if !contribution.ht_coded && contribution.codeword_len == 0 {
@@ -22212,7 +22265,7 @@ fn drop_resolved_mixed_placeholders(
         if method == Some(None) {
             undecided
                 .try_reserve(1)
-                .map_err(|_| CodestreamError::SizeOverflow)?;
+                .map_err(|_| CodestreamError::allocation_failed())?;
             undecided.push(retained);
         }
         retained += usize::from(!placeholder);
@@ -23000,21 +23053,21 @@ impl PacketIdentityLedger {
         let mut resolution_offsets = Vec::new();
         resolution_offsets
             .try_reserve_exact(topologies.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         let mut precinct_counts = Vec::new();
         precinct_counts
             .try_reserve_exact(topologies.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         let mut packet_count = 0_usize;
         for topology in topologies {
             let mut offsets = Vec::new();
             let mut counts = Vec::new();
             offsets
                 .try_reserve_exact(topology.resolutions.len())
-                .map_err(|_| CodestreamError::SizeOverflow)?;
+                .map_err(|_| CodestreamError::allocation_failed())?;
             counts
                 .try_reserve_exact(topology.resolutions.len())
-                .map_err(|_| CodestreamError::SizeOverflow)?;
+                .map_err(|_| CodestreamError::allocation_failed())?;
             for resolution in &topology.resolutions {
                 offsets.push(packet_count);
                 counts.push(resolution.precinct_count);
@@ -23040,7 +23093,7 @@ impl PacketIdentityLedger {
         }
         let mut seen = Vec::new();
         seen.try_reserve_exact(packet_count)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         seen.resize(packet_count, false);
         Ok(Self {
             layers,
@@ -23287,7 +23340,7 @@ fn progression_spatial_precincts(
                 .try_reserve(
                     usize::try_from(lattice.count).map_err(|_| CodestreamError::SizeOverflow)?,
                 )
-                .map_err(|_| CodestreamError::SizeOverflow)?;
+                .map_err(|_| CodestreamError::allocation_failed())?;
             for row in 0..lattice.rows {
                 for col in 0..lattice.cols {
                     positions.push(SpatialPrecinct {
@@ -24714,7 +24767,7 @@ impl Part1PrecinctTopology {
         let mut resolutions = Vec::new();
         resolutions
             .try_reserve_exact(resolution_count)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         for resolution in 0..=coding_style.decomposition_levels {
             let reduction = coding_style.decomposition_levels - resolution;
             let (depth_x, depth_y) = level_depths(decomposition.as_deref(), reduction);
@@ -27227,7 +27280,7 @@ fn default_precinct_subbands(
     let mut subbands = Vec::new();
     subbands
         .try_reserve_exact(expected)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     for resolution in 0..=coding_style.decomposition_levels {
         let resolution_topology = topology.resolution(resolution)?;
         // An arbitrary decomposition has more sub-bands than an 8-bit index
@@ -27391,7 +27444,7 @@ fn push_default_precinct_subband(
     let mut precincts = Vec::new();
     precincts
         .try_reserve_exact(precinct_count)
-        .map_err(|_| CodestreamError::SizeOverflow)?;
+        .map_err(|_| CodestreamError::allocation_failed())?;
     for precinct_index in 0..resolution.precinct_count {
         let precinct = resolution.precinct(precinct_index)?;
         let precinct_bounds = subband.precinct_bounds(precinct, resolution.resolution);
@@ -28958,14 +29011,9 @@ fn irreversible_component_samples_to_bytes(
         .checked_mul(bytes_per_sample)
         .ok_or(CodestreamError::SizeOverflow)?;
     let mut output = Vec::new();
-    output.try_reserve_exact(output_len).map_err(|_| {
-        unsupported(
-            None,
-            Some(Marker::Siz),
-            UnsupportedConstruct::PacketDecode,
-            "irreversible component output allocation could not be reserved",
-        )
-    })?;
+    output
+        .try_reserve_exact(output_len)
+        .map_err(|_| CodestreamError::allocation_failed())?;
     output.resize(output_len, 0_u8);
     for (sample, destination) in samples
         .iter()
@@ -37138,5 +37186,39 @@ mod mixed_placeholder_tests {
             [(1, 0, 0), (0, 1, 0), (0, 2, 0), (0, 2, 5), (0, 1, 0)]
         );
         assert_eq!(undecided, [1, 4]);
+    }
+}
+
+#[cfg(test)]
+mod allocation_failure_tests {
+    use super::*;
+
+    #[test]
+    fn storage_is_told_from_an_overflow_a_source_and_damage() {
+        let failure = CodestreamError::allocation_failed();
+        assert!(failure.is_allocation_failure());
+        assert!(format!("{failure}").contains("could not be allocated"));
+        let transform = transform::TransformError::allocation_failed();
+        assert_eq!(CodestreamError::from(transform), failure);
+
+        // A caller's own source may fail with the same fields, and says nothing
+        // of storage.
+        let source = source::SourceError::new(source::SourceErrorKind::Io, u64::MAX, 0, 0, "");
+        let source = CodestreamError::from(source);
+        assert!(matches!(
+            &source,
+            CodestreamError::Source {
+                offset: u64::MAX,
+                ..
+            }
+        ));
+        for other in [
+            source,
+            CodestreamError::from(transform::TransformError::ArithmeticOverflow),
+            CodestreamError::SizeOverflow,
+            parse(&[0xff, 0x4f, 0xff]).unwrap_err(),
+        ] {
+            assert!(!other.is_allocation_failure(), "{other:?}");
+        }
     }
 }
