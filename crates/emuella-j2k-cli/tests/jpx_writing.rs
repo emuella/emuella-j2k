@@ -665,47 +665,39 @@ fn what_makes_no_file_is_refused_and_leaves_none() {
     assert!(!old());
 }
 
-const TOO_MANY_ENTRIES: &str = "at most 1048576 entries together";
-
-/// What is said of every layer counts for each of them.
+/// What is said of every layer counts for each of them. The lines have many
+/// pictures and are short, because Windows starts a program with at most
+/// 32,767 characters.
 #[test]
 fn a_file_has_a_bounded_number_of_entries() {
     let folder = with_pictures("jpx-write-entries");
-    let before = names(&folder);
-    // A layer of each picture has 1000 channels and 7 entries more. Windows
-    // starts a program with at most 32,767 characters.
-    let channels = (0..1000).map(|channel| format!("{channel}=color:{}", channel + 1));
-    let channels = channels.collect::<Vec<_>>().join(",");
-    let line = |count| {
-        let pictures = "small.pgm ".repeat(count);
-        format!("encode --channels {channels} {pictures}a.jpx")
-    };
-    let error = fail(&folder, &line(1100));
-    assert!(error.contains(TOO_MANY_ENTRIES), "{error}");
-    let error = fail(&folder, &line(1000));
-    assert!(!error.contains(TOO_MANY_ENTRIES), "{error}");
-    assert_eq!(names(&folder), before);
-}
-
-/// So do the channels that a layer has without `--channels`. That takes a
-/// longer line than Windows starts a program with: only the options say which
-/// codestreams a layer has, and no file does.
-#[cfg(unix)]
-#[test]
-fn a_file_has_a_bounded_number_of_implied_entries() {
-    let folder = with_pictures("jpx-write-implied-entries");
-    // 1000 channels of a layer, defined since the first layer's are. The
-    // command does not know how many colours this profile has.
+    let component = GeneralEncodeComponent::new(8, false, &[9], 1);
+    let many = encoded(
+        &vec![component; 1000],
+        (1, 1),
+        &GeneralEncodeOptions::default(),
+        &GeneralEncodeMarkers::default(),
+    );
+    fs::write(folder.join("many.j2k"), many).unwrap();
     let mut profile = grey_profile();
     profile[16..20].copy_from_slice(b"none");
     fs::write(folder.join("none.icc"), profile).unwrap();
     let before = names(&folder);
-    let codestreams = ["0"; 1000].join(",");
-    let layers = (1..=530).map(|n| format!(" --layer {n} --codestreams {codestreams}"));
-    let layers = layers.collect::<String>();
-    let first = "--color icc --icc-profile none.icc --layer 0 --codestreams 0 --channels 0=opacity";
-    let error = fail(&folder, &format!("encode {first}{layers} grey.pgm a.jpx"));
-    assert!(error.contains(TOO_MANY_ENTRIES), "{error}");
+    let refused = |options: &str, picture: &str, count: usize| {
+        let pictures = format!("{picture} ").repeat(count);
+        let error = fail(&folder, &format!("encode {options} {pictures}a.jpx"));
+        error.contains("at most 1048576 entries together")
+    };
+    // 1000 channels and 7 entries more for the layer of each picture.
+    let channels = (0..1000).map(|channel| format!("{channel}=color:{}", channel + 1));
+    let channels = format!("--channels {}", channels.collect::<Vec<_>>().join(","));
+    assert!(refused(&channels, "small.pgm", 1100));
+    assert!(!refused(&channels, "small.pgm", 1000));
+    // 1000 channels of a layer, defined since the first layer's are. The
+    // command does not know how many colours this profile has.
+    let first = "--color icc --icc-profile none.icc --layer 0 --channels 0=opacity";
+    assert!(refused(first, "many.j2k", 1100));
+    assert!(!refused(first, "many.j2k", 1000));
     assert_eq!(names(&folder), before);
 }
 
