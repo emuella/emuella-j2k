@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 SPEC = importlib.util.spec_from_file_location(
     "interoperability", Path(__file__).with_name("run-interoperability.py")
 )

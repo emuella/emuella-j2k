@@ -431,11 +431,15 @@ def main() -> int:
     for system in ("ubuntu-latest", "windows-latest"):
         if system not in release_workflow:
             errors.append(f"release workflow does not package for {system}")
-    if "retention-days:" not in release_workflow:
-        errors.append("release workflow keeps its artefacts for longer than a dry run needs")
-    for grant in ("secrets.", "id-token", "contents: write", "pull_request_target"):
-        if grant in release_workflow:
-            errors.append(f"release dry run could publish: {grant}")
+    uploads = release_workflow.count("uses: actions/upload-artifact@")
+    if release_workflow.count("retention-days: 7\n") != uploads:
+        errors.append("release workflow does not keep each upload for seven days")
+    # Started by hand alone, with read access alone, and with no secret.
+    start = "\non:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:\n"
+    if start not in release_workflow or release_workflow.count("permissions:") != 1:
+        errors.append("release workflow has another trigger or permission than a dry run needs")
+    if "secrets" in release_workflow or "github.token" in release_workflow:
+        errors.append("release workflow uses a secret")
     if "python3 scripts/generate-binary-dependency-notices.py --check" not in (
         release_workflow
     ):
