@@ -3,17 +3,22 @@
 use super::super::super::layer::tests::registration;
 use super::*;
 
-const SEEN: u8 = OFFSET | TIMING;
-const O: i64 = -1;
+pub(super) const SEEN: u8 = OFFSET | TIMING;
+pub(super) const O: i64 = -1;
 
 /// The LIFE of a layer that stays.
-const fn stay(ticks: u32) -> u32 {
+pub(super) const fn stay(ticks: u32) -> u32 {
     PERSIST | ticks
 }
 
 /// A Compositing Layer Extensions box with a codestream header for each layer.
 /// Each group has a number of layers, and its instructions.
-fn extension(repetitions: u32, frames: u32, start: u32, groups: &[(u32, Vec<u8>)]) -> Vec<u8> {
+pub(super) fn extension(
+    repetitions: u32,
+    frames: u32,
+    start: u32,
+    groups: &[(u32, Vec<u8>)],
+) -> Vec<u8> {
     let count = groups.iter().map(|(layers, _)| layers).sum::<u32>();
     let threads = groups.iter().filter(|(_, sets)| !sets.is_empty()).count() as u32;
     let mut fields = vec![repetitions, count, count, threads, frames];
@@ -54,7 +59,7 @@ fn extended(composition: &[Vec<u8>], top: usize, extensions: &[Vec<u8>], greys: 
     file
 }
 
-fn thread(file: &[u8], thread: usize) -> Result<Vec<JpxFrame>> {
+pub(super) fn thread(file: &[u8], thread: usize) -> Result<Vec<JpxFrame>> {
     let jpx = read_jpx(file, &JpxLimits::default())?;
     let (options, limits) = (DecodeOptions::default(), JpxFrameLimits::default());
     compose_jpx_thread(&jpx, thread, &options, &limits)?
@@ -64,7 +69,7 @@ fn thread(file: &[u8], thread: usize) -> Result<Vec<JpxFrame>> {
 
 /// The start of each picture, its time and its grey samples.
 #[track_caller]
-fn runs(frames: &[JpxFrame], expected: &[(u64, u64, &[i64])]) {
+pub(super) fn runs(frames: &[JpxFrame], expected: &[(u64, u64, &[i64])]) {
     let starts = frames.iter().map(|frame| frame.start).collect::<Vec<_>>();
     let times = expected.iter().map(|&(start, ..)| Some(start));
     assert_eq!(starts, times.collect::<Vec<_>>());

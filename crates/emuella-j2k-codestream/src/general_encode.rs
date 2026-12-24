@@ -161,6 +161,54 @@ impl GeneralEncodeStep {
         Ok(Self { exponent, mantissa })
     }
 
+    /// The step for [`ScalarDerived`](GeneralEncodeQuantization::ScalarDerived)
+    /// that is nearest to `size`, in sample values, for a component of
+    /// `bits_per_sample` and `decomposition_levels`.
+    ///
+    /// `size` is that of the finest level before the gain of its sub-bands,
+    /// which multiplies it by 2 or 4. Each coarser level has half the size of
+    /// the one before (equations E-3 to E-5, PDF pages 129 and 130). An error
+    /// of that size then counts for about as much in the image from any
+    /// sub-band. Without decomposition, `size` is that of LL.
+    ///
+    /// ```
+    /// use emuella_j2k_codestream::general_encode::GeneralEncodeStep;
+    /// let step = GeneralEncodeStep::derived_for_size(0.5, 8, 5)?;
+    /// assert_eq!((step.exponent(), step.mantissa()), (13, 0));
+    /// # Ok::<(), emuella_j2k_codestream::general_encode::GeneralEncodeStepError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`GeneralEncodeStepError::SizeOutOfRange`] when no exponent of 0 to 31
+    /// gives the size to every level, or it is not a number above zero.
+    pub const fn derived_for_size(
+        size: f64,
+        bits_per_sample: u8,
+        decomposition_levels: u8,
+    ) -> core::result::Result<Self, GeneralEncodeStepError> {
+        const FRACTION_BITS: u32 = 52;
+        // Smaller sizes than this, and so every subnormal number, are out of
+        // range whatever the precision.
+        if !(size > f64::MIN_POSITIVE && size < f64::MAX) {
+            return Err(GeneralEncodeStepError::SizeOutOfRange);
+        }
+        let bits = size.to_bits();
+        let mut power = (bits >> FRACTION_BITS) as i32 - 1023;
+        // The 11 most significant bits of the fraction, and a half added.
+        let fraction = bits & ((1 << FRACTION_BITS) - 1);
+        let mut mantissa = (fraction + (1 << (FRACTION_BITS - 12))) >> (FRACTION_BITS - 11);
+        if mantissa > 0x7ff {
+            mantissa = 0;
+            power += 1;
+        }
+        let finest = bits_per_sample as i32 - power;
+        let coarser = decomposition_levels.saturating_sub(1) as i32;
+        if finest < 0 || finest + coarser > 31 {
+            return Err(GeneralEncodeStepError::SizeOutOfRange);
+        }
+        Self::new((finest + coarser) as u8, mantissa as u16)
+    }
+
     pub const fn exponent(self) -> u8 {
         self.exponent
     }
@@ -184,6 +232,8 @@ pub enum GeneralEncodeStepError {
     ExponentOutOfRange { exponent: u8 },
     /// The mantissa is more than 2047.
     MantissaOutOfRange { mantissa: u16 },
+    /// No exponent gives a step of the size asked for.
+    SizeOutOfRange,
 }
 
 impl fmt::Display for GeneralEncodeStepError {
@@ -195,6 +245,9 @@ impl fmt::Display for GeneralEncodeStepError {
             Self::MantissaOutOfRange { mantissa } => {
                 write!(f, "step mantissa {mantissa} is more than 2047")
             }
+            Self::SizeOutOfRange => f.write_str(
+                "no exponent of 0 to 31 gives a step of this size at this precision and number of levels",
+            ),
         }
     }
 }

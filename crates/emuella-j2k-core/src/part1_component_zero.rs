@@ -93,11 +93,12 @@ pub(super) fn decode(
     input: &[u8],
     metadata: &Metadata,
     options: &DecodeOptions,
+    stop: Option<&AtomicBool>,
 ) -> Result<Option<Image>> {
     let Some((codestream_bytes, shape)) = admission(input, metadata, options)? else {
         return Ok(None);
     };
-    let mut image = decode_component_zero_through_domain_adapter(codestream_bytes, options)?;
+    let mut image = decode_component_zero_through_domain_adapter(codestream_bytes, options, stop)?;
     image.info = shape.image_info()?;
     Ok(Some(image))
 }

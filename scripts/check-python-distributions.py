@@ -8,6 +8,7 @@ import hashlib
 import stat
 import sys
 import tarfile
+import tomllib
 import zipfile
 from email import policy
 from email.parser import BytesParser
@@ -100,6 +101,10 @@ def check_metadata(
             f"{label}: License-Expression {expression!r} does not match "
             f"{EXPECTED_LICENSE_EXPRESSION!r}"
         )
+    project = tomllib.loads((PYTHON_PROJECT / "pyproject.toml").read_text("utf-8"))
+    requirements = metadata.get_all("Requires-Dist", [])
+    if requirements != project["project"]["dependencies"]:
+        errors.append(f"{label}: Requires-Dist {requirements!r} is not what pyproject.toml has")
     license_files = metadata.get_all("License-File", [])
     if len(license_files) != len(set(license_files)):
         errors.append(f"{label}: duplicate License-File metadata entries")

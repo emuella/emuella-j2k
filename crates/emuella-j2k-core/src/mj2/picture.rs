@@ -6,7 +6,7 @@
 //! functions that decode JP2 files. Its colour, palette, channels and opacity,
 //! and what is refused, are then those of the JP2 reader.
 
-use super::weave::{check_region, crop, detach, weave};
+use super::weave::{check_region, detach, weave};
 use super::{Mj2Codestream, Mj2FieldCoding, Mj2FieldOrder, Mj2Sample};
 use crate::container::mj2;
 use crate::*;
@@ -137,40 +137,21 @@ impl<'t, 'a> Mj2Frame<'t, 'a> {
         self.decode_part(picture, options, decode_partial)
     }
 
-    /// Decodes a region of a picture with its rendered colour, equal to that
-    /// part of what [`Self::decode`] renders.
-    ///
-    /// The files that [`crate::decode_rendered_partial`] serves are decoded as
-    /// it does, in the region alone. For others each codestream is rendered
-    /// whole and cropped, and then `limits` bound that rendering and not only
-    /// the region.
+    /// Decodes a region or tile of a picture with its rendered colour, at full
+    /// or reduced resolution, as [`crate::decode_rendered_partial`] does: at
+    /// full resolution, that part of what [`Self::decode`] renders.
     ///
     /// # Errors
     ///
-    /// Those of [`Self::decode`]. A tile, a lower resolution, a selection of
-    /// components, or their codestream domain is [`J2kError::Unsupported`].
+    /// Those of [`Self::decode`] and [`crate::decode_rendered_partial`]. A tile
+    /// of a frame that has two fields is [`J2kError::Unsupported`], since each
+    /// has its own.
     pub fn decode_rendered_partial(
         &self,
         picture: Mj2Picture,
         options: &PartialDecodeOptions,
     ) -> Result<Image> {
-        self.decode_part(picture, options, |file, options| {
-            match (decode_rendered_partial(file, options), options.region) {
-                (Err(J2kError::Unsupported { .. }), Some(region))
-                    if options.tile.is_none()
-                        && options.resolution == ResolutionLevel::Full
-                        && options.components == ComponentSelection::All
-                        && options.component_domain == ComponentDomain::Image =>
-                {
-                    let whole = DecodeOptions::default()
-                        .with_max_quality_layers(options.max_quality_layers)
-                        .with_target_layout(options.target_layout)
-                        .with_limits(options.limits);
-                    crop(&decode(file, &whole)?, region)
-                }
-                (result, _) => result,
-            }
-        })
+        self.decode_part(picture, options, decode_rendered_partial)
     }
 
     fn decode_part(

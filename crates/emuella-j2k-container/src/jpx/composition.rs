@@ -9,11 +9,11 @@ use alloc::vec::Vec;
 
 /// Bits of the Ityp field, each for the parameters that every instruction of
 /// the box then has (Table M.38, page 210).
-const OFFSET: u16 = 1;
-const SIZE: u16 = 1 << 1;
-const TIMING: u16 = 1 << 3;
-const CROP: u16 = 1 << 5;
-const ROTATION: u16 = 1 << 6;
+pub(super) const OFFSET: u16 = 1;
+pub(super) const SIZE: u16 = 1 << 1;
+pub(super) const TIMING: u16 = 1 << 3;
+pub(super) const CROP: u16 = 1 << 5;
+pub(super) const ROTATION: u16 = 1 << 6;
 const KNOWN: u16 = OFFSET | SIZE | TIMING | CROP | ROTATION;
 /// Each group of parameters with its length in bytes, in the order of an
 /// instruction (Figure M.27, page 210).
@@ -26,7 +26,7 @@ const PARAMETERS: [(u16, usize); 5] = [
 ];
 
 /// The greatest LIFE and NEXT-USE. For LIFE it is a pause.
-const MAXIMUM: u32 = u32::MAX >> 1;
+pub(super) const MAXIMUM: u32 = u32::MAX >> 1;
 
 /// The instructions have parameters of a length that nothing says.
 const RESERVED_PARAMETERS: &str = "an inst box has instruction parameters that are reserved";
@@ -60,11 +60,11 @@ pub struct JpxInstructionSet<'a> {
     /// instructions have no life.
     pub tick: u32,
     /// The Ityp field.
-    kind: u16,
+    pub(super) kind: u16,
     /// Whole instructions, unless `reserved` says otherwise.
-    data: Cow<'a, [u8]>,
+    pub(super) data: Cow<'a, [u8]>,
     /// What is reserved in the set.
-    reserved: Option<&'static str>,
+    pub(super) reserved: Option<&'static str>,
 }
 
 /// What an instruction does with one compositing layer, with the defaults of
@@ -232,10 +232,17 @@ pub(super) fn composition<'a>(
 ) -> Result<JpxComposition<'a>> {
     let mut composition = None;
     for child in reader.children(item)? {
-        if child.kind() == CROSS_REFERENCE {
-            reader.depart(JpxRule::CrossReferencePlace, child.record.header_offset);
+        let reference = (child.kind() == CROSS_REFERENCE).then_some(child.record.header_offset);
+        if let Some(offset) = reference {
+            reader.depart(JpxRule::CrossReferencePlace, offset);
         }
-        reader.resolved(&child, |_, child| {
+        reader.resolved(&child, |reader, child| {
+            // The text has a reader take a box from elsewhere for a header, and
+            // not for a composition. What is skipped anyway is no doubt.
+            if let (COMPOSITION_OPTIONS | INSTRUCTION_SET, Some(offset)) = (child.kind(), reference)
+            {
+                reader.doubt(JpxRule::CrossReferencePlace, offset);
+            }
             match (child.kind(), &mut composition) {
                 (COMPOSITION_OPTIONS, composition @ None) => *composition = Some(options(child)?),
                 (COMPOSITION_OPTIONS, _) => {

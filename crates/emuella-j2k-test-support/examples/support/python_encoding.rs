@@ -7,7 +7,7 @@
 //! and the bytes it returns, or its refusal. Every image is made here from
 //! arithmetic. The facade reads packed little-endian samples; the array of the
 //! Python call may have wider items, another byte order or interleaved
-//! components.
+//! components. The region of a component is a rectangle or such an array.
 
 use std::path::{Path, PathBuf};
 
@@ -15,14 +15,17 @@ use emuella_j2k::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
     FileFormat, FileImageHeader, FileMetadata, FilePalette, FileWriteOptions,
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodeQuantization, GeneralEncodeStep,
-    GeneralEncodeTileParts, GeneralEncodeTileProgression, GeneralEncodeVolume, GridResolution,
-    J2kError, ProgressionOrder, ResolutionInfo, SampleFormat, encode_general_file,
-    encode_general_with, general_encode_requirements, wrap_codestream,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
+    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeStep, GeneralEncodeTileParts,
+    GeneralEncodeTileProgression, GeneralEncodeVolume, GridResolution, J2kError, ProgressionOrder,
+    ResolutionInfo, SampleFormat, encode_general_file, encode_general_with,
+    general_encode_requirements, wrap_codestream,
 };
 use serde_json::{Value, json};
+
+use super::icc;
 
 /// One component's samples: a ramp with a wave of a period that differs
 /// between components.
@@ -187,6 +190,10 @@ impl Cases {
         let mut case = python;
         case["name"] = name.into();
         case["requirements"] = requirements;
+        case["profile_bytes"] = json!([
+            options.profile.max_frame_bytes(),
+            options.profile.max_component_bytes(),
+        ]);
         let bytes = result.as_ref().ok().cloned();
         case["result"] = self.answer(result);
         self.cases.push(case);
@@ -251,6 +258,8 @@ pub fn write(destination: &Path) {
     coding(&mut cases);
     markers(&mut cases);
     layers(&mut cases);
+    regions(&mut cases);
+    profiles(&mut cases);
     files(&mut cases);
     refusals(&mut cases);
     std::fs::write(
@@ -542,6 +551,139 @@ fn coding(cases: &mut Cases) {
     );
 }
 
+/// Regions of interest, whose passes the first of two layers has room for.
+fn regions(cases: &mut Cases) {
+    let rectangle = |x, y, width, height| GeneralEncodeRegion::Rectangle {
+        x,
+        y,
+        width,
+        height,
+    };
+    let plane = Plane::new(40, 36, 8, false, 0);
+    let array = cases.plane(&plane);
+    let markers = GeneralEncodeMarkers::default()
+        .with_quality_layers(GeneralEncodeLayers::Bytes(&[900, u64::MAX]));
+    let encoder = json!({"layers": ["bytes", [900, null]]});
+    for (name, python, region) in [
+        ("region", [5, 6, 20, 9], rectangle(5, 6, 20, 9)),
+        ("region-of-all", [0, 0, 40, 36], rectangle(0, 0, 40, 36)),
+        ("region-of-nothing", [5, 6, 0, 9], rectangle(5, 6, 0, 9)),
+        ("region-outside", [21, 6, 20, 9], rectangle(21, 6, 20, 9)),
+        (
+            "region-far-outside",
+            [u32::MAX, 0, u32::MAX, 1],
+            rectangle(u32::MAX, 0, u32::MAX, 1),
+        ),
+    ] {
+        cases.add(
+            name,
+            json!({"image": {"component": array, "region": python}, "encoder": encoder}),
+            &Request::new(40, 36, &[plane.component().with_region(region)]).markers(markers),
+        );
+    }
+
+    // A disc, whose items need only differ from zero.
+    let inside = |x: usize, y: usize| (x as i64 - 22).pow(2) + (y as i64 - 15).pow(2) < 90;
+    let disc = |value: fn(usize) -> i64| {
+        (0..40 * 36)
+            .map(|index| match inside(index % 40, index / 40) {
+                true => value(index),
+                false => 0,
+            })
+            .collect::<Vec<_>>()
+    };
+    for (name, format, values) in [
+        ("region-mask", "B", disc(|index| 1 + index as i64 % 255)),
+        ("region-mask-signed", "b", disc(|_| -128)),
+        ("region-mask-bool", "?", disc(|_| 1)),
+        ("region-mask-empty", "?", vec![0; 40 * 36]),
+    ] {
+        let mask = cases.array(format, 1, &[36, 40], &values);
+        let samples = items(&values, 1, false);
+        let region = GeneralEncodeRegion::Mask {
+            samples: &samples,
+            stride_bytes: 40,
+        };
+        cases.add(
+            name,
+            json!({"image": {"component": array, "region": mask}, "encoder": encoder}),
+            &Request::new(40, 36, &[plane.component().with_region(region)]).markers(markers),
+        );
+    }
+
+    // One region of the image, in the rows and columns of each component.
+    let colour = [0, 1, 2].map(|seed| Plane::new(40, 36, 8, false, seed));
+    let components = colour
+        .each_ref()
+        .map(|plane| plane.component().with_region(rectangle(8, 12, 16, 8)));
+    let image = colour
+        .each_ref()
+        .map(|plane| json!({"component": cases.plane(plane), "region": [8, 12, 16, 8]}));
+    cases.add(
+        "region-of-colour",
+        json!({
+            "image": image,
+            "encoder": {
+                "component_transform": true,
+                "coding": {"block_coder": "high_throughput"},
+                "tile_size": [32, 32],
+            },
+        }),
+        &Request::new(40, 36, &components).options(
+            GeneralEncodeOptions::default()
+                .with_component_transform(true)
+                .with_block_coder(GeneralEncodeBlockCoder::HighThroughput(
+                    GeneralEncodeHtPasses::Cleanup,
+                ))
+                .with_tile_size(32, 32),
+        ),
+    );
+    let chroma = Plane::new(20, 18, 8, false, 1);
+    let mask = (0..20 * 18)
+        .map(|index| index / 20 % 2)
+        .collect::<Vec<i64>>();
+    let samples = items(&mask, 1, false);
+    let components = [
+        plane.component().with_region(rectangle(8, 12, 16, 8)),
+        chroma
+            .component()
+            .with_separation(2, 2)
+            .with_region(GeneralEncodeRegion::Mask {
+                samples: &samples,
+                stride_bytes: 20,
+            }),
+        plane.component(),
+    ];
+    let image = json!([
+        {"component": array, "region": [8, 12, 16, 8]},
+        {
+            "component": cases.plane(&chroma),
+            "separation": [2, 2],
+            "region": cases.array("B", 1, &[18, 20], &mask),
+        },
+        array,
+    ]);
+    cases.add(
+        "regions-of-components",
+        json!({"image": image}),
+        &Request::new(40, 36, &components),
+    );
+    // Twenty-six bit-planes leave no room for a region's shift.
+    let deep = Plane::new(16, 16, 26, false, 0);
+    let array = cases.plane(&deep);
+    cases.add(
+        "region-too-deep",
+        json!({"image": {
+            "component": array, "precision": 26, "region": [1, 1, 2, 2],
+        }}),
+        &Request::new(
+            16,
+            16,
+            &[deep.component().with_region(rectangle(1, 1, 2, 2))],
+        ),
+    );
+}
+
 /// Progressions, tile-parts and the optional markers.
 fn markers(cases: &mut Cases) {
     let planes = [0, 1].map(|seed| Plane::new(40, 36, 8, false, seed));
@@ -746,39 +888,102 @@ fn layers(cases: &mut Cases) {
     );
 }
 
-/// A synthetic version 4.3 input profile of grey data with a connection space
-/// of XYZ and an identity curve (ICC.1:2010 7.1 to 7.3 and 8.3).
-fn grey_profile() -> Vec<u8> {
-    let white: Vec<u8> = [0.9642_f64, 1.0, 0.8249]
-        .iter()
-        .flat_map(|value| ((value * 65536.0).round() as i32).to_be_bytes())
-        .collect();
-    let element = |signature: &[u8; 4], body: &[u8]| [&signature[..], &[0; 4], body].concat();
-    let tags = [
-        (b"desc", element(b"desc", &[0; 8])),
-        (b"cprt", element(b"text", b"none")),
-        (b"wtpt", element(b"XYZ ", &white)),
-        (b"kTRC", element(b"curv", &[0; 4])),
+/// The digital cinema profiles, and requests that break them.
+fn profiles(cases: &mut Cases) {
+    let planes = [0, 1, 2].map(|seed| Plane::new(64, 36, 12, false, seed));
+    let components = [0, 1, 2].map(|index: usize| planes[index].component());
+    let image = cases.array("H", 2, &[36, 64, 3], &interleave(&planes));
+    let mut precincts = [(8, 8); 33];
+    precincts[0] = (7, 7);
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(2)
+        .with_code_block_exponents(5, 5)
+        .with_precinct_exponents(precincts)
+        .with_progression(ProgressionOrder::Cprl)
+        .with_tile_parts(GeneralEncodeTileParts::ByComponent)
+        .with_component_transform(true);
+    let volumes = [
+        GeneralEncodeVolume::new(ProgressionOrder::Cprl).with_resolutions(0, 2),
+        GeneralEncodeVolume::new(ProgressionOrder::Cprl).with_resolutions(2, 3),
     ];
-    let start = 132 + 12 * tags.len();
-    let (mut table, mut elements) = (Vec::new(), Vec::new());
-    for (signature, element) in &tags {
-        table.extend(*signature);
-        table.extend(((start + elements.len()) as u32).to_be_bytes());
-        table.extend((element.len() as u32).to_be_bytes());
-        elements.extend(element);
-        elements.resize(elements.len().next_multiple_of(4), 0);
+    let markers = GeneralEncodeMarkers::default()
+        .with_tile_part_lengths(true)
+        .with_quality_layers(GeneralEncodeLayers::Bytes(&[u64::MAX]));
+    let two_volumes = markers.with_progression_volumes(&volumes);
+    let rate = GeneralEncodeFrameRate::new;
+    let ntsc = GeneralEncodeProfile::Cinema2k(rate(24_000, 1001));
+    for (name, python, profile, markers) in [
+        (
+            "cinema-2k",
+            json!(["cinema_2k", [24_000, 1001]]),
+            ntsc,
+            markers,
+        ),
+        (
+            "cinema-4k",
+            json!(["cinema_4k", [30, 1]]),
+            GeneralEncodeProfile::Cinema4k(rate(30, 1)),
+            two_volumes,
+        ),
+        (
+            "cinema-4k-rate",
+            json!(["cinema_4k", [48, 1]]),
+            GeneralEncodeProfile::Cinema4k(rate(48, 1)),
+            two_volumes,
+        ),
+        (
+            "cinema-no-seconds",
+            json!(["cinema_2k", [24, 0]]),
+            GeneralEncodeProfile::Cinema2k(rate(24, 0)),
+            markers,
+        ),
+        // Volumes that only 4K has.
+        (
+            "cinema-2k-volumes",
+            json!(["cinema_2k", [24_000, 1001]]),
+            ntsc,
+            two_volumes,
+        ),
+    ] {
+        let mut encoder = json!({
+            "coding": {
+                "decomposition_levels": 2,
+                "code_block_size": [32, 32],
+                "precincts": [[128, 128], [256, 256], [256, 256]],
+            },
+            "progression": "CPRL",
+            "tile_parts": "by_component",
+            "component_transform": true,
+            "tile_part_lengths": true,
+            "layers": ["bytes", [null]],
+            "profile": python,
+        });
+        if !markers.progression_volumes.is_empty() {
+            encoder["progression_volumes"] = json!([
+                {"progression": "CPRL", "resolutions": [0, 2]},
+                {"progression": "CPRL", "resolutions": [2, 3]},
+            ]);
+        }
+        cases.add(
+            name,
+            json!({"image": image, "encoder": encoder, "call": {"precision": 12}}),
+            &Request::new(64, 36, &components)
+                .options(options.with_profile(profile))
+                .markers(markers),
+        );
     }
-    let mut header = vec![0; 128];
-    header[..4].copy_from_slice(&((start + elements.len()) as u32).to_be_bytes());
-    header[8..10].copy_from_slice(&[4, 0x30]);
-    header[12..16].copy_from_slice(b"scnr");
-    header[16..20].copy_from_slice(b"GRAY");
-    header[20..24].copy_from_slice(b"XYZ ");
-    header[36..40].copy_from_slice(b"acsp");
-    header[68..80].copy_from_slice(&white);
-    let count = (tags.len() as u32).to_be_bytes().to_vec();
-    [header, count, table, elements].concat()
+}
+
+/// A synthetic version 4.3 input profile of grey data with an identity curve.
+fn grey_profile() -> Vec<u8> {
+    icc::profile(
+        b"scnr",
+        b"GRAY",
+        &[
+            (b"wtpt", icc::element(b"XYZ ", &icc::illuminant())),
+            (b"kTRC", icc::element(b"curv", &[0; 4])),
+        ],
+    )
 }
 
 /// JP2 and JPH files with every box that the facade writes.

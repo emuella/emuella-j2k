@@ -11,12 +11,12 @@
 use emuella_j2k_core::J2kError as CodecError;
 use emuella_j2k_core::{
     CodestreamKind, ColorModel, ComponentDomain, ComponentInfo, ComponentLayout,
-    ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions, GridResolution, Image, ImageData,
-    ImageInfo, InputFormat, InspectOptions, Metadata, PartialDecodeOptions, Region,
-    ResolutionLevel, SampleEndian, SampleFormat, SupportStatus, TileSelection, UnsupportedFeature,
-    decode, decode_component_info, decode_partial, decode_partial_component_info,
-    decode_partial_info, decode_rendered_partial, decode_rendered_partial_info, decode_shape,
-    inspect,
+    ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions, DecodeShape, GridResolution,
+    IccRenderingIntent, Image, ImageData, ImageInfo, InputFormat, InspectOptions, Metadata,
+    PartialDecodeOptions, Region, ResolutionLevel, SampleEndian, SampleFormat, SupportStatus,
+    TileSelection, UnsupportedFeature, decode, decode_component_info, decode_partial,
+    decode_partial_component_info, decode_partial_info, decode_rendered_partial,
+    decode_rendered_partial_info, decode_shape, inspect,
 };
 use numpy::{IntoPyArray, PyArrayMethods};
 use pyo3::exceptions::PyException;
@@ -80,7 +80,7 @@ pyo3::create_exception!(
     emuella_j2k,
     CancelledError,
     J2kError,
-    "A `CancelFlag` stopped the encode."
+    "A `CancelFlag` stopped the encode or decode."
 );
 pyo3::create_exception!(
     emuella_j2k,
@@ -177,7 +177,7 @@ fn with_attributes(py: Python<'_>, error: PyErr, attributes: &[(&str, Option<u64
     }
 }
 
-fn unsupported(py: Python<'_>, feature: &'static str, message: String) -> PyErr {
+pub(crate) fn unsupported(py: Python<'_>, feature: &'static str, message: String) -> PyErr {
     let error = UnsupportedError::new_err(message);
     match error.value(py).setattr("feature", feature) {
         Ok(()) => error,
@@ -189,7 +189,7 @@ pub(crate) fn invalid(message: &str) -> PyErr {
     InvalidArgumentError::new_err(message.to_owned())
 }
 
-fn internal(message: &str) -> PyErr {
+pub(crate) fn internal(message: &str) -> PyErr {
     InternalError::new_err(message.to_owned())
 }
 
@@ -218,6 +218,7 @@ fn color_model_name(model: ColorModel) -> &'static str {
         ColorModel::Rgba => "rgba",
         ColorModel::RgbaPremultiplied => "rgba_premultiplied",
         ColorModel::YCbCr => "ycbcr",
+        ColorModel::Cmyk => "cmyk",
         // Unknown, and any model a later core release adds.
         _ => "unknown",
     }
@@ -249,15 +250,17 @@ fn dtype_name(format: SampleFormat) -> &'static str {
 
 /// A translated request: native components, the whole rendered image, or a
 /// rendered window or reduction.
-enum Request {
+pub(crate) enum Request {
     Components(PartialDecodeOptions),
     Rendered(DecodeOptions),
     RenderedPartial(PartialDecodeOptions),
 }
 
+/// Translate the arguments that every request takes. The facade checks region
+/// bounds, tile positions, reductions, component indices, layer limits and
+/// limit values itself and refuses them typed.
 #[allow(clippy::too_many_arguments)]
-fn request(
-    mode: &str,
+pub(crate) fn partial_options(
     region: Option<(u32, u32, u32, u32)>,
     tile: Option<(u32, u32)>,
     reduce: u8,
@@ -266,7 +269,7 @@ fn request(
     component_domain: &str,
     max_threads: Option<usize>,
     max_output_samples: Option<u64>,
-) -> PyResult<Request> {
+) -> PyResult<PartialDecodeOptions> {
     let component_domain = match component_domain {
         "image" => ComponentDomain::Image,
         "codestream" => ComponentDomain::Codestream,
@@ -279,11 +282,7 @@ fn request(
     if let Some(max_output_samples) = max_output_samples {
         limits = limits.with_max_output_samples(max_output_samples);
     }
-    let components = components.map_or(ComponentSelection::All, ComponentSelection::Indices);
-    let whole = region.is_none() && tile.is_none() && reduce == 0;
-    // The facade checks region bounds, tile positions, reductions, component
-    // indices, layer limits and limit values itself and refuses them typed.
-    let partial = PartialDecodeOptions::default()
+    Ok(PartialDecodeOptions::default()
         .with_region(region.map(|(x, y, width, height)| Region {
             x,
             y,
@@ -295,26 +294,104 @@ fn request(
             0 => ResolutionLevel::Full,
             discard_levels => ResolutionLevel::Reduced { discard_levels },
         })
-        .with_components(components.clone())
+        .with_components(components.map_or(ComponentSelection::All, ComponentSelection::Indices))
         .with_max_quality_layers(max_quality_layers)
         .with_component_domain(component_domain)
-        .with_limits(limits);
+        .with_limits(limits))
+}
+
+/// A rendering with the facade's options for ICC profiles.
+pub(crate) fn rendered_options(
+    any_icc_profile: Option<&str>,
+    icc_black_point_compensation: bool,
+) -> PyResult<DecodeOptions> {
+    let intent = any_icc_profile
+        .map(|intent| match intent {
+            "perceptual" => Ok(IccRenderingIntent::Perceptual),
+            "media_relative_colorimetric" => Ok(IccRenderingIntent::MediaRelativeColorimetric),
+            "saturation" => Ok(IccRenderingIntent::Saturation),
+            "icc_absolute_colorimetric" => Ok(IccRenderingIntent::IccAbsoluteColorimetric),
+            _ => Err(invalid(
+                "any_icc_profile must be 'perceptual', 'media_relative_colorimetric', \
+                 'saturation' or 'icc_absolute_colorimetric'",
+            )),
+        })
+        .transpose()?;
+    Ok(DecodeOptions::default()
+        .with_any_icc_profile(intent)
+        .with_icc_black_point_compensation(icc_black_point_compensation))
+}
+
+/// Choose the facade's operation for `partial` in `mode`. A rendering of the
+/// whole image or of a part takes the options of `rendered`.
+pub(crate) fn request(
+    mode: &str,
+    partial: PartialDecodeOptions,
+    rendered: DecodeOptions,
+) -> PyResult<Request> {
+    let whole = partial.region.is_none()
+        && partial.tile.is_none()
+        && partial.resolution == ResolutionLevel::Full;
     match mode {
         "components" => Ok(Request::Components(partial)),
-        "rendered" if !whole => Ok(Request::RenderedPartial(partial)),
-        "rendered" if component_domain != ComponentDomain::Image => Err(invalid(
+        "rendered" if !whole => Ok(Request::RenderedPartial(
+            partial
+                .with_any_icc_profile(rendered.any_icc_profile)
+                .with_icc_black_point_compensation(rendered.icc_black_point_compensation),
+        )),
+        "rendered" if partial.component_domain != ComponentDomain::Image => Err(invalid(
             "a whole-image rendered request uses the image component domain",
         )),
         "rendered" => Ok(Request::Rendered(
-            DecodeOptions::default()
+            rendered
                 .with_mode(DecodeMode::Rendered)
-                .with_requested_components(components)
-                .with_max_quality_layers(max_quality_layers)
+                .with_requested_components(partial.components)
+                .with_max_quality_layers(partial.max_quality_layers)
                 .with_target_layout(ComponentLayout::Planar)
-                .with_limits(limits),
+                .with_limits(partial.limits),
         )),
         _ => Err(invalid("mode must be 'components' or 'rendered'")),
     }
+}
+
+/// The refusal to describe a rendered request that the facade admits.
+pub(crate) fn undescribed(py: Python<'_>) -> PyErr {
+    unsupported(
+        py,
+        "component_layout",
+        "rendered channels are described only by the decoded image".into(),
+    )
+}
+
+/// Describe the shape of a whole rendered image.
+pub(crate) fn shape_dict<'py>(
+    py: Python<'py>,
+    shape: &DecodeShape,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("width", shape.width)?;
+    dict.set_item("height", shape.height)?;
+    dict.set_item("codestream_components", shape.codestream_components)?;
+    dict.set_item("colour_channels", shape.colour_channels)?;
+    dict.set_item("output_components", shape.output_components)?;
+    dict.set_item("precision", shape.sample_format.bits_per_sample)?;
+    dict.set_item("signed", shape.sample_format.signed)?;
+    dict.set_item("color_model", color_model_name(shape.color_model))?;
+    Ok(dict)
+}
+
+/// Describe the image and components of a component-mode request.
+pub(crate) fn description<'py>(
+    py: Python<'py>,
+    image: &ImageInfo,
+    components: &[ComponentInfo],
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("width", image.width)?;
+    dict.set_item("height", image.height)?;
+    dict.set_item("color_model", color_model_name(image.color_model))?;
+    dict.set_item("components", component_list(py, components)?)?;
+    Ok(dict)
 }
 
 fn component_dict<'py>(py: Python<'py>, info: &ComponentInfo) -> PyResult<Bound<'py, PyDict>> {
@@ -371,7 +448,10 @@ fn grid_dict<'py>(
     Ok(Some(dict))
 }
 
-fn metadata_dict<'py>(py: Python<'py>, metadata: &Metadata) -> PyResult<Bound<'py, PyDict>> {
+pub(crate) fn metadata_dict<'py>(
+    py: Python<'py>,
+    metadata: &Metadata,
+) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     dict.set_item("format", format_name(metadata.format))?;
     let (support, feature, detail) = match &metadata.support {
@@ -530,7 +610,13 @@ fn plane_array<'py>(
 /// - `components`: a sequence of source component indices, in output order;
 /// - `max_quality_layers`: a positive leading-layer limit;
 /// - `component_domain`: `"image"` (default) or `"codestream"`;
-/// - `max_threads` and `max_output_samples`: decode limits.
+/// - `max_threads` and `max_output_samples`: decode limits;
+/// - `any_icc_profile`: the intent with which to render the image or a part of
+///   it through an ICC profile that Part 1 readers need not support,
+///   `"perceptual"`, `"media_relative_colorimetric"`, `"saturation"` or
+///   `"icc_absolute_colorimetric"`; without it, such a profile is refused;
+/// - `icc_black_point_compensation`: whether that rendering maps the profile's
+///   black to that of the output.
 #[pyclass(frozen, module = "emuella_j2k")]
 struct Decoder {
     bytes: Vec<u8>,
@@ -556,20 +642,18 @@ impl Decoder {
     }
 
     /// The whole-image rendered output shape, without decoding samples.
-    fn rendered_shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    #[pyo3(signature = (*, any_icc_profile=None, icc_black_point_compensation=false))]
+    fn rendered_shape<'py>(
+        &self,
+        py: Python<'py>,
+        any_icc_profile: Option<&str>,
+        icc_black_point_compensation: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let options = rendered_options(any_icc_profile, icc_black_point_compensation)?;
         let shape = py
-            .detach(|| decode_shape(&self.bytes, &DecodeOptions::default()))
+            .detach(|| decode_shape(&self.bytes, &options))
             .map_err(|error| codec_error(py, error))?;
-        let dict = PyDict::new(py);
-        dict.set_item("width", shape.width)?;
-        dict.set_item("height", shape.height)?;
-        dict.set_item("codestream_components", shape.codestream_components)?;
-        dict.set_item("colour_channels", shape.colour_channels)?;
-        dict.set_item("output_components", shape.output_components)?;
-        dict.set_item("precision", shape.sample_format.bits_per_sample)?;
-        dict.set_item("signed", shape.sample_format.signed)?;
-        dict.set_item("color_model", color_model_name(shape.color_model))?;
-        Ok(dict)
+        shape_dict(py, &shape)
     }
 
     /// Describe the image and components a component-mode `decode` with the
@@ -580,7 +664,7 @@ impl Decoder {
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (*, mode="components", region=None, tile=None, reduce=0, components=None,
         max_quality_layers=None, component_domain="image", max_threads=None,
-        max_output_samples=None))]
+        max_output_samples=None, any_icc_profile=None, icc_black_point_compensation=false))]
     fn describe<'py>(
         &self,
         py: Python<'py>,
@@ -593,17 +677,22 @@ impl Decoder {
         component_domain: &str,
         max_threads: Option<usize>,
         max_output_samples: Option<u64>,
+        any_icc_profile: Option<&str>,
+        icc_black_point_compensation: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let request = request(
             mode,
-            region,
-            tile,
-            reduce,
-            components,
-            max_quality_layers,
-            component_domain,
-            max_threads,
-            max_output_samples,
+            partial_options(
+                region,
+                tile,
+                reduce,
+                components,
+                max_quality_layers,
+                component_domain,
+                max_threads,
+                max_output_samples,
+            )?,
+            rendered_options(any_icc_profile, icc_black_point_compensation)?,
         )?;
         let bytes = self.bytes.as_slice();
         let described = py.detach(|| match &request {
@@ -621,18 +710,9 @@ impl Decoder {
             }
         });
         let Some((image, components)) = described.map_err(|error| codec_error(py, error))? else {
-            return Err(unsupported(
-                py,
-                "component_layout",
-                "rendered channels are described only by the decoded image".into(),
-            ));
+            return Err(undescribed(py));
         };
-        let dict = PyDict::new(py);
-        dict.set_item("width", image.width)?;
-        dict.set_item("height", image.height)?;
-        dict.set_item("color_model", color_model_name(image.color_model))?;
-        dict.set_item("components", component_list(py, &components)?)?;
-        Ok(dict)
+        description(py, &image, &components)
     }
 
     /// Decode one request into a `DecodedImage` whose planes are numpy arrays.
@@ -640,12 +720,12 @@ impl Decoder {
     /// Component mode calls the facade's `decode_partial`; rendered mode calls
     /// its `decode` for the whole image, or `decode_rendered_partial` for a
     /// window or reduction. Refusals raise typed exceptions: rendering any-ICC
-    /// colour, for example, raises `UnsupportedError` with feature
-    /// `"color_model"`.
+    /// colour without `any_icc_profile`, for example, raises
+    /// `UnsupportedError` with feature `"color_model"`.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (*, mode="components", region=None, tile=None, reduce=0, components=None,
         max_quality_layers=None, component_domain="image", max_threads=None,
-        max_output_samples=None))]
+        max_output_samples=None, any_icc_profile=None, icc_black_point_compensation=false))]
     fn decode(
         &self,
         py: Python<'_>,
@@ -658,17 +738,22 @@ impl Decoder {
         component_domain: &str,
         max_threads: Option<usize>,
         max_output_samples: Option<u64>,
+        any_icc_profile: Option<&str>,
+        icc_black_point_compensation: bool,
     ) -> PyResult<DecodedImage> {
         let request = request(
             mode,
-            region,
-            tile,
-            reduce,
-            components,
-            max_quality_layers,
-            component_domain,
-            max_threads,
-            max_output_samples,
+            partial_options(
+                region,
+                tile,
+                reduce,
+                components,
+                max_quality_layers,
+                component_domain,
+                max_threads,
+                max_output_samples,
+            )?,
+            rendered_options(any_icc_profile, icc_black_point_compensation)?,
         )?;
         let bytes = self.bytes.as_slice();
         let image = py
@@ -682,10 +767,10 @@ impl Decoder {
     }
 }
 
-/// The result of `Decoder.decode`: one two-dimensional numpy array per output
+/// The result of a `decode`: one two-dimensional numpy array per output
 /// component, in output order, with the descriptors that size them.
 #[pyclass(frozen, module = "emuella_j2k")]
-struct DecodedImage {
+pub(crate) struct DecodedImage {
     width: u32,
     height: u32,
     color_model: &'static str,
@@ -694,7 +779,7 @@ struct DecodedImage {
 }
 
 impl DecodedImage {
-    fn new(py: Python<'_>, image: Image) -> PyResult<Self> {
+    pub(crate) fn new(py: Python<'_>, image: Image) -> PyResult<Self> {
         let ImageData::Planes(planes) = image.data else {
             return Err(internal("facade decode returned a non-planar image"));
         };

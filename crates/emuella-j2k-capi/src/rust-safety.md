@@ -495,3 +495,183 @@ unsafe {
     emuella_j2k_encoded_destroy(std::ptr::null_mut());
 }
 ```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_cancel_create;
+emuella_j2k_cancel_create(std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_cancel_create;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_cancel_create(std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_cancel_request;
+emuella_j2k_cancel_request(std::ptr::null());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_cancel_request;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_cancel_request(std::ptr::null());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_cancel_reset;
+emuella_j2k_cancel_reset(std::ptr::null());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_cancel_reset;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_cancel_reset(std::ptr::null());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_cancel_destroy;
+emuella_j2k_cancel_destroy(std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_cancel_destroy;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_cancel_destroy(std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_general_decode_cancellable;
+emuella_j2k_general_decode_cancellable(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_general_decode_cancellable;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_general_decode_cancellable(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_container_decoder_create_positioned;
+emuella_j2k_container_decoder_create_positioned(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_container_decoder_create_positioned;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_container_decoder_create_positioned(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_container_decoder_rendered_shape_with;
+emuella_j2k_container_decoder_rendered_shape_with(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_container_decoder_rendered_shape_with;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_container_decoder_rendered_shape_with(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_container_decode_with;
+emuella_j2k_container_decode_with(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_container_decode_with;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_container_decode_with(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_file_metadata_read;
+emuella_j2k_file_metadata_read(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_file_metadata_read;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_file_metadata_read(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_file_metadata_count;
+emuella_j2k_file_metadata_count(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_file_metadata_count;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_file_metadata_count(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_file_metadata_info;
+emuella_j2k_file_metadata_info(std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_file_metadata_info;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_file_metadata_info(std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_file_metadata_copy_data;
+emuella_j2k_file_metadata_copy_data(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_file_metadata_copy_data;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_file_metadata_copy_data(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_file_metadata_copy_ids;
+emuella_j2k_file_metadata_copy_ids(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_file_metadata_copy_ids;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_file_metadata_copy_ids(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_file_metadata_destroy;
+emuella_j2k_file_metadata_destroy(std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_file_metadata_destroy;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_file_metadata_destroy(std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_encode_cancellable;
+emuella_j2k_encode_cancellable(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_encode_cancellable;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_encode_cancellable(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```

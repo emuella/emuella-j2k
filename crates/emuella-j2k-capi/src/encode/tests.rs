@@ -206,6 +206,15 @@ fn component(samples: &[u8], stride_bytes: usize, bits: u8) -> EmuellaJ2kEncodeC
         has_guard_bits: 0,
         guard_bits: 0,
         reserved_word: 0,
+        region_mask: ptr::null(),
+        region_mask_bytes: 0,
+        region_mask_stride_bytes: 0,
+        region_x: 0,
+        region_y: 0,
+        region_width: 0,
+        region_height: 0,
+        region: EMUELLA_J2K_REGION_NONE,
+        region_reserved_bytes: [0; 7],
     })
 }
 
@@ -236,6 +245,10 @@ fn options() -> EmuellaJ2kEncodeOptionsV0 {
         component_transform: 0,
         tile_parts: 0,
         reserved_bytes: [0; 5],
+        frame_rate_frames: 0,
+        frame_rate_seconds: 0,
+        profile: EMUELLA_J2K_PROFILE_UNRESTRICTED,
+        profile_reserved_bytes: [0; 7],
     })
 }
 
@@ -937,11 +950,14 @@ fn every_box_of_a_file_reaches_the_facade() {
         (EMUELLA_J2K_FORMAT_JP2, FileFormat::Jp2),
         (EMUELLA_J2K_FORMAT_JPH, FileFormat::Jph),
     ];
-    // No profile, so that both refuse it, and in the same words.
-    let profile = [7_u8; 200];
+    // The second is no profile, so that both refuse it, and in the same words.
+    let profiles = [crate::tests::described_icc_profile(), vec![7; 200]];
     let (gray, rgb, five) = (planes::<1>(), planes::<3>(), planes::<5>());
     let mut written = 0;
-    for (format, expected_format) in formats {
+    for ((format, expected_format), profile) in formats
+        .iter()
+        .flat_map(|format| profiles.iter().map(move |profile| (*format, profile)))
+    {
         for (color, planes, expected) in [
             (
                 EMUELLA_J2K_FILE_COLOR_GRAYSCALE,
@@ -953,12 +969,12 @@ fn every_box_of_a_file_reaches_the_facade() {
             (
                 EMUELLA_J2K_FILE_COLOR_RESTRICTED_ICC,
                 &rgb,
-                FileColor::RestrictedIccProfile(&profile),
+                FileColor::RestrictedIccProfile(profile),
             ),
             (
                 EMUELLA_J2K_FILE_COLOR_ANY_ICC,
                 &rgb,
-                FileColor::AnyIccProfile(&profile),
+                FileColor::AnyIccProfile(profile),
             ),
             (
                 EMUELLA_J2K_FILE_COLOR_UNSPECIFIED,
@@ -974,10 +990,17 @@ fn every_box_of_a_file_reaches_the_facade() {
                 raw.icc_profile_bytes = profile.len();
             }
             let expected = FileWriteOptions::new(expected_format, expected);
-            written += usize::from(compare_file(planes, &raw, &expected).is_ok());
+            if let Ok(file) = compare_file(planes, &raw, &expected) {
+                written += 1;
+                assert_eq!(
+                    file.windows(profile.len()).any(|bytes| bytes == profile),
+                    !raw.icc_profile.is_null()
+                );
+            }
         }
     }
-    assert_eq!(written, 3 + 4);
+    // JPH takes both kinds of a profile, and JP2 the restricted kind alone.
+    assert_eq!(written, 2 * (3 + 4) + 1 + 2);
 
     let raw_formats = [EmuellaJ2kSampleFormatV0 {
         bits_per_sample: 8,
@@ -1208,10 +1231,11 @@ fn resolutions_and_metadata_reach_the_facade() {
         kind,
         reserved_bytes: [0; 3],
     };
-    for (raw, expected_box) in [
+    for (raw, expected_box, written) in [
         (
             raw(EMUELLA_J2K_METADATA_XML, b"<a/>", 0),
             FileMetadata::Xml(b"<a/>"),
+            true,
         ),
         (
             raw(EMUELLA_J2K_METADATA_UUID, b"", 1),
@@ -1219,6 +1243,7 @@ fn resolutions_and_metadata_reach_the_facade() {
                 id: ids[0],
                 data: b"",
             },
+            true,
         ),
         (
             raw(EMUELLA_J2K_METADATA_UUID_INFO, "\u{e9}".as_bytes(), 2),
@@ -1226,6 +1251,19 @@ fn resolutions_and_metadata_reach_the_facade() {
                 ids: &ids,
                 url: "\u{e9}",
             },
+            false,
+        ),
+        (
+            raw(
+                EMUELLA_J2K_METADATA_UUID_INFO,
+                b"https://example.invalid/",
+                2,
+            ),
+            FileMetadata::UuidInfo {
+                ids: &ids,
+                url: "https://example.invalid/",
+            },
+            true,
         ),
         (
             raw(EMUELLA_J2K_METADATA_UUID_INFO, b"x\0y", 1),
@@ -1233,6 +1271,7 @@ fn resolutions_and_metadata_reach_the_facade() {
                 ids: &ids[..1],
                 url: "x\0y",
             },
+            false,
         ),
         (
             raw(EMUELLA_J2K_METADATA_UUID_INFO, b"no ids", 0),
@@ -1240,10 +1279,12 @@ fn resolutions_and_metadata_reach_the_facade() {
                 ids: &[],
                 url: "no ids",
             },
+            true,
         ),
         (
             raw(EMUELLA_J2K_METADATA_INTELLECTUAL_PROPERTY, b"mine", 0),
             FileMetadata::IntellectualProperty(b"mine"),
+            true,
         ),
     ] {
         let boxes = [raw, raw];
@@ -1252,11 +1293,10 @@ fn resolutions_and_metadata_reach_the_facade() {
             metadata_count: 2,
             ..base
         };
-        let _ = compare_file(
-            &gray,
-            &given,
-            &expected.with_metadata(&[expected_box, expected_box]),
-        );
+        let twice = [expected_box, expected_box];
+        let expected = expected.with_metadata(&twice);
+        let actual = compare_file(&gray, &given, &expected);
+        assert_eq!(actual.is_ok(), written, "{expected_box:?}: {actual:?}");
     }
 }
 
@@ -2217,4 +2257,551 @@ fn a_panic_does_not_cross_the_boundary() {
     let (status, ..) = Request::new(&image).encode().unwrap_err();
     assert_eq!(status, EMUELLA_J2K_STATUS_PANIC);
     Request::new(&image).encode().unwrap();
+}
+
+fn cancel() -> *mut EmuellaJ2kCancel {
+    let mut cancel = ptr::null_mut();
+    // SAFETY: The output is local storage.
+    let status = unsafe { emuella_j2k_cancel_create(&mut cancel, ptr::null_mut()) };
+    assert_eq!(status, EMUELLA_J2K_STATUS_OK);
+    cancel
+}
+
+/// Encode with a handle, which may be null.
+fn encode_until(request: Request<'_>, cancel: *const EmuellaJ2kCancel) -> Result<Vec<u8>, Refusal> {
+    let mut encoded = ptr::dangling_mut();
+    let mut error = ptr::dangling_mut();
+    // SAFETY: As in `Request::encode`, and the tests keep the handle live.
+    let status = unsafe {
+        emuella_j2k_encode_cancellable(
+            request.image,
+            pointer(request.options),
+            pointer(request.markers),
+            pointer(request.control),
+            pointer(request.file),
+            cancel,
+            &mut encoded,
+            &mut error,
+        )
+    };
+    take(status, encoded, error)
+}
+
+#[test]
+fn an_encode_stops_when_it_is_asked_to() {
+    let planes = planes::<3>();
+    let given = c_components(&planes);
+    let raw = image(WIDTH, HEIGHT, &given);
+    let request = Request::new(&raw);
+    let plain = request.encode().unwrap();
+    assert_eq!(encode_until(request, ptr::null()).unwrap(), plain);
+    let cancel = cancel();
+    assert_eq!(encode_until(request, cancel).unwrap(), plain);
+
+    // SAFETY: The handle is live, as in each block below.
+    assert_eq!(unsafe { emuella_j2k_cancel_request(cancel) }, 0);
+    for max_threads in [1, 4] {
+        let limited = EmuellaJ2kEncodeControlV0 {
+            max_threads,
+            ..control()
+        };
+        let request = Request {
+            control: Some(&limited),
+            ..request
+        };
+        let (status, feature, _) = encode_until(request, cancel).unwrap_err();
+        assert_eq!((status, feature), (EMUELLA_J2K_STATUS_CANCELLED, 0));
+    }
+    // A request that is refused says why.
+    let wrong = EmuellaJ2kEncodeOptionsV0 {
+        progression: 9,
+        ..options()
+    };
+    let refused = Request {
+        options: Some(&wrong),
+        ..request
+    };
+    assert_eq!(
+        encode_until(refused, cancel).unwrap_err().0,
+        EMUELLA_J2K_STATUS_INVALID_ARGUMENT
+    );
+    // SAFETY: As above.
+    assert_eq!(unsafe { emuella_j2k_cancel_reset(cancel) }, 0);
+    assert_eq!(encode_until(request, cancel).unwrap(), plain);
+    // SAFETY: No call uses the handle any more.
+    unsafe { emuella_j2k_cancel_destroy(cancel) };
+}
+
+/// An encode that would take many seconds in a test build ends soon after a
+/// request from another thread.
+#[test]
+fn an_encode_stops_while_it_runs() {
+    let samples: Vec<u8> = (0_u32..2048 * 2048)
+        .map(|at| (at.wrapping_mul(0x9e37_79b9) >> 24) as u8)
+        .collect();
+    let given = [component(&samples, 2048, 8); 3];
+    let raw = image(2048, 2048, &given);
+    let cancel = cancel();
+    let address = cancel.expose_provenance();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let cancel = ptr::with_exposed_provenance::<EmuellaJ2kCancel>(address);
+            // SAFETY: The handle outlives the scope.
+            assert_eq!(unsafe { emuella_j2k_cancel_request(cancel) }, 0);
+        });
+        let (status, ..) = encode_until(Request::new(&raw), cancel).unwrap_err();
+        assert_eq!(status, EMUELLA_J2K_STATUS_CANCELLED);
+    });
+    // SAFETY: No call uses the handle any more.
+    unsafe { emuella_j2k_cancel_destroy(cancel) };
+}
+
+const CINEMA_WIDTH: usize = 80;
+const CINEMA_HEIGHT: usize = 50;
+
+#[test]
+fn cinema_profiles_reach_the_facade() {
+    let planes: [Vec<u8>; 3] = std::array::from_fn(|c| {
+        (0..CINEMA_WIDTH * CINEMA_HEIGHT)
+            .flat_map(|at| ((at * 37 + c * 501) as u16 & 0xfff).to_le_bytes())
+            .collect()
+    });
+    let given = planes
+        .each_ref()
+        .map(|plane| component(plane, 2 * CINEMA_WIDTH, 12));
+    let raw = image(CINEMA_WIDTH as u32, CINEMA_HEIGHT as u32, &given);
+    let expected = planes
+        .each_ref()
+        .map(|plane| GeneralEncodeComponent::new(12, false, plane, 2 * CINEMA_WIDTH));
+    let expected = GeneralEncodeImage::new(CINEMA_WIDTH as u32, CINEMA_HEIGHT as u32, &expected);
+
+    let mut exponents = [(8, 8); 33];
+    exponents[0] = (7, 7);
+    let precincts = exponents.map(|(width_exponent, height_exponent)| EmuellaJ2kPrecinctV0 {
+        width_exponent,
+        height_exponent,
+    });
+    // Precincts of levels that no component has are given, and not used.
+    let coding = EmuellaJ2kEncodeCodingV0 {
+        decomposition_levels: 2,
+        code_block_width_exponent: 5,
+        code_block_height_exponent: 5,
+        precincts: precincts.as_ptr(),
+        precinct_count: 33,
+        ..coding()
+    };
+    let base = EmuellaJ2kEncodeOptionsV0 {
+        coding: &coding,
+        progression: EMUELLA_J2K_PROGRESSION_CPRL,
+        tile_parts: EMUELLA_J2K_TILE_PARTS_BY_COMPONENT,
+        ..options()
+    };
+    let facade_base = GeneralEncodeOptions::default()
+        .with_decomposition_levels(2)
+        .with_code_block_exponents(5, 5)
+        .with_precinct_exponents(exponents)
+        .with_progression(ProgressionOrder::Cprl)
+        .with_tile_parts(GeneralEncodeTileParts::ByComponent);
+    let volume = EmuellaJ2kEncodeVolumeV0 {
+        progression: EMUELLA_J2K_PROGRESSION_CPRL,
+        first_resolution: 0,
+        end_resolution: 2,
+        reserved_byte: 0,
+        first_component: 0,
+        end_component: 3,
+        end_layer: 1,
+        reserved_short: 0,
+    };
+    let volumes = [
+        volume,
+        EmuellaJ2kEncodeVolumeV0 {
+            first_resolution: 2,
+            end_resolution: 3,
+            ..volume
+        },
+    ];
+    let facade_volumes = [(0, 2), (2, 3)].map(|(first, end)| {
+        GeneralEncodeVolume::new(ProgressionOrder::Cprl)
+            .with_resolutions(first, end)
+            .with_components(0, 3)
+            .with_end_layer(1)
+    });
+    let rate = GeneralEncodeFrameRate::new;
+    for (profile, frames, seconds, facade_profile, encodes) in [
+        (0, 0, 0, GeneralEncodeProfile::Unrestricted, true),
+        (1, 24, 1, GeneralEncodeProfile::Cinema2k(rate(24, 1)), true),
+        (
+            1,
+            60_000,
+            1001,
+            GeneralEncodeProfile::Cinema2k(rate(60_000, 1001)),
+            true,
+        ),
+        (1, 61, 1, GeneralEncodeProfile::Cinema2k(rate(61, 1)), false),
+        (1, 0, 0, GeneralEncodeProfile::Cinema2k(rate(0, 0)), false),
+        (2, 24, 1, GeneralEncodeProfile::Cinema4k(rate(24, 1)), true),
+        (2, 31, 1, GeneralEncodeProfile::Cinema4k(rate(31, 1)), false),
+    ] {
+        let raw_options = EmuellaJ2kEncodeOptionsV0 {
+            profile,
+            frame_rate_frames: frames,
+            frame_rate_seconds: seconds,
+            ..base
+        };
+        let is_4k = profile == EMUELLA_J2K_PROFILE_CINEMA_4K;
+        let raw_markers = EmuellaJ2kEncodeMarkersV0 {
+            tile_part_lengths: 1,
+            progression_volumes: volumes.as_ptr(),
+            progression_volume_count: if is_4k { 2 } else { 0 },
+            ..markers()
+        };
+        let mut facade_markers = GeneralEncodeMarkers::default().with_tile_part_lengths(true);
+        if is_4k {
+            facade_markers = facade_markers.with_progression_volumes(&facade_volumes);
+        }
+        let request = Request {
+            options: Some(&raw_options),
+            markers: Some(&raw_markers),
+            ..Request::new(&raw)
+        };
+        let actual = request.encode();
+        let context = format!("{facade_profile:?}: {:?}", actual.as_ref().err());
+        assert_eq!(actual.is_ok(), encodes, "{context}");
+        assert_eq!(request.requirements().is_ok(), encodes, "{context}");
+        if let Ok(bytes) = &actual {
+            // The capabilities field of SIZ (A.5.1).
+            assert_eq!(bytes[6..8], [0, [0, 3, 4][usize::from(profile)]]);
+        }
+        same(
+            actual,
+            encode_general_with(
+                &expected,
+                &facade_base.with_profile(facade_profile),
+                &facade_markers,
+                &GeneralEncodeControl::default(),
+            ),
+        );
+    }
+    for (raw_options, text) in [
+        (EmuellaJ2kEncodeOptionsV0 { profile: 3, ..base }, "profile"),
+        (
+            EmuellaJ2kEncodeOptionsV0 {
+                frame_rate_frames: 24,
+                ..base
+            },
+            "without a cinema profile",
+        ),
+        (
+            EmuellaJ2kEncodeOptionsV0 {
+                frame_rate_seconds: 1,
+                ..base
+            },
+            "without a cinema profile",
+        ),
+        (
+            EmuellaJ2kEncodeOptionsV0 {
+                profile_reserved_bytes: [0, 0, 0, 0, 0, 0, 1],
+                ..base
+            },
+            "options reserved",
+        ),
+    ] {
+        Request {
+            options: Some(&raw_options),
+            ..Request::new(&raw)
+        }
+        .is_invalid(text);
+    }
+}
+
+#[test]
+fn regions_of_interest_reach_the_facade() {
+    let planes = planes::<2>();
+    let plain = c_components(&planes);
+    let stride = WIDTH as usize + 3;
+    // The last row of a mask needs no bytes after its samples.
+    let mask: Vec<u8> = (0..stride * HEIGHT as usize - 3)
+        .map(|at| u8::from(at % 7 == 0) * 0x80)
+        .collect();
+    let rectangle = EmuellaJ2kEncodeComponentV0 {
+        region: EMUELLA_J2K_REGION_RECTANGLE,
+        region_x: 3,
+        region_y: 4,
+        region_width: 9,
+        region_height: 5,
+        ..plain[1]
+    };
+    let masked = EmuellaJ2kEncodeComponentV0 {
+        region: EMUELLA_J2K_REGION_MASK,
+        region_mask: mask.as_ptr(),
+        region_mask_bytes: mask.len(),
+        region_mask_stride_bytes: stride,
+        ..plain[1]
+    };
+    let facade_rectangle = GeneralEncodeRegion::Rectangle {
+        x: 3,
+        y: 4,
+        width: 9,
+        height: 5,
+    };
+    let facade_mask = |samples, stride_bytes| GeneralEncodeRegion::Mask {
+        samples,
+        stride_bytes,
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    seen.insert(
+        Request::new(&image(WIDTH, HEIGHT, &plain))
+            .encode()
+            .unwrap(),
+    );
+    for (raw, region, encodes) in [
+        (rectangle, facade_rectangle, true),
+        (masked, facade_mask(&mask, stride), true),
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region_width: WIDTH,
+                ..rectangle
+            },
+            GeneralEncodeRegion::Rectangle {
+                x: 3,
+                y: 4,
+                width: WIDTH,
+                height: 5,
+            },
+            false,
+        ),
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region_mask_bytes: mask.len() - 1,
+                ..masked
+            },
+            facade_mask(&mask[1..], stride),
+            false,
+        ),
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region_mask_stride_bytes: WIDTH as usize - 1,
+                ..masked
+            },
+            facade_mask(&mask, WIDTH as usize - 1),
+            false,
+        ),
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region_mask_stride_bytes: usize::MAX,
+                ..masked
+            },
+            facade_mask(&mask, usize::MAX),
+            false,
+        ),
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region_mask: ptr::null(),
+                region_mask_bytes: 0,
+                ..masked
+            },
+            facade_mask(&[], stride),
+            false,
+        ),
+    ] {
+        let given = [plain[0], raw];
+        let actual = Request::new(&image(WIDTH, HEIGHT, &given)).encode();
+        let mut expected = components(&planes);
+        expected[1] = expected[1].with_region(region);
+        assert_eq!(actual.is_ok(), encodes, "{region:?}: {actual:?}");
+        if let Ok(bytes) = &actual {
+            assert!(seen.insert(bytes.clone()), "{region:?}");
+        }
+        same(
+            actual,
+            encode_general_with(
+                &GeneralEncodeImage::new(WIDTH, HEIGHT, &expected),
+                &GeneralEncodeOptions::default(),
+                &GeneralEncodeMarkers::default(),
+                &GeneralEncodeControl::default(),
+            ),
+        );
+    }
+    // Requirements take the region, and no samples but its own.
+    let bare = EmuellaJ2kEncodeComponentV0 {
+        samples: ptr::null(),
+        sample_bytes: 0,
+        ..masked
+    };
+    let needs = Request::new(&image(WIDTH, HEIGHT, &[bare]))
+        .requirements()
+        .unwrap();
+    let expected = [components(&planes)[1].with_region(facade_mask(&mask, stride))];
+    let facade = general_encode_requirements(
+        &GeneralEncodeImage::new(WIDTH, HEIGHT, &expected),
+        &GeneralEncodeOptions::default(),
+        &GeneralEncodeMarkers::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        (needs.code_blocks, needs.working_bytes),
+        (facade.code_blocks, facade.working_bytes)
+    );
+    let outside = EmuellaJ2kEncodeComponentV0 {
+        region_x: WIDTH,
+        ..rectangle
+    };
+    Request::new(&image(WIDTH, HEIGHT, &[outside]))
+        .requirements()
+        .err()
+        .unwrap();
+
+    let unused = "region fields that its kind does not use";
+    for (raw, text) in [
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region: 3,
+                ..plain[1]
+            },
+            "region",
+        ),
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region_reserved_bytes: [1, 0, 0, 0, 0, 0, 0],
+                ..plain[1]
+            },
+            "component reserved",
+        ),
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region_height: 1,
+                ..plain[1]
+            },
+            unused,
+        ),
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region_mask_stride_bytes: 1,
+                ..plain[1]
+            },
+            unused,
+        ),
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region_mask: mask.as_ptr(),
+                ..rectangle
+            },
+            unused,
+        ),
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region_x: 1,
+                ..masked
+            },
+            unused,
+        ),
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region_mask: ptr::null(),
+                ..masked
+            },
+            "region_mask",
+        ),
+        (
+            EmuellaJ2kEncodeComponentV0 {
+                region_mask_bytes: usize::MAX,
+                ..masked
+            },
+            "region_mask",
+        ),
+    ] {
+        Request::new(&image(WIDTH, HEIGHT, &[plain[0], raw])).is_invalid(text);
+    }
+}
+
+/// A caller of the first version, whose structures end sooner. The storage
+/// after each is of another structure, so what is read of it shows.
+#[test]
+fn structures_of_the_first_version_have_none_of_what_was_added() {
+    let planes = planes::<3>();
+    let given = c_components(&planes);
+    let whole = image(WIDTH, HEIGHT, &given);
+    let tiled = EmuellaJ2kEncodeOptionsV0 {
+        tile_width: 11,
+        tile_height: 9,
+        ..options()
+    };
+    let expected = Request {
+        options: Some(&tiled),
+        ..Request::new(&whole)
+    }
+    .encode()
+    .unwrap();
+
+    let first_component = size_of::<EncodeComponentFirst>();
+    let first_options = size_of::<EncodeOptionsFirst>();
+    assert_eq!((first_component, first_options), (80, 48));
+    #[repr(C)]
+    struct Cut<T> {
+        first: T,
+        after: [u64; 6],
+    }
+    let cut = |raw: EmuellaJ2kEncodeComponentV0| {
+        let raw = EmuellaJ2kEncodeComponentV0 {
+            struct_size: first_component,
+            ..raw
+        };
+        // SAFETY: The value is initialised, and longer than its first version.
+        unsafe { ptr::from_ref(&raw).cast::<EncodeComponentFirst>().read() }
+    };
+    let old = Cut {
+        first: [cut(given[0]), cut(given[1]), cut(given[2])],
+        after: [u64::MAX; 6],
+    };
+    let short = EmuellaJ2kEncodeOptionsV0 {
+        struct_size: first_options,
+        ..tiled
+    };
+    let short = Cut {
+        // SAFETY: The value is initialised, and longer than its first version.
+        first: unsafe { ptr::from_ref(&short).cast::<EncodeOptionsFirst>().read() },
+        after: [u64::MAX; 6],
+    };
+    let image_of_old = EmuellaJ2kEncodeImageV0 {
+        components: old.first.as_ptr().cast(),
+        ..whole
+    };
+    let mut encoded = ptr::null_mut();
+    let mut error = ptr::null_mut();
+    // SAFETY: Each structure is as long as its size says, and the arrays that
+    // they name are live.
+    let status = unsafe {
+        emuella_j2k_encode(
+            &image_of_old,
+            ptr::from_ref(&short).cast(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            &mut encoded,
+            &mut error,
+        )
+    };
+    assert_eq!(take(status, encoded, error).unwrap(), expected);
+    assert_eq!((old.after, short.after), ([u64::MAX; 6], [u64::MAX; 6]));
+
+    // No header declares a size between two versions, or one below the first.
+    for struct_size in [first_options - 8, first_options + 8, 64 - 1] {
+        let between = EmuellaJ2kEncodeOptionsV0 {
+            struct_size,
+            ..tiled
+        };
+        Request {
+            options: Some(&between),
+            ..Request::new(&whole)
+        }
+        .is_invalid("options: ");
+    }
+    for struct_size in [first_component - 8, first_component + 8, 120] {
+        let between = [EmuellaJ2kEncodeComponentV0 {
+            struct_size,
+            ..given[0]
+        }];
+        Request::new(&image(WIDTH, HEIGHT, &between)).is_invalid("component: ");
+    }
 }

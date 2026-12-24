@@ -1316,15 +1316,15 @@ fn retired_high_precision_greyscale_and_sycc_420_mutations_keep_their_answers() 
     let expected = [
         (
             "9-bit greyscale subsampled horizontally",
-            "Unsupported { feature: ComponentLayout, detail: \"rendered output upsamples subsampled components only for sYCC; request component mode\" }",
+            "Unsupported { feature: ComponentLayout, detail: \"rendered output upsamples subsampled components only for sYCC and for colour code points with chroma; request component mode\" }",
         ),
         (
             "12-bit greyscale subsampled horizontally",
-            "Unsupported { feature: ComponentLayout, detail: \"rendered output upsamples subsampled components only for sYCC; request component mode\" }",
+            "Unsupported { feature: ComponentLayout, detail: \"rendered output upsamples subsampled components only for sYCC and for colour code points with chroma; request component mode\" }",
         ),
         (
             "16-bit greyscale subsampled horizontally",
-            "Unsupported { feature: ComponentLayout, detail: \"rendered output upsamples subsampled components only for sYCC; request component mode\" }",
+            "Unsupported { feature: ComponentLayout, detail: \"rendered output upsamples subsampled components only for sYCC and for colour code points with chroma; request component mode\" }",
         ),
         (
             "12-bit greyscale with agreeing BPCC",
