@@ -1,19 +1,18 @@
 //! The files that `decode`, `encode` and `fetch` write.
 
 use crate::{say, signals};
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, ErrorKind, Write};
+use std::io::{BufWriter, ErrorKind, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
-/// How long a program that a signal asks to stop may take to do so by itself.
-const GRACE: Duration = Duration::from_secs(2);
-/// How long it may take to say why it stops.
+/// How long the program may take to say why it stops.
 const LAST_WORDS: Duration = Duration::from_secs(1);
-/// How often it looks for a signal.
+/// How soon a signal is seen.
 const PAUSE: Duration = Duration::from_millis(50);
 
 /// The lower-case extension of `path`.
@@ -21,30 +20,11 @@ pub(crate) fn extension(path: &Path) -> Option<String> {
     Some(path.extension()?.to_str()?.to_ascii_lowercase())
 }
 
-/// One file being written.
+/// A file that this program made, and so removes when it cannot keep it.
 struct Target {
     path: PathBuf,
     /// The file that holds the contents until `path` is replaced.
     temporary: Option<PathBuf>,
-    /// Whether this program made the file that it writes, and so may remove it.
-    made: bool,
-}
-
-/// A file that takes nothing more once a signal has been noted, so that a long
-/// write ends soon and what it made is removed.
-struct Interruptible(File);
-
-impl Write for Interruptible {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        match signals::caught() {
-            Some(signal) => Err(io::Error::other(came(signal))),
-            None => self.0.write(bytes),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
 }
 
 /// Refuse to write to `path` when it exists without `force`, or leads to one of
@@ -62,11 +42,18 @@ pub(crate) fn check(path: &Path, inputs: &[&Path], force: bool) -> Result<(), St
 /// Files that are written one after another, and all kept or none: those that
 /// this made are removed when it is dropped before [`Self::finish`], and a file
 /// that `force` replaces stays whole until then.
+///
+/// From the first of them on, a signal to interrupt, quit, end or hang up ends
+/// the program only when they are all removed or all have their names. That holds
+/// for one of these at a time, since none knows the files of another.
 pub(crate) struct Files<'a> {
     inputs: &'a [&'a Path],
     force: bool,
-    /// They are locked while they are given their names or removed.
-    targets: Arc<Mutex<Vec<Target>>>,
+    /// They are locked while one is made and while they are given their names or
+    /// removed, so that a signal finds each either made and listed or not made.
+    targets: Arc<Mutex<VecDeque<Target>>>,
+    /// Whether signals are watched for.
+    watched: bool,
     /// The numbers of temporary files that have not been tried.
     temporary_names: Range<u32>,
 }
@@ -78,42 +65,31 @@ impl<'a> Files<'a> {
             inputs,
             force,
             targets: Arc::default(),
+            watched: false,
             temporary_names: 0..1 << 20,
         }
     }
 
-    /// Only note signals from now on, however many come. The first ends the
-    /// writing, so that this removes what it made. A pipe without a reader can
-    /// hold that up, and then another thread removes it and ends the program.
-    pub(crate) fn stop_at_a_signal(&self) -> Result<(), String> {
+    /// Have another thread end the program at a signal, since this one can be
+    /// at work for long or wait for the reader of a pipe. A system that allows
+    /// no more threads leaves signals to end the program as they would.
+    fn watch(&mut self) {
+        if self.watched {
+            return;
+        }
+        self.watched = true;
         let targets = Arc::clone(&self.targets);
         let watch = move || {
-            let signal = loop {
-                match signals::caught() {
-                    Some(signal) => break signal,
-                    None => thread::sleep(PAUSE),
+            loop {
+                if signals::caught().is_some() {
+                    stop_at_a_signal(&mut lock(&targets));
                 }
-            };
-            thread::sleep(GRACE);
-            // Locked to the end, so that no file is given its name any more.
-            let mut targets = lock(&targets);
-            remove(&mut targets);
-            // Standard error may be what holds the program up.
-            let (said, wait) = mpsc::channel();
-            let words = thread::Builder::new().spawn(move || {
-                say(&came(signal));
-                let _ = said.send(());
-            });
-            if words.is_ok() {
-                let _ = wait.recv_timeout(LAST_WORDS);
+                thread::sleep(PAUSE);
             }
-            std::process::exit(2)
         };
-        thread::Builder::new()
-            .spawn(watch)
-            .map_err(|error| format!("cannot watch for signals: {error}"))?;
-        signals::note(u32::MAX);
-        Ok(())
+        if thread::Builder::new().spawn(watch).is_ok() {
+            signals::note(u32::MAX);
+        }
     }
 
     /// Write one file. `write` puts the contents in it.
@@ -123,19 +99,36 @@ impl<'a> Files<'a> {
         write: impl FnOnce(&mut dyn Write) -> Result<(), String>,
     ) -> Result<(), String> {
         check(path, self.inputs, self.force)?;
-        if let Some(signal) = signals::caught() {
-            return Err(cannot_write(path, came(signal)));
-        }
-        let (file, target) = open(path, self.force, &mut self.temporary_names)?;
-        let made = target.made;
-        lock(&self.targets).push(target);
-        let mut out = BufWriter::new(Interruptible(file));
+        self.watch();
+        let existing = if self.force {
+            fs::metadata(path).ok()
+        } else {
+            None
+        };
+        // This can wait for the reader of a pipe, so nothing is locked.
+        let direct = if self.force {
+            open_directly(path, existing.as_ref())?
+        } else {
+            None
+        };
+        let made = direct.is_none();
+        let file = match direct {
+            Some(file) => file,
+            None => {
+                let mut targets = lock(&self.targets);
+                let names = self.force.then_some(&mut self.temporary_names);
+                let (file, target) = create(path, existing.as_ref(), names)?;
+                targets.push_back(target);
+                file
+            }
+        };
+        let mut out = BufWriter::new(file);
         write(&mut out).map_err(|error| cannot_write(path, error))?;
         out.flush().map_err(|error| cannot_write(path, error))?;
         if made {
             // The system can fail to store what it has accepted. This says so
             // while the old file is still there, and closing cannot.
-            let stored = out.get_ref().0.sync_all();
+            let stored = out.get_ref().sync_all();
             stored.map_err(|error| cannot_write(path, error))?;
         }
         Ok(())
@@ -145,41 +138,60 @@ impl<'a> Files<'a> {
     /// leaves those before it replaced.
     pub(crate) fn finish(self) -> Result<(), String> {
         let mut targets = lock(&self.targets);
-        for target in targets.iter_mut() {
+        stop_at_a_signal(&mut targets);
+        while let Some(target) = targets.front() {
             if let Some(temporary) = &target.temporary {
                 // Renaming replaces the name. What another name of the old
                 // file holds, or a link led to, stays as it is.
                 fs::rename(temporary, &target.path)
                     .map_err(|error| cannot_write(&target.path, error))?;
-                target.temporary = None;
-                target.made = false;
             }
+            targets.pop_front();
         }
-        targets.clear();
         Ok(())
     }
 }
 
 impl Drop for Files<'_> {
     fn drop(&mut self) {
-        remove(&mut lock(&self.targets));
+        let mut targets = lock(&self.targets);
+        // Whoever started the program must learn of a signal, even when it came
+        // too late or an error came first: a shell ends its loop only then.
+        stop_at_a_signal(&mut targets);
+        remove(&mut targets);
     }
 }
 
-fn lock(targets: &Mutex<Vec<Target>>) -> MutexGuard<'_, Vec<Target>> {
+fn lock(targets: &Mutex<VecDeque<Target>>) -> MutexGuard<'_, VecDeque<Target>> {
     targets.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Remove the files that this program made.
-fn remove(targets: &mut Vec<Target>) {
-    for target in targets.drain(..).filter(|target| target.made) {
+/// Remove the files that have no name yet.
+fn remove(targets: &mut VecDeque<Target>) {
+    for target in targets.drain(..) {
         // The error that brought this about is the one to report.
-        let _ = fs::remove_file(target.temporary.as_deref().unwrap_or(&target.path));
+        let _ = fs::remove_file(target.temporary.unwrap_or(target.path));
     }
 }
 
-fn came(signal: &str) -> String {
-    format!("{signal} came")
+/// When a signal has come, remove the files that have no name yet and end the
+/// program as the signal does. `targets` are locked to the end, so that no other
+/// thread makes a file or gives one its name.
+fn stop_at_a_signal(targets: &mut VecDeque<Target>) {
+    let Some(signal) = signals::caught() else {
+        return;
+    };
+    remove(targets);
+    // Standard error may be a pipe without a reader.
+    let (said, wait) = mpsc::channel();
+    let words = thread::Builder::new().spawn(move || {
+        say(&format!("{signal} came"));
+        let _ = said.send(());
+    });
+    if words.is_ok() {
+        let _ = wait.recv_timeout(LAST_WORDS);
+    }
+    signals::end()
 }
 
 /// Write every file, or none, as [`Files`] does. When one cannot be written for
@@ -200,36 +212,34 @@ pub(crate) fn write<T>(
     written.finish()
 }
 
-/// Open a file for what `path` is to hold, never one that exists
-/// unless it is a device, a pipe or a standard stream. `temporary_names` has the
-/// numbers of temporary files that this call has not tried.
-fn open(
+/// Open what `path` leads to when it is written to as it stands: a device, a pipe
+/// or a standard stream, and not a file, which is replaced. `existing` is what
+/// the path leads to now.
+fn open_directly(path: &Path, existing: Option<&fs::Metadata>) -> Result<Option<File>, String> {
+    if !device(path) {
+        match existing {
+            // The name leads to a file that this program was started with, such
+            // as /dev/stdout, so replacing the name would not reach it.
+            Some(metadata) if metadata.is_file() => return Ok(standard_stream(metadata)),
+            Some(_) => {}
+            None => return Ok(None),
+        }
+    }
+    let file = OpenOptions::new().write(true).open(path);
+    file.map(Some).map_err(|error| cannot_write(path, error))
+}
+
+/// Make a file for what `path` is to hold, never one that exists. It has that
+/// name at once when there are no `temporary_names`, the numbers of temporary
+/// files that have not been tried. Otherwise it replaces `existing` later.
+fn create(
     path: &Path,
-    force: bool,
-    temporary_names: &mut impl Iterator<Item = u32>,
+    existing: Option<&fs::Metadata>,
+    temporary_names: Option<&mut Range<u32>>,
 ) -> Result<(File, Target), String> {
     let mut options = OpenOptions::new();
-    options.write(true);
-    let existing = if force { fs::metadata(path).ok() } else { None };
-    let direct = match &existing {
-        _ if force && device(path) => Some(options.open(path)),
-        // The name leads to a file that this program was started with, such
-        // as /dev/stdout, so replacing the name would not reach it.
-        Some(metadata) if metadata.is_file() => standard_stream(metadata).map(Ok),
-        Some(_) => Some(options.open(path)),
-        None => None,
-    };
-    if let Some(file) = direct {
-        let file = file.map_err(|error| cannot_write(path, error))?;
-        let target = Target {
-            path: path.to_owned(),
-            temporary: None,
-            made: false,
-        };
-        return Ok((file, target));
-    }
-    options.create_new(true);
-    if !force {
+    options.write(true).create_new(true);
+    let Some(temporary_names) = temporary_names else {
         // Another program may have made the file since it was looked for.
         let file = options.open(path).map_err(|error| {
             if error.kind() == ErrorKind::AlreadyExists {
@@ -241,10 +251,9 @@ fn open(
         let target = Target {
             path: path.to_owned(),
             temporary: None,
-            made: true,
         };
         return Ok((file, target));
-    }
+    };
     if existing.is_some() {
         private(&mut options);
     }
@@ -256,7 +265,7 @@ fn open(
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(cannot_write(path, error)),
         };
-        if let Some(metadata) = &existing
+        if let Some(metadata) = existing
             && let Err(error) = keep_mode(&file, metadata)
         {
             // The first error is the one to report.
@@ -266,7 +275,6 @@ fn open(
         let target = Target {
             path: path.to_owned(),
             temporary: Some(temporary),
-            made: true,
         };
         return Ok((file, target));
     }

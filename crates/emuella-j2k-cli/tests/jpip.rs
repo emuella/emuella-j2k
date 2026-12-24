@@ -12,6 +12,8 @@ use listener::Listener;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Arc;
@@ -621,7 +623,7 @@ fn serve_goes_on_while_its_input_has_nothing() {
 fn serve_ends_at_a_signal() {
     let folder = folder("jpip-signals");
     image(&folder);
-    for name in ["INT", "TERM", "HUP"] {
+    for name in ["INT", "TERM", "HUP", "QUIT"] {
         for options in ["", "--ignore-input"] {
             let mut server = Served::start(&folder, &format!("image.jp2 {options}"));
             if !options.is_empty() {
@@ -945,7 +947,7 @@ fn a_fetch_that_is_interrupted_writes_nothing() {
     picture.read_to_end(&mut bytes).unwrap();
     let output = program.wait_with_output().unwrap();
     let errors = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(2), "{errors}");
+    assert_eq!(output.status.signal(), Some(2), "{errors}");
     assert!(errors.contains("SIGINT came"), "{errors}");
     assert_eq!(names(&folder), before);
 }
@@ -980,7 +982,7 @@ fn a_fetch_that_is_interrupted_twice_writes_nothing() {
         signal("TERM", &program);
         let output = program.wait_with_output().unwrap();
         let errors = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(2), "{errors}");
+        assert_eq!(output.status.signal(), Some(15), "{errors}");
         assert!(errors.contains("SIGTERM came"), "{errors}");
         assert_eq!(contents(&folder), before, "{line}");
     }
@@ -1035,6 +1037,7 @@ fn a_fetch_that_is_interrupted_while_it_stores_leaves_nothing_cut_off() {
             }
             fs::write(folder.join("old.ppm"), "old").unwrap();
         } else {
+            assert_eq!(output_of.status.signal(), Some(15), "{errors}");
             assert!(errors.contains("SIGTERM came"), "{errors}");
         }
         assert_eq!(contents(&folder), before, "{line}");
@@ -1078,7 +1081,7 @@ fn a_fetch_that_waits_for_a_reader_ends_at_a_signal() {
     }
     let output = program.wait_with_output().unwrap();
     let errors = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(2), "{errors}");
+    assert_eq!(output.status.signal(), Some(15), "{errors}");
     assert!(errors.contains("SIGTERM came"), "{errors}");
     assert_eq!(names(&folder), before);
 }
