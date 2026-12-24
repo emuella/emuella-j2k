@@ -1,5 +1,5 @@
-//! Codestreams that this encoder makes with the component stages of Part 2, or
-//! with its start of the arithmetic coding bypass, in files.
+//! Codestreams that this encoder makes with the component stages of Part 2, its
+//! point transforms or its start of the arithmetic coding bypass, in files.
 
 use super::refusals::refused;
 use super::*;
@@ -131,6 +131,81 @@ fn arrays_of_the_caller_are_undone_from_the_file() {
     for ht in [false, true] {
         written_and_read(&coded(&planes, &stages[1..], ht), &planes);
         written_and_read(&coded(&planes, &stages, ht), &planes);
+    }
+}
+
+/// SIZ has the depth of the values that are coded, and a file that of the
+/// samples: here 8 bits, which a table takes to 10 and 12.
+#[test]
+fn a_file_has_the_depths_after_a_point_transform() {
+    let plane: Vec<u8> = (0..63).map(|at| at * 4).collect();
+    let wide: Vec<u8> = plane.iter().flat_map(|one| [*one, 3]).collect();
+    let curve = |bits| {
+        let line = GeneralEncodePointTable::new(8, &[0, 255], bits);
+        GeneralEncodePart2Component::default()
+            .with_point_transform(GeneralEncodePointTransform::Table(line))
+    };
+    let narrow = GeneralEncodeComponent::new(8, false, &plane, 9);
+    let wide = GeneralEncodeComponent::new(10, false, &wide, 18);
+    let none = GeneralEncodePart2Component::default();
+    for (components, own, coded, stated) in [
+        (vec![narrow], vec![curve(10)], vec![10], Some(8)),
+        (
+            vec![narrow; 2],
+            vec![curve(10), curve(12)],
+            vec![10, 12],
+            Some(8),
+        ),
+        (
+            vec![narrow, wide],
+            vec![curve(10), none],
+            vec![10, 10],
+            None,
+        ),
+    ] {
+        let part2 = GeneralEncodePart2::default().with_components(&own);
+        let codestream = encode_general_with(
+            &GeneralEncodeImage::new(SIZE.0, SIZE.1, &components),
+            &GeneralEncodeOptions::default(),
+            &GeneralEncodeMarkers::default().with_part2(part2),
+            &GeneralEncodeControl::default(),
+        )
+        .unwrap();
+        for (component, bits) in coded.iter().enumerate() {
+            assert_eq!(codestream[42 + 3 * component], bits - 1);
+        }
+        let count = components.len() as u16;
+        let mut contents = JpxContents::new(vec![JpxCodestreamSource::new(codestream)], color(17));
+        contents.default_layer_header.channel_definitions = Some(
+            (0..count)
+                .map(|channel| match channel {
+                    0 => JpxChannelDefinition::new(0, 0, 1),
+                    _ => JpxChannelDefinition::new(channel, u16::MAX, u16::MAX),
+                })
+                .collect(),
+        );
+        let file = write_jpx(&contents).unwrap();
+        let read = read(&file);
+        let format = |bits| Some(JpxSampleFormat::new(bits, false));
+        let header = &read.default_codestream_header;
+        let image = header.image.as_ref().unwrap();
+        assert_eq!(image.sample_format, stated.and_then(format));
+        assert_eq!(header.component_formats.is_some(), stated.is_none());
+        let rendered = part2::components().with_mode(DecodeMode::Rendered);
+        let layer = decode_jpx_layer(&read, 0, &rendered).unwrap();
+        assert_eq!(part2::planes(&layer)[0], plane);
+
+        // A caller can say the same, and nothing else.
+        let mut given = contents.clone();
+        given.default_codestream_header.image =
+            Some(JpxImageHeader::new(SIZE.0, SIZE.1, count, format(8)));
+        if stated.is_some() {
+            assert_eq!(write_jpx(&given).unwrap(), file);
+        }
+        let mut own = given.default_codestream_header.clone();
+        own.image = Some(JpxImageHeader::new(SIZE.0, SIZE.1, count, format(10)));
+        given.codestream_headers = vec![own];
+        refused(&given, "one format for all components when they have one");
     }
 }
 

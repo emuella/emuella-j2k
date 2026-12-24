@@ -269,8 +269,10 @@ These are filled in:
 
 - the `ihdr` and `bpcc` boxes. The JP2 Header box has those of the first
   codestream unless the caller gives others, and a codestream that they do not
-  describe has its own in its `jpch` box. The flag for intellectual property says
-  whether there is a `jp2i` box for the codestream (M.11.5.1, page 189);
+  describe has its own in its `jpch` box. The depths are those of the decoded
+  components, after a point transform (M.11.5.1, pages 189 and 190). The flag for
+  intellectual property says whether there is a `jp2i` box for the codestream
+  (M.11.5.1, page 189);
 - the counts of the `jlxi` boxes, and those of the `j2ci` boxes, with the common
   length that these advise when there is one (M.11.24, pages 226 and 227); and
 - the `rreq` box.
