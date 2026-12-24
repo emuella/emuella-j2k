@@ -193,6 +193,11 @@ impl<'a> Execution<'a> {
         })
     }
 
+    /// The working bytes held at present.
+    pub(super) fn held(&self) -> usize {
+        self.working.load(Ordering::Relaxed)
+    }
+
     /// How many times `bytes` more of working storage may be held, up to
     /// `most`.
     pub(super) fn affordable(&self, bytes: usize, most: usize) -> usize {

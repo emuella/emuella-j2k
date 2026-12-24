@@ -7,12 +7,12 @@
 
 use emuella_j2k_codestream::ProgressionOrder;
 use emuella_j2k_codestream::general_encode::{
-    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeError, GeneralEncodeHtPasses,
-    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
-    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
-    encode, encode_with_control, encode_with_markers,
+    GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    GeneralEncodeComponent, GeneralEncodeComponentCollection, GeneralEncodeComponentStage,
+    GeneralEncodeControl, GeneralEncodeError, GeneralEncodeHtPasses, GeneralEncodeImage,
+    GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodePart2, GeneralEncodePart2Component, GeneralEncodeQuantization, GeneralEncodeStep,
+    GeneralEncodeTileParts, GeneralEncodeVolume, encode, encode_with_control, encode_with_markers,
 };
 use emuella_j2k_codestream::tier1::{
     CodeBlockDimensions, CodeBlockDistortionScratch, CodeBlockEncodeSpec, Subband,
@@ -974,6 +974,89 @@ fn target_qualities_and_sizes_hold_under_a_trellis() {
             assert!(before > 20.0, "{before}");
         }
     }
+}
+
+/// Targets hold where component stages make the image: its errors are those of
+/// the codestream's components as the arrays weigh them, among components of
+/// unlike depth and arrays that are neither orthogonal nor even.
+#[test]
+fn target_qualities_and_sizes_hold_under_component_stages() {
+    const SIDE: usize = 128;
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let turned = [half, half, 0.0, half, -half, 0.0, 0.0, 0.0, 1.0];
+    let uneven = [1.0, 0.9, 0.0, 0.2, 3.0, 0.5, 0.0, 1.0, 0.25];
+    let mut worst = (0.0, String::new());
+    for array in [&turned, &uneven] {
+        let collections = [
+            GeneralEncodeComponentCollection::new(&[0, 1, 2], &[0, 1, 2])
+                .with_array(GeneralEncodeArray::Float64(array)),
+        ];
+        let stages = [GeneralEncodeComponentStage::new(&collections)];
+        let staged = GeneralEncodeMarkers::default()
+            .with_part2(GeneralEncodePart2::default().with_component_stages(&stages));
+        for (kind, coder) in [
+            (Content::Noise, GeneralEncodeBlockCoder::Classic),
+            (Content::Noise, HIGH_THROUGHPUT),
+            (Content::Octaves, MIXED),
+        ] {
+            for levels in [0, 4] {
+                let planes = [(8, 1), (10, 2), (8, 3)]
+                    .map(|(bits, seed)| (bits, content(kind, SIDE, bits, seed)));
+                let bytes = planes.each_ref().map(|(bits, plane)| packed(plane, *bits));
+                let step = GeneralEncodeStep::new(14, 0).unwrap();
+                let components: Vec<_> = bytes
+                    .iter()
+                    .zip(&planes)
+                    .map(|(bytes, (bits, _))| {
+                        GeneralEncodeComponent::new(*bits, false, bytes, bytes.len() / SIDE)
+                            .with_quantization(GeneralEncodeQuantization::ScalarDerived(step))
+                    })
+                    .collect();
+                let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &components);
+                let options = GeneralEncodeOptions::default()
+                    .with_decomposition_levels(levels)
+                    .with_code_block_exponents(4, 4)
+                    .with_block_coder(coder);
+                let mut targets: Vec<_> = (8..=18).map(|step| 2500 * step).collect();
+                let found = reached(&image, &options, &staged, &planes, &mut targets);
+                for (target, found) in targets.iter().zip(found) {
+                    let target = f64::from(*target) / 1000.0;
+                    let name =
+                        format!("{kind:?} {coder:?} {levels} {} {target}: {found}", array[1]);
+                    // Errors that go together in a smooth image take from one
+                    // another in some rows of an uneven array, which is not
+                    // counted.
+                    let over = if std::ptr::eq(array, &turned) {
+                        3.6
+                    } else {
+                        7.5
+                    };
+                    assert!(found < target + over, "{name}");
+                    if target - found > worst.0 {
+                        worst = (target - found, name);
+                    }
+                }
+
+                // More bytes never make a worse image, and none are wasted on
+                // components that count for little.
+                let sizes = [2000, 9000, 30_000];
+                let layers = GeneralEncodeLayers::Bytes(&sizes);
+                let markers = staged.with_quality_layers(layers);
+                let codestream = encode_with_markers(&image, &options, &markers).unwrap();
+                assert!(codestream.len() as u64 <= sizes[2]);
+                let mut before = 0.0;
+                for layers in 1..=3 {
+                    let found = psnr(&prefix(&codestream, layers), &planes);
+                    assert!(
+                        found >= before,
+                        "{kind:?} {coder:?} {levels} {layers}: {found}"
+                    );
+                    before = found;
+                }
+            }
+        }
+    }
+    assert!(worst.0 < 0.1, "{worst:?}");
 }
 
 /// The same in every style and progression, in tiles, with components of

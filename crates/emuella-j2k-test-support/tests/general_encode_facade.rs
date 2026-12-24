@@ -6,7 +6,8 @@ use std::sync::atomic::AtomicBool;
 
 use emuella_j2k::{
     ColorModel, ComponentLayout, DecodeMode, DecodeOptions, FileColor, FileFormat,
-    FileWriteOptions, GeneralEncodeBlockCoder, GeneralEncodeComment, GeneralEncodeComponent,
+    FileWriteOptions, GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeComment,
+    GeneralEncodeComponent, GeneralEncodeComponentCollection, GeneralEncodeComponentStage,
     GeneralEncodeControl, GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeFrameRate,
     GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
     GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
@@ -15,7 +16,8 @@ use emuella_j2k::{
     GeneralEncodeVolume, ImageData, ImageInfo, ImageView, InspectOptions, J2kError, Part2Extension,
     Plane, ProgressionOrder, SampleEndian, SampleFormat, decode, encode_general,
     encode_general_file, encode_general_file_into, encode_general_into, encode_general_with,
-    general_encode_components, general_encode_requirements, inspect, wrap_codestream,
+    general_encode_component_depths, general_encode_components, general_encode_decorrelation,
+    general_encode_requirements, inspect, wrap_codestream,
 };
 
 /// Large enough for several threads at one component's transform and blocks.
@@ -675,8 +677,15 @@ fn part_2_extensions_are_declared_as_they_are_used() {
         GeneralEncodePointTransform::Table(GeneralEncodePointTable::new(4, &[0, 9, 15], 10)),
     )];
     let trellis = [GeneralEncodePart2Component::default().with_trellis(true)];
+    let halved = [GeneralEncodeComponentCollection::new(&[0], &[0])
+        .with_array(GeneralEncodeArray::Float32(&[0.5]))];
+    let halved = [GeneralEncodeComponentStage::new(&halved)];
     let none = GeneralEncodePart2::default();
     for (part2, expected) in [
+        (
+            none.with_component_stages(&halved),
+            Part2Extension::MultipleComponentTransform,
+        ),
         (
             none.with_components(&trellis),
             Part2Extension::TrellisCodedQuantisation,
@@ -833,6 +842,99 @@ fn point_transforms_keep_to_limits_and_stop() {
             component: 1,
             x: 30,
             y: 7,
+            ..
+        })
+    ));
+}
+
+/// Arrays derived from an image whose components are nearly one another, with
+/// steps of one size in each, take less than two thirds of the bytes that the
+/// same steps take without them, and one component of three comes near the
+/// image. Errors keep their kind.
+#[test]
+fn derived_arrays_come_through_the_facade() {
+    const SIDE: usize = 128;
+    let one = texture(SIDE, SIDE, 3);
+    let mix = |gain: u16, noise: u32| -> Vec<u8> {
+        one.chunks(2)
+            .zip(texture(SIDE, SIDE, noise).chunks(2))
+            .flat_map(|(own, other)| {
+                let [own, other] =
+                    [own, other].map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]));
+                (own / 8 * gain + other % 4).to_le_bytes()
+            })
+            .collect()
+    };
+    let planes = [mix(7, 5), mix(4, 6), mix(6, 7)];
+    let plain = components(&planes, SIDE);
+    let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &plain);
+    let control = GeneralEncodeControl::default();
+    let options = GeneralEncodeOptions::default();
+    let indices = [0, 1, 2];
+    let encode = |part2: GeneralEncodePart2<'_>| {
+        let depths = general_encode_component_depths(&image, &part2).unwrap();
+        let mut coded = plain.clone();
+        for (component, depth) in coded.iter_mut().zip(depths) {
+            // Four exponents less in the finest of five levels, where the step
+            // is a half in LH and HL of every component.
+            let step = GeneralEncodeStep::new(depth + 6, 0).unwrap();
+            component.quantization = GeneralEncodeQuantization::ScalarDerived(step);
+        }
+        let image = GeneralEncodeImage::new(SIDE as u32, SIDE as u32, &coded);
+        let markers = GeneralEncodeMarkers::default().with_part2(part2);
+        encode_general_with(&image, &options, &markers, &control).unwrap()
+    };
+    let farthest = |codestream: &[u8]| {
+        let found = decoded(codestream);
+        let pairs = found.iter().zip(&planes).flat_map(|(found, plane)| {
+            found.chunks(2).zip(plane.chunks(2)).map(|(one, other)| {
+                let [one, other] =
+                    [one, other].map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]));
+                one.abs_diff(other)
+            })
+        });
+        pairs.max().unwrap()
+    };
+    let none = GeneralEncodePart2::default();
+    let alone = encode(none);
+    let all = general_encode_decorrelation(&image, &none, &indices, 3, &control).unwrap();
+    let collections = [all.collection(&indices, &indices)];
+    let together =
+        encode(none.with_component_stages(&[GeneralEncodeComponentStage::new(&collections)]));
+    assert!(
+        together.len() * 3 < alone.len() * 2,
+        "{} {}",
+        together.len(),
+        alone.len()
+    );
+    assert!(farthest(&alone) <= 2 && farthest(&together) <= 2);
+
+    let kept = general_encode_decorrelation(&image, &none, &indices, 1, &control).unwrap();
+    let collections = [kept.collection(&indices[..1], &indices)];
+    let first =
+        encode(none.with_component_stages(&[GeneralEncodeComponentStage::new(&collections)]));
+    // What is left out is noise of four levels.
+    assert!(
+        first.len() < together.len() && farthest(&first) <= 4,
+        "{}",
+        farthest(&first)
+    );
+
+    let refused = general_encode_decorrelation(&image, &none, &[0, 3], 1, &control);
+    assert!(matches!(
+        refused,
+        Err(J2kError::InvalidParameter {
+            parameter: "components",
+            ..
+        })
+    ));
+    let singular = [GeneralEncodeComponentCollection::new(&indices, &indices)
+        .with_array(GeneralEncodeArray::Signed16(&[1; 9]))];
+    let stages = [GeneralEncodeComponentStage::new(&singular)];
+    assert!(matches!(
+        general_encode_component_depths(&image, &none.with_component_stages(&stages)),
+        Err(J2kError::InvalidParameter {
+            parameter: "component_stages",
             ..
         })
     ));

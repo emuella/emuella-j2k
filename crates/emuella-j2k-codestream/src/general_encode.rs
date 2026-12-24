@@ -41,7 +41,9 @@
 //! # Ok::<(), emuella_j2k_codestream::general_encode::GeneralEncodeError>(())
 //! ```
 
+mod arrays;
 mod cinema;
+mod decorrelation;
 mod distortion;
 mod execution;
 mod geometry;
@@ -86,7 +88,12 @@ use packet::{CodedBlock, PrecinctBand, PrecinctHeaders, Segment};
 use part2::Coded;
 use rate::{RatedPass, Sizes};
 
+pub use arrays::{
+    GeneralEncodeArray, GeneralEncodeComponentCollection, GeneralEncodeComponentStage,
+    component_depths,
+};
 pub use cinema::{GeneralEncodeFrameRate, GeneralEncodeProfile};
+pub use decorrelation::{GeneralEncodeDecorrelation, decorrelation};
 pub use execution::GeneralEncodeControl;
 pub use layers::GeneralEncodeLayers;
 pub use markers::{
@@ -1080,10 +1087,17 @@ fn encode_layers_into(
     output: &mut Vec<u8>,
 ) -> Result<()> {
     let execution = Execution::new(control)?;
+    let arrays = &arrays::Plan::new(image, options, markers, &execution)?;
+    let coded = arrays.as_ref().map(|plan| plan.coded(markers));
+    let (image, markers) = match &coded {
+        Some((image, markers)) => (image, markers),
+        None => (image, markers),
+    };
+    let arrays = arrays.as_ref();
     let grid = check_image(image, options, markers)?;
     let layers = &layers?;
-    check_samples(image, &grid)?;
-    let demand = Demand::new(image, options, markers, layers, &grid, &execution)?;
+    check_samples(image, arrays, &grid)?;
+    let demand = Demand::new(image, options, markers, arrays, layers, &grid, &execution)?;
     let _fixed = execution.hold(demand.working)?;
     let _rate = execution.hold(demand.rate)?;
     let (held, capacity) = (output.len(), output.capacity());
@@ -1092,6 +1106,7 @@ fn encode_layers_into(
         image,
         options,
         markers,
+        arrays,
         layers,
         grid: &grid,
         execution: &execution,
@@ -1143,13 +1158,21 @@ pub fn requirements(
     markers: &GeneralEncodeMarkers<'_>,
 ) -> Result<GeneralEncodeRequirements> {
     let execution = Execution::new(&GeneralEncodeControl::default())?;
+    let arrays = &arrays::Plan::new(image, options, markers, &execution)?;
+    let coded = arrays.as_ref().map(|plan| plan.coded(markers));
+    let (image, markers) = match &coded {
+        Some((image, markers)) => (image, markers),
+        None => (image, markers),
+    };
+    let arrays = arrays.as_ref();
     let grid = check_image(image, options, markers)?;
     let layers = markers.quality_layers.checked()?;
-    let demand = Demand::new(image, options, markers, &layers, &grid, &execution)?;
+    let demand = Demand::new(image, options, markers, arrays, &layers, &grid, &execution)?;
     let encoder = Encoder {
         image,
         options,
         markers,
+        arrays,
         layers: &layers,
         grid: &grid,
         execution: &execution,
@@ -1157,10 +1180,14 @@ pub fn requirements(
         coded: None,
     };
     encoder.plan(&demand)?;
+    // What the plan of component stages takes, and then what it keeps beside
+    // the rest.
+    let (peak, kept) = arrays.map_or((0, 0), |plan| (plan.peak, plan.kept));
+    let working = kept as u64 + demand.working as u64 + demand.rate as u64;
     Ok(GeneralEncodeRequirements {
         component_samples: demand.samples,
         code_blocks: demand.code_blocks,
-        working_bytes: demand.working as u64 + demand.rate as u64,
+        working_bytes: working.max(peak as u64),
     })
 }
 
@@ -1210,6 +1237,7 @@ impl Demand {
         image: &GeneralEncodeImage<'_>,
         options: &GeneralEncodeOptions,
         markers: &GeneralEncodeMarkers<'_>,
+        arrays: Option<&arrays::Plan<'_>>,
         layers: &Layers<'_>,
         grid: &TileGrid,
         execution: &Execution<'_>,
@@ -1263,10 +1291,32 @@ impl Demand {
                 let line_bytes = if reversible { 3 * 4 } else { 2 * 8 };
                 *line = width.max(height).saturating_mul(line_bytes).max(*line);
             }
+            if let Some(plan) = arrays {
+                planes = planes.max(plan.plane_bytes(tile));
+                for (index, component) in numbered(&plan.image) {
+                    let rect = tile.sampled(component.separation());
+                    let samples = rect.width() * rect.height();
+                    let bits = component.bits_per_sample;
+                    table = table.max(plan.part2.table_bytes(index, bits, samples));
+                }
+            }
             packets = packets
                 .max(count * size_of::<Packet>() as u64 + packet::precinct_bytes(most_blocks));
         }
         let schedules = markers::schedule_bytes(markers, image, options);
+        let mut components = image.components.len();
+        if let Some(plan) = arrays {
+            // The samples of the image, which the targets of layers count.
+            let samples = |(_, component): (u16, &GeneralEncodeComponent<'_>)| {
+                let rect = grid.image.sampled(component.separation());
+                rect.width() * rect.height()
+            };
+            demand.samples = numbered(&plan.image)
+                .map(samples)
+                .fold(0, u64::saturating_add);
+            table += arrays::table_bytes(plan.image.components.len()) as u64;
+            components += plan.image.components.len();
+        }
         demand.working = [
             planes.max(packets),
             lines[0],
@@ -1282,7 +1332,7 @@ impl Demand {
         demand.rate = match layers {
             Layers::Rated { .. } => rate::search_bytes(&demand, layers.count(), grid.count())?,
             Layers::Quality { .. } => {
-                quality::search_bytes(image.components.len(), layers.count(), grid.count())?
+                quality::search_bytes(components, layers.count(), grid.count())?
             }
             _ => 0,
         };
@@ -1470,30 +1520,7 @@ fn check_components(
         // The depth that is coded, which is another under a point transform.
         let coded = markers.part2.coded(index, image, options);
         let bits = coded.depth.bits_per_sample;
-        if !(1..=MAX_PRECISION).contains(&bits) {
-            return refuse("bits_per_sample", "precision must be 1 to 27 bits");
-        }
-        let (x, y) = component.separation();
-        if x == 0 || y == 0 {
-            return refuse("separation", "sampling separations must be 1 to 255");
-        }
-        if positional && !(x.is_power_of_two() && y.is_power_of_two()) {
-            // B.12.1.3 and B.12.1.4 (PDF page 97).
-            return refuse(
-                "separation",
-                "RPCL and PCRL need power-of-two sampling separations",
-            );
-        }
-        let rect = grid.image.sampled(component.separation());
-        if rect.is_empty() {
-            return refuse("separation", "no sample of the component is in the image");
-        }
-        if component.step() < component.sample_bytes() {
-            return refuse("step_bytes", "the step is shorter than a sample");
-        }
-        if component.stride_bytes < component.row_bytes(rect.width())? {
-            return refuse("stride_bytes", "the stride is shorter than a row");
-        }
+        let rect = check_plane(index, component, bits, positional, grid)?;
         if let Some(coding) = component.coding {
             check_coding(Some(index), coding)?;
         }
@@ -1571,20 +1598,87 @@ fn check_components(
     Ok(())
 }
 
+/// Check what a component of `bits` coded bits says of its plane, but not that
+/// the samples are there, and return the area of its samples. `positional` is
+/// whether any progression goes by position.
+fn check_plane(
+    index: u16,
+    component: &GeneralEncodeComponent<'_>,
+    bits: u8,
+    positional: bool,
+    grid: &TileGrid,
+) -> Result<Rect> {
+    let refuse = |parameter, message| {
+        Err(GeneralEncodeError::InvalidParameter {
+            parameter,
+            component: Some(index),
+            message,
+        })
+    };
+    if !(1..=MAX_PRECISION).contains(&bits) {
+        return refuse("bits_per_sample", "precision must be 1 to 27 bits");
+    }
+    let (x, y) = component.separation();
+    if x == 0 || y == 0 {
+        return refuse("separation", "sampling separations must be 1 to 255");
+    }
+    if positional && !(x.is_power_of_two() && y.is_power_of_two()) {
+        // B.12.1.3 and B.12.1.4 (PDF page 97).
+        return refuse(
+            "separation",
+            "RPCL and PCRL need power-of-two sampling separations",
+        );
+    }
+    let rect = grid.image.sampled(component.separation());
+    if rect.is_empty() {
+        return refuse("separation", "no sample of the component is in the image");
+    }
+    if component.step() < component.sample_bytes() {
+        return refuse("step_bytes", "the step is shorter than a sample");
+    }
+    if component.stride_bytes < component.row_bytes(rect.width())? {
+        return refuse("stride_bytes", "the stride is shorter than a row");
+    }
+    Ok(rect)
+}
+
+/// Check that the plane of a component has all samples of `rect`.
+fn check_plane_samples(
+    index: u16,
+    component: &GeneralEncodeComponent<'_>,
+    rect: Rect,
+) -> Result<()> {
+    let needed = to_usize(rect.height() - 1)?
+        .checked_mul(component.stride_bytes)
+        .and_then(|bytes| bytes.checked_add(component.row_bytes(rect.width()).ok()?))
+        .ok_or(GeneralEncodeError::SizeOverflow)?;
+    if component.samples.len() < needed {
+        return Err(GeneralEncodeError::InvalidParameter {
+            parameter: "samples",
+            component: Some(index),
+            message: "the plane holds fewer rows than the component",
+        });
+    }
+    Ok(())
+}
+
 /// Check that every plane of an otherwise admitted image has all its samples.
-fn check_samples(image: &GeneralEncodeImage<'_>, grid: &TileGrid) -> Result<()> {
+/// Those of `image` have none where arrays make its components.
+fn check_samples(
+    image: &GeneralEncodeImage<'_>,
+    arrays: Option<&arrays::Plan<'_>>,
+    grid: &TileGrid,
+) -> Result<()> {
+    if let Some(plan) = arrays {
+        for (index, component) in numbered(&plan.image) {
+            let rect = grid.image.sampled(component.separation());
+            check_plane_samples(index, component, rect)?;
+        }
+    }
     for (index, component) in numbered(image) {
         let rect = grid.image.sampled(component.separation());
-        let needed = to_usize(rect.height() - 1)?
-            .checked_mul(component.stride_bytes)
-            .and_then(|bytes| bytes.checked_add(component.row_bytes(rect.width()).ok()?))
-            .ok_or(GeneralEncodeError::SizeOverflow)?;
-        if component.samples.len() < needed {
-            return Err(GeneralEncodeError::InvalidParameter {
-                parameter: "samples",
-                component: Some(index),
-                message: "the plane holds fewer rows than the component",
-            });
+        if arrays.is_none() {
+            check_plane_samples(index, component, rect)?;
         }
         if let Some(region) = component.region
             && !region.check_samples(rect)?
@@ -2226,11 +2320,24 @@ impl<'e> TileCoder<'e> {
         image: &GeneralEncodeImage<'_>,
         options: &GeneralEncodeOptions,
         part2: GeneralEncodePart2<'_>,
+        arrays: Option<&arrays::Plan<'_>>,
         grid: &TileGrid,
         tile: Rect,
     ) -> Result<()> {
         self.coded.clear();
         let parts = || parts(image, options, part2, grid, tile);
+        if let Some(plan) = arrays {
+            let mut planes = arrays::Planes::new(plan, grid, tile, self.execution)?;
+            for part in parts() {
+                let part = Part {
+                    range: Some(plan.range(part.index)),
+                    ..part
+                };
+                let plane = planes.next(&part)?;
+                self.code_irreversible(&part, plane)?;
+            }
+            return planes.finish();
+        }
         // Components 0 to 2 share one wavelet under the component transform.
         let reversible = image.components[0].quantization.is_reversible();
         let transformed = if options.component_transform { 3 } else { 0 };
@@ -2529,8 +2636,22 @@ struct Part<'a> {
     whole: Rect,
     /// Whether any component of the image has a region of interest.
     has_regions: bool,
+    /// The square of what its errors count in fractions of, or `None` for that
+    /// of its own range.
+    range: Option<f64>,
     /// What errors in each sub-band are worth, if that matters.
     weights: Option<rate::Weights>,
+}
+
+/// One component's samples in a tile, or in any part of the image.
+struct Source<'a> {
+    index: u16,
+    component: &'a GeneralEncodeComponent<'a>,
+    /// What Part 2 makes of it.
+    coded: Coded<'a>,
+    rect: Rect,
+    /// The whole component, which `rect` is a part of.
+    whole: Rect,
 }
 
 impl Part<'_> {
@@ -2606,25 +2727,37 @@ fn parts<'a>(
             transformed: options.component_transform && index < 3,
             whole: grid.image.sampled(component.separation()),
             has_regions,
+            range: None,
             weights: None,
         }
     })
 }
 
-/// Read a tile-component's samples, shifting unsigned ones to be symmetric
-/// about zero (G.1, PDF page 153), or as its point transform and DC offset
-/// say.
+/// Read a tile-component's samples; see [`load_samples`].
 fn load_plane(part: &Part<'_>, execution: &Execution<'_>) -> Result<Vec<i32>> {
-    let component = part.component;
+    let source = Source {
+        index: part.index,
+        component: part.component,
+        coded: part.coded,
+        rect: part.geometry.rect,
+        whole: part.whole,
+    };
+    load_samples(&source, execution)
+}
+
+/// Read a component's samples, shifting unsigned ones to be symmetric about
+/// zero (G.1, PDF page 153), or as its point transform and DC offset say.
+fn load_samples(source: &Source<'_>, execution: &Execution<'_>) -> Result<Vec<i32>> {
+    let component = source.component;
     let sample_bytes = component.sample_bytes();
-    if !part.coded.has_plain_samples() {
-        let count = to_usize(part.geometry.rect.width() * part.geometry.rect.height())?;
-        let mut samples = part2::Samples::new(&part.coded, component, count, execution)?;
-        return read_plane(part, |word| samples.get(word, sample_bytes));
+    if !source.coded.has_plain_samples() {
+        let count = to_usize(source.rect.width() * source.rect.height())?;
+        let mut samples = part2::Samples::new(&source.coded, component, count, execution)?;
+        return read_plane(source, |word| samples.get(word, sample_bytes));
     }
     let half = 1_i32 << (component.bits_per_sample - 1);
     let sign_shift = 32 - 8 * sample_bytes as u32;
-    read_plane(part, |word| {
+    read_plane(source, |word| {
         let stored = word as i32;
         let shifted = if component.signed {
             (stored << sign_shift) >> sign_shift
@@ -2635,16 +2768,16 @@ fn load_plane(part: &Part<'_>, execution: &Execution<'_>) -> Result<Vec<i32>> {
     })
 }
 
-/// Read a tile-component's samples, each through `convert`, which takes its
+/// Read a component's samples, each through `convert`, which takes its
 /// bytes as the least significant ones of a word and gives none for a sample
 /// outside the component's precision.
 fn read_plane(
-    part: &Part<'_>,
+    source: &Source<'_>,
     mut convert: impl FnMut(u32) -> Result<Option<i32>>,
 ) -> Result<Vec<i32>> {
-    let component = part.component;
-    let whole = part.whole;
-    let rect = part.geometry.rect;
+    let component = source.component;
+    let whole = source.whole;
+    let rect = source.rect;
     let mut plane = Vec::new();
     if rect.is_empty() {
         return Ok(plane);
@@ -2678,7 +2811,7 @@ fn read_plane(
             let Some(value) = convert(u32::from_le_bytes(word))? else {
                 // A plane has at most 2^32 - 1 columns and rows.
                 return Err(GeneralEncodeError::SampleOutOfRange {
-                    component: part.index,
+                    component: source.index,
                     x: x as u32,
                     y: y as u32,
                 });
@@ -3288,6 +3421,9 @@ struct Encoder<'e> {
     image: &'e GeneralEncodeImage<'e>,
     options: &'e GeneralEncodeOptions,
     markers: &'e GeneralEncodeMarkers<'e>,
+    /// What makes the image's own components of those in `image`, if they are
+    /// not the same.
+    arrays: Option<&'e arrays::Plan<'e>>,
     layers: &'e Layers<'e>,
     grid: &'e TileGrid,
     execution: &'e Execution<'e>,
@@ -3306,6 +3442,7 @@ impl<'e> Encoder<'e> {
             image,
             options,
             markers,
+            arrays,
             layers,
             grid,
             execution,
@@ -3319,7 +3456,8 @@ impl<'e> Encoder<'e> {
             }
         })?;
         let mut header = Store::new(execution);
-        write_main_header(&mut header, image, options, markers, layers.count(), grid)?;
+        let count = layers.count();
+        write_main_header(&mut header, image, options, markers, arrays, count, grid)?;
         if let Some(sizes) = &mut sizes {
             let progressions = markers::tile_progression_bytes(markers, image.components.len());
             let fixed = header.len() + progressions + EOC.to_be_bytes().len();
@@ -3533,6 +3671,7 @@ impl TileWriter<'_> {
             image,
             options,
             markers,
+            arrays,
             layers,
             grid,
             execution,
@@ -3543,7 +3682,7 @@ impl TileWriter<'_> {
             execution.check()?;
             let coded = match &mut self.source {
                 TileSource::Image(coder) => {
-                    coder.code(image, options, markers.part2, grid, tile)?;
+                    coder.code(image, options, markers.part2, arrays, grid, tile)?;
                     &coder.coded
                 }
                 TileSource::Coded(tiles) => &tiles[usize::from(number)],
@@ -3879,13 +4018,14 @@ fn put_u32(output: &mut Vec<u8>, value: u32) {
 /// Write SOC, SIZ (A.5.1), COD (A.6.1) for component 0 and QCD (A.6.4) for the
 /// first component with as many steps as that needs, COC (A.6.2) and QCC
 /// (A.6.5) for each component that differs from them, RGN (A.6.3) for each that
-/// has a region of interest, those of Part 2, and any POC and COM. TLM and PPM follow once the
-/// tile-parts are written.
+/// has a region of interest, those of Part 2, and any POC and COM. TLM and PPM
+/// follow once the tile-parts are written.
 fn write_main_header(
     output: &mut Store<'_, u8>,
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
     markers: &GeneralEncodeMarkers<'_>,
+    arrays: Option<&arrays::Plan<'_>>,
     layers: u16,
     grid: &TileGrid,
 ) -> Result<()> {
@@ -3941,7 +4081,10 @@ fn write_main_header(
         .components
         .iter()
         .filter(|component| component.region.is_some());
-    let extensions = markers.part2.segment_bytes(image);
+    let extensions = arrays.map_or_else(
+        || markers.part2.segment_bytes(image),
+        arrays::Plan::segment_bytes,
+    );
     output.room(128 + 16 * components + values + 8 * regions.count() + extensions)?;
 
     put_u16(output, SOC);
@@ -3955,7 +4098,10 @@ fn write_main_header(
     let profile = options.profile.capability();
     put_u16(
         output,
-        capability.map_or(profile, |_| 0x4000) | markers.part2.capabilities(),
+        capability.map_or(profile, |_| 0x4000)
+            | arrays
+                .map_or(markers.part2, |plan| plan.part2)
+                .capabilities(),
     );
     let area = grid.image;
     for (x, y) in [
@@ -3997,7 +4143,11 @@ fn write_main_header(
     );
     output.push(progression_code(options.progression));
     put_u16(output, layers);
-    output.push(options.component_transform.into());
+    // Table A.8 of Part 2 (PDF page 29) has 2 for arrays.
+    output.push(match arrays {
+        Some(_) => 2,
+        None => options.component_transform.into(),
+    });
     default_coding.put(output);
 
     put_u16(output, QCD);
@@ -4039,7 +4189,10 @@ fn write_main_header(
             output.push(quantization.region_shift);
         }
     }
-    markers.part2.put_segments(output, image);
+    match arrays {
+        Some(plan) => plan.put_segments(output),
+        None => markers.part2.put_segments(output, image),
+    }
     put_progression_changes(output, markers.progression_volumes, components, layers)?;
     put_comments(output, markers.comments)
 }

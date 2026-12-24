@@ -1,18 +1,20 @@
 # Part 2 encoding
 
 Status: the [general encoder](general-encode.md) writes the non-linear point
-transforms, the variable DC offsets, the variable deadzones and the trellis
-coded quantisation of ISO/IEC 15444-2:2021, as raw J2K and HTJ2K codestreams.
-They are implemented from the text and self-checked. The other extensions of [the
-model](#the-model) are planned and not written yet.
+transforms, the irreversible array-based decorrelation of components, the
+variable DC offsets, the variable deadzones and the trellis coded quantisation
+of ISO/IEC 15444-2:2021, as raw J2K and HTJ2K codestreams. They are implemented
+from the text and self-checked. The other extensions of [the model](#the-model)
+are planned and not written yet.
 
 An image encoded without them is as before: the codestream is one of Part 1 or
 Part 15, byte for byte what the encoder wrote before it knew Part 2.
 
 Clauses and pages are those of ISO/IEC 15444-2:2021, PDF pages, retrieval
 revision `cfb91bb6371f797e23b4a589faa555746fef4be6`, unless Part 1 is named. The
-code is `general_encode/part2.rs` in `emuella-j2k-codestream`, with the trellis
-in `general_encode/trellis.rs`.
+code is `general_encode/part2.rs` in `emuella-j2k-codestream`, with the
+component stages in `arrays.rs`, the arrays derived from an image in
+`decorrelation.rs` and the trellis in `trellis.rs` beside it.
 
 ## The model
 
@@ -20,10 +22,11 @@ The caller describes the *inverse* of what the encoder does, because that is
 what a codestream holds: the curve that the decoder applies, the offset that it
 adds, the arrays and kernels that it uses. The encoder derives its forward step
 from those and never writes a parameter that the caller did not give. It has no
-defaults and no presets.
+defaults and no presets. One function outside the encoder, which a caller may use
+or not, [derives arrays from an image](#arrays-from-the-image).
 
 `GeneralEncodeMarkers::part2` is a `GeneralEncodePart2`. It is empty by default.
-One field holds what is said once for all components, such as DC offsets, and
+Its fields hold what is said once for all components, such as DC offsets, and
 `components` has one `GeneralEncodePart2Component` for each component, or none.
 Everything is borrowed from the caller. Every type is `#[non_exhaustive]` and
 built from a constructor or `Default` and `with_` methods, so a later extension
@@ -34,7 +37,7 @@ An encoder runs these steps. A step without an extension is that of Part 1.
 | Step | Extension of Part 2 | Text | State |
 |---|---|---|---|
 | 1. Samples to coded samples | Non-linear point transform | Annex K | Written |
-| 2. Between components | Irreversible array decorrelation, in stages, with offsets | Annex J | Planned |
+| 2. Between components | [Irreversible array decorrelation](#component-stages), in stages, with offsets | Annex J | Written |
 | 3. Level shift, without step 2 | Variable DC offset | Annex B | Written |
 | 4. Wavelet transform | Whole-sample symmetric kernels; arbitrary decomposition | Annexes G and F | Planned |
 | 5. Quantisation | Variable deadzone | Annex C | Written |
@@ -46,9 +49,12 @@ the next is a plane with a depth and a sign:
 
 - The **decoded** depth is that of the caller's samples, and of what a decoder
   returns.
-- The **coded** depth is what SIZ declares. A point transform sets it. The
-  component transform, step sizes, guard bits and weights for rate control go by
-  the coded depth and never by the decoded one.
+- The **coded** depth is what a point transform makes of it, and what SIZ
+  declares. The component transform, step sizes, guard bits and weights for rate
+  control go by the coded depth and never by the decoded one.
+- With component stages SIZ declares the components of the codestream, whose
+  number and depths [follow from the arrays](#depths), and CBD the coded depths
+  of the image's.
 
 Four rules hold for every extension, written or planned.
 
@@ -139,6 +145,121 @@ components get the most that one of them needs. A component has at most seven
 guard bits and 30 magnitude bit-planes. Where the offset needs more, or the
 caller sets fewer, coefficients that do not fit are refused as
 `MagnitudeOverflow` and never wrapped.
+
+## Component stages
+
+`GeneralEncodePart2::component_stages` lists the stages that a decoder runs
+(J.2, pages 130 to 136), the first of them on the components of the codestream
+and the last to make those of the image. A `GeneralEncodeComponentStage` holds
+`GeneralEncodeComponentCollection`s, which each have:
+
+| Field | Content |
+|---|---|
+| `inputs` | The components that go in, by their index in what the stage before made, or in the codestream |
+| `outputs` | The components that come out, by their index in what the stage makes |
+| `array` | The weight of each input in each output, row by row, or `None` for ones on the diagonal |
+| `offsets` | What is added to each output, or `None` for nothing |
+
+Output `i` is the sum over the inputs `j` of `array[i][j]` times the input, plus
+`offsets[i]` (Equation J-2, page 137). An input that the stage before did not
+make is null, which is zero. Both arrays are a `GeneralEncodeArray` of one of
+the four types of Table A.33 (page 42): signed 16-bit or 32-bit integers, or
+32-bit or 64-bit floating point. That type is the one written.
+
+The codestream has as many components as the first stage takes in: as many as
+the image, or fewer. In its description of the image the caller still gives the
+image's planes. Everything that says how a component is coded, which is its
+quantisation, guard bits, coding, region of interest, deadzone and trellis, is
+instead taken from the entry of the same index for the component of the
+*codestream*. Point transforms stay with the components of the image, and are
+undone after the stages.
+
+### The forward direction of the stages
+
+The encoder multiplies the stages into one matrix `A` and one offset for each
+component of the image, and codes `x = B (y - o)` for the image `y`, where `B`
+is the inverse of `A`. With fewer components in the codestream than in the image
+`B` is the left inverse by least squares, which makes the image that is nearest
+to the caller's in the sum of squared errors of all components. Arrays that the
+caller gets from elsewhere need not be orthogonal, and components that no array
+joins are inverted apart.
+
+`B` must exist and be close: arrays are refused where the `f64` arithmetic of
+both directions together could move a sample by more than 1/64. An integer or an
+offset is never rounded on the caller's behalf, and between the matrix and the
+quantiser there is no rounding: the 9-7 transform gets the products as they are.
+
+### Depths
+
+A component of the codestream is signed. Its depth is the least, from 1 to 27
+bits, that holds everything that the arrays can make of samples of the image's
+depths, and does not depend on the samples. `general_encode_component_depths`
+tells the depths without encoding. A step (`GeneralEncodeStep`) is relative to
+the depth, so a caller who wants a step of one absolute size in every component
+adds the difference in depth to its exponent.
+
+One value may be past the depth: where the highest that the arrays can make is
+just half the range, such as 128 in eight bits, whose highest is 127, it does
+not take another bit. This project's decoder clips nothing before the image and
+gives it back, and one that clips the components of the codestream to their
+depth would lose up to one there.
+
+Offsets matter here. The mean of each component of the image, or half its range,
+centres the samples on zero, as the level shift of Part 1 does, which stages
+have not. Without offsets the depth is up to a bit more.
+
+### Arrays from the image
+
+`general_encode_decorrelation` derives the arrays of the Karhunen-Loève
+transform for up to 256 components of an image: the eigenvectors of their
+covariance matrix as the columns of an array, the one of most variance first,
+and the means as offsets. The components that they make have no correlation. It
+returns 32-bit floating point for `GeneralEncodeDecorrelation::collection`, and
+the variance of every decorrelated component, by which a caller can choose how
+many to keep. The mean squared errors of the image's components add up to the
+variances of those left out, and what quantisation adds.
+
+The covariances are sums of whole numbers in 128 bits over every sample, so that
+the arrays are the same for any number of threads. The text gives arrays as
+input alone and says nothing of their origin.
+
+### Errors of the stages
+
+If the components of the codestream miss by at most `e[j]` each, component `i`
+of the image misses by at most the sum over `j` of `|A[i][j]| e[j]`, and 1/64
+more for the arithmetic, before a decoder rounds it to an integer. For
+independent errors the squared error of component `i` is the sum of `A[i][j]^2`
+times theirs. The columns of a Karhunen-Loève transform have a length of one, so
+that the squared errors of all components of the image add up to those of the
+codestream's.
+
+Where that largest error is less than 1/2 the image comes back exactly. That
+takes steps well below 1, and more bytes than integers alone would. Coding of
+those needs the reversible transforms of Annex J, which are not planned.
+
+### Rate control with stages
+
+Sizes and qualities are those of the image. An error in component `j` of the
+codestream counts in every component of the image with the square of its weight
+there, and in fractions of that component's range. Errors in unlike components
+are taken to be independent, which [holds as for wavelet
+coefficients](general-encode.md#what-a-coding-pass-is-worth): well for noise and
+fine steps, and less for smooth images at coarse ones, where errors that go
+together may take from one another or add up.
+
+On three components of 128 by 128 samples, of 8 and 10 bits, targets of 20 to 45
+dB were met within these limits. The orthogonal array turns two components by 45
+degrees. The uneven one mixes all three with weights of 0.2 to 3.
+
+| Image | Orthogonal array | Uneven array |
+|---|---|---|
+| Noise | -0.01 to +0.47 dB | -0.01 to +0.57 dB |
+| Smooth, no wavelet | +0.01 to +0.41 dB | -0.05 to +0.23 dB |
+| Smooth, four levels | +1.2 to +3.3 dB | +1.2 to +6.9 dB |
+
+A target of quality is refused where the codestream has fewer components than
+the image, because the encoder does not count what they leave out. Sizes are
+admitted.
 
 ## Deadzones
 
@@ -257,16 +378,21 @@ own method for that (D.5, pages 63 to 66) is not implemented.
 
 | Field | Value |
 |---|---|
-| `Rsiz` (Table A.2, page 27) | Bit 15, with bit 0 for DC offsets, bit 1 for deadzones, bit 2 for a trellis and bit 9 for point transforms. With HT code-blocks also bit 14, which goes with CAP |
+| `Rsiz` (Table A.2, page 27) | Bit 15, with bit 0 for DC offsets, bit 1 for deadzones, bit 2 for a trellis, bit 8 for component stages and bit 9 for point transforms. With HT code-blocks also bit 14, which goes with CAP |
 | CAP | As for Part 15 without extensions. Its Part 2 bits are for extensions that `Rsiz` has no bit for, and none here is |
-| SIZ depths | The coded ones |
+| SIZ depths | The coded ones, or with component stages those of the codestream's components, all signed |
+| SGcod (Table A.8, page 29) | 2 for its component transform, array-based, with component stages |
+| CBD (pages 40 and 41) | With component stages: the number of the image's components and their coded depths, once where all are alike |
+| MCT (pages 41 and 42) | One for each array and each set of offsets that differs from the others of its kind, with its elements in the type given. Longer ones go on in further segments |
+| MCC (pages 43 to 45) | One for each stage, or more where it is long, numbered from 1 in the order given. Component indices take one byte, or two where one is over 255 |
+| MCO (page 46) | One, with the stages in order |
 | DCO (pages 34 and 35) | One, in the main header, for all components |
 | NLT (pages 46 to 48) | In the main header: one for all components where they share transform, depth and sign, and otherwise one for each that has a transform. It has the decoded depth and sign |
 | QCD and QCC (page 32) | An extended style where the component has an adjustment other than zero: 3 to 5, as [above](#deadzones). With a trellis 9 for derived steps and 10 for expounded ones, whose steps are written as in styles 1 and 2. Otherwise a Part 1 style |
 
-DCO and then NLT stand in the main header between the marker segments of
-quantisation and regions and those of progression, comments and pointers. Tiles
-have no parameters of their own.
+CBD, MCT, MCC and MCO, or else DCO, and then NLT stand in the main header
+between the marker segments of quantisation and regions and those of
+progression, comments and pointers. Tiles have no parameters of their own.
 
 ## Refused by name
 
@@ -276,6 +402,17 @@ have no parameters of their own.
 | `part2` | Any extension under a digital cinema profile | A profile of Part 1 has its own `Rsiz` |
 | `part2` | Any extension in `encode_general_file` or `Mj2Writer::encode_frame` | A JP2, JPH or Motion JPEG 2000 file holds a codestream of Part 1 or Part 15. `wrap_codestream` and `write_frame` refuse a finished one as `Unsupported` |
 | `quality_layers` | Layers of a target size or quality beside a point transform or a deadzone | Rule 3: the weights do not include the slope of a curve or the wider zero bin. Layers by coding passes, and one layer with everything, are admitted |
+| `quality_layers` | Layers of a target quality with fewer components in the codestream than in the image | [Rate control](#rate-control-with-stages) does not count what is left out |
+| `component_stages` | Arrays without an inverse, or too far from one that is close | [The forward direction](#the-forward-direction-of-the-stages) |
+| `component_stages` | More components in the codestream than in the image | Many codestreams would make one image, and `B` is not defined |
+| `component_stages` | A collection without inputs or outputs, an array or offsets of another size, elements that are infinite or not a number | Pages 42 to 45 |
+| `component_stages` | A component that a stage has and no collection takes, two collections that make one component, a component that a stage makes and the next has no place for, a component of the image that the last stage does not make or that is made of nothing | J.2.2 and J.2.3, pages 132 to 136 |
+| `component_stages` | Components of unlike sampling in one collection, or joined through several | J.2.3, page 134 |
+| `component_transform` | Beside component stages | Table A.8 (page 29) names one or the other |
+| `dc_offsets` | Beside component stages | The offsets of the stages take their place (page 53, and J.2, page 130) |
+| `quantization` | A component of the codestream without quantisation, beside component stages | The products are not integers. The transform is irreversible |
+| `region`, `deadzone`, `trellis` | On a component that the codestream, with fewer than the image, does not have | It would have no effect |
+| `bits_per_sample` | A component of the codestream of more than 27 bits | [Depths](#depths) |
 | `dc_offsets` | A count other than that of the components, or more than one DCO marker segment holds | |
 | `dc_offsets` | Infinite, not a number, not whole without quantisation, or too far from the samples | [DC offsets](#dc-offsets) |
 | `deadzone` | Any without quantisation, `Expounded` beside derived steps or of a wrong length | [Deadzones](#deadzones) |
@@ -287,17 +424,19 @@ have no parameters of their own.
 | `point_transform` | A table that does not end above where it starts, with more values than there are coded ones, or with a value over its precision | Pages 48 and 149 |
 | `point_transform`, `bits_per_sample` | Depths outside the table above | |
 
-DC offsets and a trellis go with every kind of layer. A constant changes no error,
-and the encoder counts errors in the coefficients of the shifted samples. Other
-than a trellis with a deadzone in one component, all four extensions go with one
-another and with everything else that the encoder writes: any tile grid,
-sampling, progression, tile-parts, either kind of code-block or both, layers by
-coding passes, regions of interest, and optional markers.
+DC offsets and a trellis go with every kind of layer. A constant changes no
+error, and the encoder counts errors in the coefficients of the shifted samples.
+Other than a trellis with a deadzone in one component, and DC offsets with
+component stages, all five extensions go with one another and with everything
+else that the encoder writes: any tile grid, sampling, progression, tile-parts,
+either kind of code-block or both, layers by coding passes, regions of interest,
+and optional markers.
 
 ## Readings of the text
 
 The encoder follows the readings that the decoder's documents record: for
-[NLT](part2-point-transforms.md#readings-of-the-text), for [DCO and the
+[NLT](part2-point-transforms.md#readings-of-the-text), for [component
+stages](part2-component-transforms.md#readings-of-the-text), for [DCO and the
 deadzone](part2-offsets-and-deadzones.md#readings-of-the-text), for [the
 trellis](part2-trellis-quantisation.md#readings-of-the-text) and for [the
 marker segments](part2-signalling.md#readings-of-the-text). These concern an
@@ -307,6 +446,8 @@ encoder alone.
 |---|---|---|---|
 | Direction of a point transform (Annex K) | Defines what the decoder does | The parameters are the decoder's, and the encoder inverts the integers that it returns | Any forward rule is the encoder's own choice. This one is exact where an exact one exists |
 | `R` in the step size (Part 1 Equation E-3, page 129) | The nominal dynamic range follows the bit depth of the component | The coded depth of SIZ | What is quantised are samples of that depth |
+| Depth of a codestream component under stages (page 130) | None for the encoder. A decoder's intermediate components have none either | Signed, and the least that holds every value, or all but [the highest](#depths) | The products of an image are seldom unsigned, and a wider range costs a coarser scale for steps. A decoder clips nothing before the image |
+| How a component collection is written over segments (pages 43 to 45, and J.2.1, page 131) | The bytes of a series are joined | A segment may end within a collection | The decoder reads it so. Another reading would start each segment with a collection, which a long one cannot do |
 | Which indices a trellis takes (D.3, pages 59 and 60) | An informative method: the least sum of errors, by the squared difference or another measure | The squared difference to the value of the index, without the decoder's offset for small indices | The offset is the decoder's choice. Another measure could weigh bits as well |
 | Ends of the bit-planes under a trellis | None | The largest index there is, where the Part 1 quantiser would fit | The error stays bounded, and what overflows does not depend on the trellis |
 | Guard bits with an offset | None | More of them, by the reach of the shifted samples | The bit-planes that Part 1 suggests hold samples centred on zero |
@@ -324,6 +465,26 @@ part of the working bytes that `general_encode_requirements` tells. Other
 samples are searched one by one: two searches over the coded values, of at most
 27 steps each. The stop flag is read every 4,096 samples that are searched. DC
 offsets and deadzones take no storage.
+
+Component stages take at most 255 stages, 255 arrays and 255 sets of offsets
+that differ, 16,383 collections in a stage, which is as far as Qmcc counts
+(Table A.34, page 44), 16,384 components, and 2^21 elements and indices
+together. Components that a stage only hands on can share a collection.
+Multiplying the stages and inverting the matrix may take 2^30 multiplications
+each, which is that of 1,024 components that all depend on one another. The
+limits are checked before the work is done, and the stop flag is read for each
+row. The arithmetic for a sample is one multiplication for each weight of `B`
+that is not zero.
+
+A tile needs the planes of every image component that a later codestream
+component is still made of, so where every component depends on all others it
+holds all planes of the tile at once, four bytes for a sample, beside what a
+single component takes. The matrices, planes and segments are part of the
+working bytes that `general_encode_requirements` tells. Each tile's stages run
+on the thread that codes the tile, so an image of one tile transforms its
+components on one thread, and only its code-blocks are shared out. Deriving
+arrays shares the samples among threads. It takes a multiplication for each pair
+of components at each position.
 
 A trellis takes 5 bytes for each coefficient of one code-block, and 8 more where
 layers have targets, so at most 52 KiB for each thread. That is within what the
@@ -348,12 +509,24 @@ target, it added 23 to 94 ns for each sample to the 21 to 39 ns without one, on 
 busy machine. The most was with the finest step and classic code-blocks, whose
 file grew to three times the size.
 
+Component stages were timed on images of 12 million equal samples in all,
+without an extension 19 to 20 ns a sample, with one array in which every element
+counts:
+
+| Components | Added for each sample | Deriving such an array |
+|---|---|---|
+| 3 | 2 ns | 8 ns |
+| 16 | 8 ns | 9 ns |
+| 64 | 21 ns | 18 ns |
+
 Without Part 2 parameters, an encoder with this code and one without it ran the
 same number of instructions to within 0.002% on four images of 18 million
 samples, and asked for the same storage. With layers of a target size, the
-trellis code changed the number by -4.2% to +0.9% on the four, and the time by no
-more than runs differ. They wrote the same codestreams, or
-refused with the same errors, for 600,000 random images and options.
+trellis code changed the number by -4.2% to +0.9% on the four, and the time by
+no more than runs differ. The code of the component stages changed it by at most
+0.003%. They wrote the same codestreams, or refused with the same errors, for
+600,000 random images and options, both when the trellis was added and when the
+component stages were.
 
 ## Evidence
 
@@ -362,6 +535,13 @@ refused with the same errors, for 600,000 random images and options.
   with one component and several. Quantiser indices, forward transforms, their
   ties and their ends, and offsets are worked by hand from the equations with
   parameters of our own. So are the indices of a trellis for a few coefficients.
+- **Component stages.** CBD, MCT, MCC, MCO, SIZ and SGcod are compared with bytes
+  worked by hand from the tables, in each form, for one stage and several, and for
+  series over several segments. The samples of the codestream, their depths and
+  least-squares inverses are worked by hand from Equation J-2 with arrays of our
+  own. Dense arrays of 41 and 43 components are multiplied out against the forward
+  samples. Arrays from an image are compared with eigenvectors worked by hand, and
+  for many components with the covariances that they must give back.
 - **The trellis.** For short runs of coefficients every sequence of indices is
   tried through the decoder's reconstruction, and none has less error than the one
   taken. For whole code-blocks the indices equal those of a second search, written
@@ -375,13 +555,18 @@ refused with the same errors, for 600,000 random images and options.
   range in turn, and a slope; the depths 1 to 27 bits of either sign, and to 32
   decoded bits; the adjustments include both ends of their range, and the
   offsets fractions and values far outside the samples. A trellis is held to 17/16
-  of a step, with derived and expounded steps.
-- **Together.** All four extensions pass, on components of unlike depth, sign
+  of a step, with derived and expounded steps. Components of every depth from 1
+  to 27 bits and either sign, at both ends of the range, go through component
+  stages, and each sample is held to the errors of the codestream's components
+  as the arrays weigh them, computed from the synthesis filters; with fine steps
+  each comes back exactly.
+- **Together.** All five extensions pass, on components of unlike depth, sign
   and sampling, with every block coder, progression and tile-part division,
   tiles, layers by coding passes, regions, TLM, PLT and PPT.
-- **Resources.** The allocation test meters encodes with point transforms
-  and trellises against the working bytes that they count. Any number of threads gives the
-  same bytes. Limits and the stop flag are tested through the facade.
+- **Resources.** The allocation test meters encodes with point transforms,
+  component stages and trellises against the working bytes that they count. Any
+  number of threads gives the same bytes. Limits and the stop flag are tested
+  through the facade, and a fuzz target takes component stages and trellises.
 
 This decoder and encoder share the function that evaluates a curve, so a round
 trip cannot show a misreading of it. The hand-worked values do that, and the
@@ -402,6 +587,11 @@ codestreams of 8 to 20 bits exactly with the 5-3 transform and within one level
 with 9-7, but for samples at the ends of the range at 8 bits, which wrapped to the
 other end. OpenJPEG read such codestreams with wrong samples.
 
+On three small codestreams with one component stage, OpenJPEG refused the
+component transform that COD names. FFmpeg warned of each marker segment and
+OpenJPH of `Rsiz`, and both returned the codestream's components as if they were
+the image's.
+
 On eight small codestreams with a trellis, OpenJPH refused the styles. OpenJPEG
 read all four classic ones to other samples without a warning: near the image
 with expounded steps, and far from it with derived ones. FFmpeg warned of the
@@ -411,6 +601,6 @@ style, refused derived steps, and returned a flat image for expounded ones.
 
 ISO/IEC 15444-2:2021, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: Annex A (PDF pages 27–52), Annex B
-(pages 53–54), Annex C (pages 55–56), Annex D (pages 57–63) and Annex K (pages 146–150). ISO/IEC
-15444-1:2024, retrieval revision `34e5d1639b9f121807e620c001893ca9d2c8f977`: E.1
-and G.1.
+(pages 53–54), Annex C (pages 55–56), Annex D (pages 57–63), Annex J (pages
+130–138) and Annex K (pages 146–150). ISO/IEC 15444-1:2024, retrieval revision
+`34e5d1639b9f121807e620c001893ca9d2c8f977`: E.1 and G.1.

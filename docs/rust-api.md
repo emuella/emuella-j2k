@@ -236,10 +236,13 @@ code-blocks gives some of them several HT sets, which cost bytes and which few
 decoders read: see [HT code-blocks in several
 layers](general-encode.md#ht-code-blocks-in-several-layers).
 
-`GeneralEncodeMarkers::with_part2` takes a `GeneralEncodePart2`: a DC offset for
-each component, and for each a point transform, a deadzone and whether a trellis
-quantises it. The codestream is then one of ISO/IEC 15444-2, which few decoders
-read and which no JP2, JPH or Motion JPEG 2000 file holds. [Part 2
+`GeneralEncodeMarkers::with_part2` takes a `GeneralEncodePart2`: component
+stages or a DC offset for each component, and for each a point transform and a
+deadzone or a trellis. `general_encode_decorrelation` derives an array for a
+component stage from an image, and `general_encode_component_depths` tells the
+depths of the components that the stages leave to be coded, by which steps are
+chosen. The codestream is then one of ISO/IEC 15444-2, which few decoders read
+and which no JP2, JPH or Motion JPEG 2000 file holds. [Part 2
 encoding](part2-encoding.md) has the parameters, the errors that they cause and
 what may stand beside them.
 
