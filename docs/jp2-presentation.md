@@ -130,20 +130,20 @@ retired route returned. `decode`, `decode_shape`, `decode_into` and
 | Aspect | General presentation |
 |---|---|
 | Raw codestream | One component renders as greyscale and three as RGB; other counts are `Unsupported` (`ColorModel`) |
-| Colour | The first `colr` governs (I.5.3.3); enumerated greyscale, sRGB or sYCC (Table I.10), or a [restricted ICC](#restricted-icc) profile (`METH` 2) of a class Part 1 admits. sYCC and restricted ICC colour render as sRGB; other enumerated values, parameterised (`METH` 5) specifications, and a JPH file without `colr` (D.2) are `Unsupported`. So are other ICC profiles, unless the caller asks for [any ICC profile](#any-icc-profile) |
+| Colour | The first `colr` governs (I.5.3.3); enumerated greyscale, sRGB or sYCC (Table I.10), or a [restricted ICC](#restricted-icc) profile (`METH` 2) of a class Part 1 admits. sYCC and restricted ICC colour render as sRGB; so do the [colour code points](colour-code-points.md) (`METH` 5) of a JPH file, but for the values that page refuses. Other enumerated values, `METH` 5 in a JP2 file, and a JPH file without `colr` (D.2) are `Unsupported`. So are other ICC profiles, unless the caller asks for [any ICC profile](#any-icc-profile) |
 | Components | Any count and precision the general path admits, including JP2 files whose components differ (`ihdr` with `bpcc`); signed values only on raw codestreams, palette indices and auxiliary channels; component mode decodes JP2 codestream components as on a raw codestream |
 | Palette | Any table the container admits; columns of 1–32 bits render, wider columns are `Unsupported` |
 | Channels | Mapping and definitions select colour order; auxiliary channels (`Typ` 65535) are left out. Several channels of one colour (D.6.2) are `Unsupported` (`ContainerBox`), and an application-defined colour (`Typ` 3, D.6.3) is `Unsupported` (`ColorModel`) |
 | Opacity | One channel for the whole image, or one shared identically by every colour: `Rgba`, or `RgbaPremultiplied` for `Typ` 2 |
-| Samples | Each channel in its own format: one byte up to 8 bits, otherwise little-endian whole bytes, sign-extended; values as stored, except colours converted from sYCC or through an ICC profile |
-| Grid | Unit-sampled channels, or for sYCC subsampled channels [held on the image grid](#subsampled-sycc); zero or absent component registration (A.9.1) |
+| Samples | Each channel in its own format: one byte up to 8 bits, otherwise little-endian whole bytes, sign-extended; values as stored, except colours converted from sYCC, through an ICC profile or by code points |
+| Grid | Unit-sampled channels, or for sYCC and code points with chroma, subsampled channels [held on the image grid](#subsampled-sycc); zero or absent component registration (A.9.1) |
 | Layout | Planar for any formats; interleaved and caller-owned output need one format across the channels |
 | Limits | The caller's `max_output_samples` bounds width × height × the largest of the codestream component count, the rendered channel count and, with an ICC profile, the number of channels that it converts and any opacity, before reconstruction; output planes are reserved fallibly. Conversion through [any ICC profile](#any-icc-profile) also has a bound on its work |
 
 Values are returned as decoded or as the palette stores them: no level shift,
 premultiplication or unpremultiplication is applied, premultiplied opacity is
-labelled rather than resolved, and the sYCC and ICC conversions are
-the only colour conversions. `decode_shape`
+labelled rather than resolved, and the conversions of sYCC, ICC profiles and
+code points are the only colour conversions. `decode_shape`
 describes the first channel's format; `Image::component_info` gives each
 channel's. With formats that differ, interleaved output and caller-owned
 targets return `Unsupported` (`ComponentLayout`) before any caller byte is
@@ -420,13 +420,13 @@ takes unsigned input. The container's resulting-channel validation above
 still applies, so signed colour and opacity channels in mapped or
 channel-defined greyscale and sRGB files remain `InvalidInput`; a signed
 component rendered directly without those boxes returns `Unsupported`
-(`ColorModel`), as does any signed sYCC or ICC colour channel. Signed palette
+(`ColorModel`), as does any signed channel of sYCC, ICC or code point colour. Signed palette
 indices and signed auxiliary channels are
 admitted, and raw codestreams, which carry no colour specification, render
 signed components as stored. Opacity with no colour association, colour-specific
 opacity that differs between colours and out-of-table palette indices return
-`Unsupported` (`ContainerBox`). Subsampled channels outside sYCC and nonzero
-component registration return `Unsupported` (`ComponentLayout`). Multiple
+`Unsupported` (`ContainerBox`). Subsampled channels outside sYCC and code points with
+chroma, and nonzero component registration, return `Unsupported` (`ComponentLayout`). Multiple
 codestreams remain unsupported.
 
 ### JPH
@@ -437,7 +437,10 @@ may omit `colr` (D.2); its colourspace is then unspecified, so rendered
 requests return `Unsupported` (`ColorModel`) and component mode decodes the
 file. `METH` 3 admits any input ICC profile, which is rendered only when the
 caller asks for [any ICC profile](#any-icc-profile), and `METH` 5 a
-parameterised colourspace (D.4), which is not rendered. Channel definitions may
+parameterised colourspace (D.4), which is rendered as
+[Colour code points](colour-code-points.md) describes. The box has three numbers
+of two bytes and one byte more (Table D.3); any other length is `InvalidInput` for a
+rendered request. Channel definitions may
 give one colour to several channels and may name an application-defined colour
 (D.6.2 and D.6.3); neither is rendered. At most one opacity channel, associated with the whole image, is
 admitted (D.6.1), which the general presentation already renders. The native HTJ2K

@@ -2801,6 +2801,232 @@ fn subsampled_sycc_chroma_is_held_on_the_image_grid() {
     }
 }
 
+/// A JPH file whose colour specification has the code points `values`, and the
+/// last byte `range`.
+fn jph_points(
+    codestream: &[u8],
+    components: &[&SyntheticComponent],
+    values: [u16; 3],
+    range: u8,
+    extra: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut colr = vec![5, 0, 0];
+    colr.extend(values.iter().flat_map(|value| value.to_be_bytes()));
+    colr.push(range);
+    file(*b"jph ", codestream, components, Some(&colr), extra)
+}
+
+/// R, G and B of `bits` from the narrow range of Y, Cb and Cr of the
+/// MatrixCoefficients 1 of Rec. ITU-T H.273, whose operations 45 to 47 are
+/// solved here for the three signals, where they are those of sRGB.
+fn narrow_709(ycc: [&SyntheticComponent; 3], bits: u8) -> [Plane; 3] {
+    let maximum = ((1_u64 << bits) - 1) as f64;
+    let mut planes = [Vec::new(), Vec::new(), Vec::new()];
+    for index in 0..ycc[0].samples.len() {
+        let of = |component: &SyntheticComponent, black: f64, steps: f64| {
+            let part = 2.0_f64.powi(i32::from(component.bits_per_sample) - 8);
+            (component.samples[index] as f64 / part - black) / steps
+        };
+        let luma = of(ycc[0], 16.0, 219.0);
+        let blue = luma + of(ycc[1], 128.0, 224.0) * 1.8556;
+        let red = luma + of(ycc[2], 128.0, 224.0) * 1.5748;
+        let green = (luma - 0.2126 * red - 0.0722 * blue) / 0.7152;
+        for (plane, signal) in planes.iter_mut().zip([red, green, blue]) {
+            plane.push((signal * maximum + 0.5).floor().clamp(0.0, maximum) as i64);
+        }
+    }
+    planes.map(|values| plane(bits, false, values))
+}
+
+#[test]
+fn jph_code_points_render_whole_and_in_parts() {
+    // Y, Cb and Cr of the primaries and transfer of sRGB, in the narrow range,
+    // at one precision and at several.
+    for bits in [[8, 8, 8], [10, 8, 12]] {
+        let ycc = [0, 1, 2].map(|at| component(bits[at], false, 90 + at as u32));
+        let codestream = encode(&ht_spec(), &ycc);
+        let refs = ycc.iter().collect::<Vec<_>>();
+        let finest = bits.into_iter().max().unwrap();
+        // The low bits of the last byte are reserved.
+        for range in [0, 0x7f] {
+            let input = jph_points(&codestream, &refs, [1, 13, 1], range, &[]);
+            let expected = narrow_709([&ycc[0], &ycc[1], &ycc[2]], finest);
+            renders(&input, ColorModel::Rgb, &expected);
+            let points = ColorCodePoints::new(1, 13, 1, false);
+            assert_eq!(inspect_color_code_points(&input).unwrap(), Some(points));
+            decodes_components(&input, &refs);
+        }
+    }
+    // The code points of sRGB leave the samples as they are.
+    let rgb = [93, 94, 95].map(|seed| component(8, false, seed));
+    let codestream = encode(&ht_spec(), &rgb);
+    let refs = rgb.iter().collect::<Vec<_>>();
+    let input = jph_points(&codestream, &refs, [1, 13, 0], 0x80, &[]);
+    renders(
+        &input,
+        ColorModel::Rgb,
+        &[direct(&rgb[0]), direct(&rgb[1]), direct(&rgb[2])],
+    );
+}
+
+#[test]
+fn jph_code_points_follow_channel_definitions_and_palettes() {
+    let parts = [96, 97, 98, 99].map(|seed| component(8, false, seed));
+    let codestream = encode(&ht_spec(), &parts);
+    let refs = parts.iter().collect::<Vec<_>>();
+    // Cr, Cb, Y and opacity.
+    let defined = |kind| cdef(&[(0, 0, 3), (1, 0, 2), (2, 0, 1), (3, kind, 0)]);
+    let input = jph_points(&codestream, &refs, [1, 13, 1], 0, &[defined(1)]);
+    let [red, green, blue] = narrow_709([&parts[2], &parts[1], &parts[0]], 8);
+    renders(
+        &input,
+        ColorModel::Rgba,
+        &[red, green, blue, direct(&parts[3])],
+    );
+    let premultiplied = jph_points(&codestream, &refs, [1, 13, 1], 0, &[defined(2)]);
+    refused(&premultiplied, UnsupportedFeature::ContainerBox);
+    decodes_components(&premultiplied, &refs);
+
+    // One component gives the three through a palette.
+    let index = component(2, false, 100);
+    let mut coding = ht_spec();
+    // The fixture's HT blocks have two bit-planes at least.
+    coding.finer_steps = 1;
+    let codestream = encode(&coding, std::slice::from_ref(&index));
+    let columns = [101, 102, 103].map(|seed| column(4, 8, false, seed));
+    let extra = [
+        pclr(&[(8, false); 3], &columns),
+        cmap(&[(0, Some(0)), (0, Some(1)), (0, Some(2))]),
+    ];
+    let input = jph_points(&codestream, &[&index], [1, 13, 1], 0, &extra);
+    let ycc = columns.map(|table| SyntheticComponent {
+        bits_per_sample: 8,
+        signed: false,
+        samples: index.samples.iter().map(|at| table[*at as usize]).collect(),
+    });
+    let expected = narrow_709([&ycc[0], &ycc[1], &ycc[2]], 8);
+    let image = decode(&input, &DecodeOptions::default()).unwrap();
+    let planes = expected.map(|plane| plane.bytes);
+    assert_eq!(image.data, ImageData::Planes(planes.to_vec()));
+    // A row of the image.
+    let row = Region {
+        x: 0,
+        y: 3,
+        width: W,
+        height: 1,
+    };
+    let options = PartialDecodeOptions::default().with_region(Some(row));
+    let image = decode_rendered_partial(&input, &options).unwrap();
+    let at = 3 * W as usize;
+    let row = planes.map(|plane| plane[at..at + W as usize].to_vec());
+    assert_eq!(image.data, ImageData::Planes(row.to_vec()));
+}
+
+#[test]
+fn subsampled_chroma_of_jph_code_points_is_held_on_the_image_grid() {
+    let mut coding = ht_spec();
+    coding.image_origin = (5, 2);
+    coding.sampling = vec![(1, 1), (2, 2), (2, 1)];
+    let ycc = (0..3)
+        .map(|index| {
+            let (width, height) = coding.component_dimensions(index);
+            synthetic_component(8, false, width, height, 104 + index as u32)
+        })
+        .collect::<Vec<_>>();
+    let codestream = encode(&coding, &ycc);
+    let refs = ycc.iter().collect::<Vec<_>>();
+    let input = jph_points(&codestream, &refs, [1, 13, 1], 0, &[]);
+    let chroma = [held(&coding, 1, &ycc[1]), held(&coding, 2, &ycc[2])];
+    let expected = narrow_709([&ycc[0], &chroma[0], &chroma[1]], 8);
+    renders(&input, ColorModel::Rgb, &expected);
+    // Red, green and blue have no chroma.
+    let input = jph_points(&codestream, &refs, [1, 13, 0], 0, &[]);
+    refused(&input, UnsupportedFeature::ComponentLayout);
+}
+
+#[test]
+fn jph_code_points_without_a_picture_are_refused() {
+    let parts = [107, 108, 109, 110].map(|seed| component(8, false, seed));
+    let refs = parts.iter().collect::<Vec<_>>();
+    let three = encode(&ht_spec(), &parts[..3]);
+    let refusal = |input: &[u8], named: &str| {
+        assert!(matches!(
+            inspect(input, &InspectOptions::default()).unwrap().support,
+            SupportStatus::Unsupported { .. }
+        ));
+        refused(input, UnsupportedFeature::ColorModel);
+        let error = decode(input, &DecodeOptions::default()).unwrap_err();
+        assert!(error.to_string().contains(named), "{error}");
+    };
+    for (values, named) in [
+        ([2, 1, 1], "ColourPrimaries 2 is unspecified"),
+        ([1, 3, 1], "TransferCharacteristics 3 is reserved"),
+        ([9, 16, 9], "TransferCharacteristics 16 (PQ)"),
+        ([9, 18, 9], "TransferCharacteristics 18 (HLG)"),
+        ([1, 1, 11], "MatrixCoefficients 11 (Y'D'ZD'X)"),
+        ([1, 1, 15], "MatrixCoefficients 15 (IPT-C2)"),
+        ([1, 1, 18], "MatrixCoefficients 18 is reserved"),
+    ] {
+        let input = jph_points(&three, &refs[..3], values, 0, &[]);
+        refusal(&input, named);
+        decodes_components(&input, &refs[..3]);
+    }
+    // There are three colours, whatever the file says of its channels.
+    let count = |components: usize, extra: &[Vec<u8>]| {
+        let codestream = encode(&ht_spec(), &parts[..components]);
+        jph_points(&codestream, &refs[..components], [1, 1, 1], 0, extra)
+    };
+    refusal(&count(2, &[]), "fewer channels");
+    refusal(&count(4, &[]), "more channels");
+    let fourth = cdef(&[(0, 0, 1), (1, 0, 2), (2, 0, 3), (3, 0, 4)]);
+    refusal(&count(4, &[fourth]), "not one of the three");
+    let signed = [111, 112, 113].map(|seed| component(8, true, seed));
+    let codestream = encode(&ht_spec(), &signed);
+    let refs = signed.iter().collect::<Vec<_>>();
+    let input = jph_points(&codestream, &refs, [1, 13, 1], 0, &[]);
+    refusal(&input, "unsigned channel values only");
+    // A JP2 file has no such method.
+    let refs = parts[..3].iter().collect::<Vec<_>>();
+    let colr = [5, 0, 0, 0, 1, 0, 13, 0, 1, 0];
+    let input = jp2_colr(&three, &refs, &colr, &[]);
+    refusal(&input, "not implemented for rendered output");
+}
+
+#[test]
+fn a_parameterised_specification_of_another_length_is_malformed() {
+    let parts = [114, 115, 116].map(|seed| component(8, false, seed));
+    let codestream = encode(&ht_spec(), &parts);
+    let refs = parts.iter().collect::<Vec<_>>();
+    let colr = [5, 0, 0, 0, 1, 0, 13, 0, 1, 0, 0, 0];
+    for length in 3..=colr.len() {
+        let input = file(*b"jph ", &codestream, &refs, Some(&colr[..length]), &[]);
+        let points = inspect_color_code_points(&input);
+        let image = decode(&input, &DecodeOptions::default());
+        if length == 10 {
+            assert!(points.is_ok() && image.is_ok());
+            continue;
+        }
+        for error in [points.unwrap_err(), image.unwrap_err()] {
+            assert!(matches!(error, J2kError::InvalidInput { .. }), "{error:?}");
+        }
+    }
+    // Every cut and every changed byte of the header has an answer.
+    let input = jph_points(&codestream, &refs, [1, 13, 1], 0, &[]);
+    let header = input.len() - codestream.len();
+    for length in 0..header {
+        assert!(decode(&input[..length], &DecodeOptions::default()).is_err());
+        let _ = inspect_color_code_points(&input[..length]);
+    }
+    for at in 0..header {
+        for value in [0, 1, 0x7f, 0xff] {
+            let mut damaged = input.clone();
+            damaged[at] = value;
+            let _ = decode(&damaged, &DecodeOptions::default());
+            let _ = inspect_color_code_points(&damaged);
+        }
+    }
+}
+
 #[test]
 fn resolution_boxes_surface_as_stored() {
     let grey = component(8, false, 84);
