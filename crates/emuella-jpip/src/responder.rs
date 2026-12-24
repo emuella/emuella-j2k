@@ -83,6 +83,8 @@ pub struct Responder<I> {
     messages: u64,
     steps: u64,
     ended: Option<EndReason>,
+    /// It was the plan that ended the response.
+    finished: bool,
     suggested: Option<u64>,
 }
 impl<I: Iterator<Item = Step>> Responder<I> {
@@ -102,6 +104,7 @@ impl<I: Iterator<Item = Step>> Responder<I> {
             messages: 0,
             steps: 0,
             ended: None,
+            finished: false,
             suggested: None,
         }
     }
@@ -121,6 +124,16 @@ impl<I: Iterator<Item = Step>> Responder<I> {
     pub fn stop(&mut self, reason: EndReason) {
         self.ended.get_or_insert(reason);
     }
+    /// The plan, to have it give more. A plan that is made a part at a time ends
+    /// after each part, and so does the response. It then goes on as if it had
+    /// not, with the same limits. A response that ended for another reason
+    /// stays at its end.
+    pub fn resume(&mut self) -> &mut I {
+        if self.finished {
+            (self.finished, self.ended) = (false, None);
+        }
+        &mut self.plan
+    }
     /// The bytes of all messages so far, with their headers.
     pub fn bytes(&self) -> u64 {
         self.sent
@@ -139,6 +152,7 @@ impl<I: Iterator<Item = Step>> Responder<I> {
             }
             let Some(step) = self.step.or_else(|| self.plan.next()) else {
                 self.stop(self.done);
+                self.finished = true;
                 continue;
             };
             if self.step.is_none() {

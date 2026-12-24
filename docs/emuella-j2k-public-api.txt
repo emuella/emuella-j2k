@@ -271,6 +271,7 @@ impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::open
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::read(&self, bin: emuella_j2k::DataBin, offset: u64, destination: &mut [u8]) -> emuella_j2k::Result<bool>
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::read_precinct(&self, tile: &emuella_j2k::TileBins, precinct: u64, offset: u64, destination: &mut [u8]) -> emuella_j2k::Result<bool>
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::source(&self) -> &S
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::tile_grid(&self) -> [u32; 2]
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::tiles(&self) -> emuella_j2k::Result<emuella_j2k::DataBinTiles<'_>>
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::window_boxes(&self) -> alloc::vec::Vec<emuella_j2k::DataBinStep>
 impl<S> core::marker::Send for emuella_j2k::DataBinIndex<S> where S: core::marker::Send
@@ -3319,6 +3320,7 @@ pub fn emuella_j2k::TileBins::layer_end(&self, precinct: u64, layers: u64) -> co
 pub fn emuella_j2k::TileBins::layers(&self) -> u16
 pub fn emuella_j2k::TileBins::layers_complete(&self, precinct: u64, bytes: u64) -> core::option::Option<u16>
 pub fn emuella_j2k::TileBins::levels_missing(&self, bytes: u64) -> u8
+pub fn emuella_j2k::TileBins::packet_count(&self) -> usize
 pub fn emuella_j2k::TileBins::place(&self, precinct: u64) -> core::option::Option<emuella_j2k::PrecinctPlace>
 pub fn emuella_j2k::TileBins::precinct(&self, place: emuella_j2k::PrecinctPlace) -> core::option::Option<u64>
 pub fn emuella_j2k::TileBins::precinct_grid(&self, component: u16, resolution: u8) -> core::option::Option<[u32; 2]>
@@ -3430,7 +3432,9 @@ impl core::marker::Unpin for emuella_j2k::WindowPlan
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::WindowPlan
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::WindowPlan
 pub const emuella_j2k::WindowPlan::MAX_RUNS: usize = _
+pub const fn emuella_j2k::WindowPlan::layers(&self) -> u16
 pub fn emuella_j2k::WindowPlan::precinct_steps(&self) -> impl core::iter::traits::iterator::Iterator<Item = emuella_j2k::DataBinStep> + '_
+pub fn emuella_j2k::WindowPlan::run_count(&self) -> usize
 pub fn emuella_j2k::WindowPlan::tiles(&self) -> &[u32]
 pub fn emuella_j2k::apply_icc_profile(image: &emuella_j2k::Image, profile: &[u8], intent: emuella_j2k::IccRenderingIntent) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::apply_icc_profile_with_black_point_compensation(image: &emuella_j2k::Image, profile: &[u8], intent: emuella_j2k::IccRenderingIntent) -> emuella_j2k::Result<emuella_j2k::Image>
