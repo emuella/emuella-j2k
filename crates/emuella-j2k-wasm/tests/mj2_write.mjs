@@ -132,7 +132,7 @@ await run({
     same(
       film((writer, track, frame, duration) =>
         // The frame's one box, whose header has eight bytes.
-        writer.writeFrame(track, [movie.sample(1, frame).data.subarray(8)], duration),
+        writer.writeFrame(track, [movie.sampleData(1, frame).subarray(8)], duration),
       ),
       fixture("film.mj2"),
     );

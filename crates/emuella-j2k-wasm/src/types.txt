@@ -999,14 +999,10 @@ export interface Mj2OtherDescription {
 
 export interface Mj2Sample {
   index: number;
-  /** The place of `data` in the file. */
+  /** The place in the file of the bytes that `sampleData` gives. */
   offset: number;
-  /**
-   * The audio, or for a frame the box or two boxes that hold its codestreams.
-   * A box starts with its length and type, 8 bytes as a rule. `decode` takes
-   * what is inside, after the `prefix` of the description.
-   */
-  data: Uint8Array<ArrayBuffer>;
+  /** How many bytes there are. */
+  length: number;
   /** The index of its description. */
   description: number;
   /** In units of the track, as are the other times. */

@@ -299,7 +299,8 @@ try {
 | --- | --- | --- |
 | `info` | `Mj2Movie::read` | the brands, `timescale`, `duration`, dates, `rate`, `volume` and `matrix`, and the `tracks` |
 | `track(id)` | `Mj2Movie::track` | one of the tracks: its `edits`, `timescale`, `sampleCount` and `media`, with the `descriptions` of its samples, and the rest that a track has |
-| `sample(track, index)` | `Mj2Track::sample` | the `data` of a sample, its `offset` in the file, `description`, `duration`, `decodeTime` and `compositionTime` |
+| `sample(track, index)` | `Mj2Track::sample` | the `offset` and `length` of a sample in the file, its `description`, `duration`, `decodeTime` and `compositionTime` |
+| `sampleData(track, first, count)` | `Mj2Track::samples_from` | the bytes of `count` samples from `first` on, one after another, or of that one without a `count` |
 | `sampleAt(track, time, timescale)` | `Mj2Track::sample_at` | the `sample` that the movie shows at `time / timescale` seconds, with the `edit` and the `mediaTime` that lead to it, or `null` where the track shows nothing |
 | `decode(track, index, options)` | `Mj2Track::frame` and `Mj2Frame::decode_partial`, `decode` or `decode_rendered_partial` | a frame, as `Decoder.decode` gives an image |
 | `decodeRgba(track, index, options)` | the same | the frame as [canvas pixels](#canvas-pixels) |
@@ -308,9 +309,13 @@ try {
 A track is named by its `id`, and a sample by its place from 0. The names and the
 units are those of the [command line](command-line.md#what-info---mj2-tells) in
 camel case, except that a description has the bytes of its `jp2Header` and
-`prefix` and not their number. The `data` of an audio sample is the audio as it
-is in the file. That of a frame is the box, or two boxes for two fields, with its
-codestream in it, so give a frame to `decode` and not its `data` to a `Decoder`.
+`prefix` and not their number.
+
+A sample of audio is one value of each channel, so take many of them in one call.
+`sampleData` gives them as they are in the file. The bytes of a frame are the box,
+or two boxes for two fields, with its codestream in it, so give a frame to
+`decode` and not its bytes to a `Decoder`. Samples of a file may share their
+bytes, so `sampleData` refuses to give more bytes than the whole file has.
 
 `decode` and `decodeRgba` take the [options of a decoder](#options), and
 `picture`: `"frame"`, the default, or one field of a frame that has two, as
@@ -674,8 +679,9 @@ fixtures of the Python binding are its inputs.
   was skipped.
 - `tests/example.mjs` runs the example's worker and server in Node.
 - `tests/memory.mjs` shows that memory does not grow over repeated calls, nor
-  with the length of a movie that is written. It leaves the module little memory and accepts only a right result or an error,
-  and a build with the `fault-injection` feature panics to show what follows.
+  with the length of a movie that is written. It leaves the module little
+  memory and accepts only a right result or an error, and a build with the
+  `fault-injection` feature panics to show what follows.
 
 No test here runs a browser. The example was tried by hand in headless
 Chromium 151: it encoded a picture with opacity to JP2 and JPH, with and

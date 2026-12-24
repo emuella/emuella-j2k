@@ -105,6 +105,7 @@ const everyCall = (codec, decoder, jpx, frames, movie, writer) => [
         () => movie.info,
         () => movie.track(1),
         () => movie.sample(1, 0),
+        () => movie.sampleData(1, 0),
         () => movie.sampleAt(1, 0, 1),
         () => movie.decode(1, 0),
         () => movie.decodeRgba(1, 0),

@@ -24,6 +24,11 @@ function withMovie(bytes, use) {
 
 const refused = ({ name, feature = null, message }) => ({ error: name, feature, message });
 
+const same = (given, expected) => {
+  assert.ok(given instanceof Uint8Array);
+  assert.ok(Buffer.from(given).equals(Buffer.from(expected)));
+};
+
 /** What `call` gives, as the answers have it. */
 function outcome(call, describe) {
   let given;
@@ -103,9 +108,10 @@ await run({
           for (const { index, answer } of samples) {
             const given = outcome(
               () => movie.sample(id, index),
-              ({ data, ...sample }) => {
-                assert.deepEqual(data, bytes.slice(sample.offset, sample.offset + data.length));
-                return { ...sample, length: data.length };
+              (sample) => {
+                const data = bytes.subarray(sample.offset, sample.offset + sample.length);
+                same(movie.sampleData(id, index), data);
+                return sample;
               },
             );
             assert.deepEqual(given, answer, `${file} ${id} ${index}`);
@@ -113,6 +119,72 @@ await run({
         }
       });
     }
+  },
+
+  "the bytes of many samples are those of each"() {
+    for (const { file, tracks } of movies) {
+      withMovie(fixture(file), (movie) => {
+        for (const { id } of tracks) {
+          const { sampleCount } = movie.track(id);
+          if (sampleCount === null) {
+            assertThrows(() => movie.sampleData(id, 0), "UnsupportedError", "input_format");
+            continue;
+          }
+          const each = [];
+          for (let index = 0; index < sampleCount; index += 1) {
+            each.push(movie.sampleData(id, index, null));
+          }
+          same(movie.sampleData(id, 0, sampleCount), Buffer.concat(each));
+          same(movie.sampleData(id, 1, sampleCount - 1), Buffer.concat(each.slice(1)));
+          same(movie.sampleData(id, sampleCount, 0), new Uint8Array(0));
+          for (const [first, count] of [
+            [sampleCount, undefined],
+            [1, sampleCount],
+            [1, 2 ** 32 - 1],
+            [2 ** 32 - 1, 2n ** 32n - 1n],
+          ]) {
+            assert.equal(
+              invalid(() => movie.sampleData(id, first, count)).message,
+              `${count ?? 1} samples from ${first} are not in a track of ${sampleCount}`,
+            );
+          }
+        }
+      });
+    }
+  },
+
+  "samples that share their bytes do not make more of them than the file has"() {
+    const writer = new codec.Mj2Writer({ timescale: 1 });
+    const video = writer.addVideoTrack({ timescale: 1, color: "grayscale" });
+    const image = { width: 1, height: 1, components: [Uint8Array.of(7)] };
+    const start = writer.encodeFrame(video, image, 1);
+    const track = writer.addAudioTrack({
+      encoding: "offset_binary",
+      channels: 1,
+      bitsPerSample: 8,
+      sampleRate: 8000,
+    });
+    const sound = Uint8Array.from({ length: 4000 }, (_, index) => index % 251);
+    const parts = Array.from({ length: 40 }, () => writer.writeAudio(track, sound));
+    const end = Buffer.from(writer.finish());
+    writer.free();
+    // Every chunk becomes the first, and the bytes of the others go.
+    const apart = parts[1].length;
+    const first = start.length + parts[0].length - sound.length;
+    const table = Buffer.alloc(4 * parts.length);
+    parts.forEach((_, index) => table.writeUInt32BE(first + index * apart, 4 * index));
+    const at = end.indexOf(table);
+    assert.ok(at > 0);
+    parts.forEach((_, index) => end.writeUInt32BE(first, at + 4 * index));
+    const file = Buffer.concat([start, parts[0], end]);
+    withMovie(file, (movie) => {
+      const both = [...sound.subarray(2), ...sound.subarray(0, 2)];
+      same(movie.sampleData(track, 2, sound.length), both);
+      assertThrows(
+        () => movie.sampleData(track, 0, parts.length * sound.length),
+        "ResourceLimitError",
+      );
+    });
   },
 
   "a time gives what the facade shows there"() {
@@ -209,6 +281,7 @@ await run({
         () => movie.track(4),
         () => movie.track(0),
         () => movie.sample(4, 0),
+        () => movie.sampleData(4, 0),
         () => movie.sampleAt(4, 0, 1),
         () => movie.decode(4, 0),
         () => movie.decodeRgba(4, 0),
@@ -220,7 +293,10 @@ await run({
       }
       assert.match(thrown(() => movie.decode(2, 0)).message, /./);
       assertThrows(() => movie.decode(1, 0, { maxOutputSamples: 100 }), "ResourceLimitError");
-      assert.equal(movie.sample(1, 2n ** 32n - 1n), null);
+      assert.equal(
+        invalid(() => movie.sample(1, 2n ** 32n - 1n)).message,
+        "the track has no sample of this number",
+      );
     });
     assertThrows(() => new codec.Mj2Movie(fixture("container-rgb.jp2")), "InvalidInputError");
     assertThrows(() => new codec.Decoder(fixture("film.mj2")), "UnsupportedError", "input_format");
@@ -234,6 +310,9 @@ await run({
           () => movie.track(value),
           () => movie.sample(value, 0),
           () => movie.sample(1, value),
+          () => movie.sampleData(value, 0),
+          () => movie.sampleData(1, value),
+          () => movie.sampleData(1, 0, value ?? -1),
           () => movie.sampleAt(value, 0, 600),
           () => movie.sampleAt(1, 0, value),
           () => movie.decode(value, 0),
@@ -266,10 +345,10 @@ await run({
   "the movie is a copy, and what it gives is the caller's"() {
     const bytes = fixture("film.mj2");
     const movie = new codec.Mj2Movie(bytes);
-    const first = movie.sample(1, 0).data;
+    const first = movie.sampleData(1, 0);
     const kept = first.slice();
     bytes.fill(0);
-    assert.deepEqual(movie.sample(1, 0).data, kept);
+    assert.deepEqual(movie.sampleData(1, 0), kept);
     const info = movie.info;
     movie.free();
     assert.deepEqual(first, kept);

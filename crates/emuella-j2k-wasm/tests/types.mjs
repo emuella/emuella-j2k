@@ -145,6 +145,10 @@ export function watching(/** @type {ArrayBuffer} */ data) {
   }
   // @ts-expect-error: a misspelt picture
   movie.decode(1, 0, { picture: "top" });
+  /** @type {Uint8Array<ArrayBuffer>} */
+  const _sound = movie.sampleData(2, 0n, movie.track(2).sampleCount);
+  // @ts-expect-error: a sample has no bytes of its own
+  movie.sample(1, 0).data;
   // @ts-expect-error: no number of a frame
   movie.decode(1);
   return movie.decode(1, 0, { picture: "top_field", mode: "rendered", reduce: 1 }).planes;

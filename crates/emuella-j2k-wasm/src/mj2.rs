@@ -7,7 +7,7 @@
 
 mod describe;
 
-use emuella_j2k::{Image, Mj2Movie as Movie, Mj2Picture, Mj2Track};
+use emuella_j2k::{Image, J2kError, Mj2Movie as Movie, Mj2Picture, Mj2Track};
 use wasm_bindgen::prelude::*;
 
 use crate::description::or_null;
@@ -17,6 +17,25 @@ use crate::options::Request;
 use crate::{guard, input, output};
 
 const PICTURE: &[&str] = &["picture"];
+const NO_SAMPLE: &str = "the track has no sample of this number";
+
+/// How many bytes `samples` have together, which is refused above `maximum`.
+fn length_within<'a>(
+    mut samples: impl Iterator<Item = &'a [u8]>,
+    maximum: usize,
+) -> Result<usize, JsValue> {
+    samples.try_fold(0, |length: usize, sample| {
+        let length = length.saturating_add(sample.len());
+        if length > maximum {
+            return Err(codec(J2kError::LimitExceeded {
+                limit: "mj2_sample_bytes",
+                requested: length as u64,
+                maximum: maximum as u64,
+            }));
+        }
+        Ok(length)
+    })
+}
 
 /// A Motion JPEG 2000 file: any file whose File Type box lists `mjp2`.
 ///
@@ -114,9 +133,9 @@ impl Mj2Movie {
         self.with_track(narrow("id", &id)?, describe::track)
     }
 
-    /// A sample of a track, counted from 0 in decoding order, or `null` past
-    /// the last: the bytes of a frame, or one value of each audio channel.
-    #[wasm_bindgen(unchecked_return_type = "Mj2Sample | null")]
+    /// Where a sample of a track is in the file, how many bytes it has and when
+    /// it is decoded and shown. Samples count from 0 in decoding order.
+    #[wasm_bindgen(unchecked_return_type = "Mj2Sample")]
     pub fn sample(
         &self,
         #[wasm_bindgen(unchecked_param_type = "Integer")] track: JsValue,
@@ -126,7 +145,43 @@ impl Mj2Movie {
         let (track, index) = (narrow("track", &track)?, narrow("index", &index)?);
         self.with_track(track, |track| {
             let sample = track.sample(index).map_err(codec)?;
-            or_null(sample.as_ref(), describe::sample)
+            describe::sample(&sample.ok_or_else(|| invalid(NO_SAMPLE))?)
+        })
+    }
+
+    /// The bytes of `count` samples of a track from sample `first` on, or of
+    /// that one, one after another: values of audio, or the boxes of a frame.
+    /// Samples that have more bytes together than the file, which share some,
+    /// are refused.
+    #[wasm_bindgen(js_name = sampleData, unchecked_return_type = "Uint8Array<ArrayBuffer>")]
+    pub fn sample_data(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "Integer")] track: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "Integer")] first: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "Integer | null")] count: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        guard::check()?;
+        let (track, first) = (narrow("track", &track)?, narrow("first", &first)?);
+        let count: u32 = if count.is_undefined() || count.is_null() {
+            1
+        } else {
+            narrow("count", &count)?
+        };
+        self.with_track(track, |track| {
+            let samples = track.samples_from(first).map_err(codec)?;
+            let length = track.sample_count().unwrap_or(0);
+            if length.checked_sub(first).is_none_or(|left| count > left) {
+                return Err(invalid(&format!(
+                    "{count} samples from {first} are not in a track of {length}"
+                )));
+            }
+            let samples = samples.take(count as usize);
+            let length = length_within(samples.clone().map(|one| one.data), self.bytes.len())?;
+            let places = samples.map(|one| {
+                let start = one.offset as usize;
+                start..start + one.data.len()
+            });
+            output::joined(&self.bytes, places, length)
         })
     }
 

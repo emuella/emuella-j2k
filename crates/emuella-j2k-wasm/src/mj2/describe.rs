@@ -241,7 +241,7 @@ pub(super) fn sample(one: &Mj2Sample<'_>) -> Result<JsValue, JsValue> {
     Ok(object(&[
         ("index", one.index.into()),
         ("offset", number(one.offset)),
-        ("data", bytes(one.data)?),
+        ("length", number(one.data.len() as u64)),
         ("description", number(one.description as u64)),
         ("decodeTime", number(one.decode_time)),
         ("duration", one.duration.into()),

@@ -64,7 +64,12 @@ fn track(track: &Mj2Track<'_>) -> Value {
     // The first few, the last, and one that there is not.
     let samples = [0, 1, 2, last, last + 1].map(|index| {
         let answer = match track.sample(index) {
-            Ok(sample) => json!(sample.map(|sample| json!({
+            Ok(None) => json!({
+                "error": "InvalidArgumentError",
+                "feature": null,
+                "message": "the track has no sample of this number",
+            }),
+            Ok(Some(sample)) => json!({
                 "index": sample.index,
                 "offset": sample.offset,
                 "length": sample.data.len(),
@@ -72,7 +77,7 @@ fn track(track: &Mj2Track<'_>) -> Value {
                 "decodeTime": sample.decode_time,
                 "duration": sample.duration,
                 "compositionTime": sample.composition_time,
-            }))),
+            }),
             Err(error) => refusal(&error),
         };
         json!({"index": index, "answer": answer})
