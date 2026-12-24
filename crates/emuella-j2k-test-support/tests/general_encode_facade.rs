@@ -6,10 +6,11 @@ use std::sync::atomic::AtomicBool;
 
 use emuella_j2k::{
     ColorModel, ComponentLayout, DecodeMode, DecodeOptions, FileColor, FileFormat,
-    FileWriteOptions, GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeComment,
-    GeneralEncodeComponent, GeneralEncodeComponentCollection, GeneralEncodeComponentStage,
-    GeneralEncodeControl, GeneralEncodeDcOffsets, GeneralEncodeDeadzone,
-    GeneralEncodeDecomposition, GeneralEncodeFrameRate, GeneralEncodeHtPasses, GeneralEncodeImage,
+    FileWriteOptions, GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeBypassStart,
+    GeneralEncodeCodeBlockStyle, GeneralEncodeComment, GeneralEncodeComponent,
+    GeneralEncodeComponentCollection, GeneralEncodeComponentStage, GeneralEncodeControl,
+    GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeDecomposition,
+    GeneralEncodeFrameRate, GeneralEncodeHtPasses, GeneralEncodeImage,
     GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
     GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
     GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
@@ -735,6 +736,19 @@ fn part_2_extensions_are_declared_as_they_are_used() {
             assert_eq!(decoded(&codestream).len(), 1);
         }
     }
+
+    // A bypass start needs classic code-blocks. Rsiz has no bit for it.
+    let bypass =
+        GeneralEncodeOptions::default().with_code_block_style(GeneralEncodeCodeBlockStyle::BYPASS);
+    let start = none.with_bypass_start(GeneralEncodeBypassStart::FourthBitplane);
+    let markers = GeneralEncodeMarkers::default().with_part2(start);
+    let codestream = encode_general_with(&image, &bypass, &markers, &Default::default()).unwrap();
+    let info = inspect(&codestream, &InspectOptions::default()).unwrap();
+    let found = info.codestream.unwrap().part2.unwrap();
+    assert_eq!(found.declared, []);
+    assert_eq!(found.used, [Part2Extension::BlockCoderExtensions]);
+    let plain = encode_general_with(&image, &bypass, &Default::default(), &Default::default());
+    assert_eq!(decoded(&codestream), decoded(&plain.unwrap()));
 }
 
 /// No file of Part 1 or 15 takes an extension, and targets take only offsets.
@@ -772,6 +786,25 @@ fn part_2_is_refused_where_it_has_no_place() {
         );
         assert_eq!(output, [7]);
         let codestream = encode_general_with(&image, &options, &shifted, &control).unwrap();
+        assert!(matches!(
+            wrap_codestream(&codestream, &file),
+            Err(J2kError::Unsupported { .. })
+        ));
+    }
+
+    // Nor has a file place for a bypass start, whose codestream has a CAP
+    // marker segment and none of the bits of Rsiz for one extension.
+    let bypass = options.with_code_block_style(GeneralEncodeCodeBlockStyle::BYPASS);
+    let start =
+        GeneralEncodePart2::default().with_bypass_start(GeneralEncodeBypassStart::SecondBitplane);
+    let start = none.with_part2(start);
+    let codestream = encode_general_with(&image, &bypass, &start, &control).unwrap();
+    for format in [FileFormat::Jp2, FileFormat::Jph] {
+        let file = FileWriteOptions::new(format, FileColor::Grayscale);
+        refused(
+            encode_general_file(&image, &bypass, &start, &control, &file).map(drop),
+            "part2",
+        );
         assert!(matches!(
             wrap_codestream(&codestream, &file),
             Err(J2kError::Unsupported { .. })

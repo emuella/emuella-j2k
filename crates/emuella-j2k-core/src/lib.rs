@@ -74,12 +74,12 @@ pub use file_writer::{
     encode_general_file_into, read_file_metadata, wrap_codestream, wrap_codestream_into,
 };
 pub use general_encode::{
-    GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeComponentCollection,
-    GeneralEncodeComponentStage, GeneralEncodeControl, GeneralEncodeDcOffsets,
-    GeneralEncodeDeadzone, GeneralEncodeDecomposition, GeneralEncodeDecorrelation,
-    GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses, GeneralEncodeImage,
-    GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
+    GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeBypassStart,
+    GeneralEncodeCodeBlockStyle, GeneralEncodeCoding, GeneralEncodeComment, GeneralEncodeComponent,
+    GeneralEncodeComponentCollection, GeneralEncodeComponentStage, GeneralEncodeControl,
+    GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeDecomposition,
+    GeneralEncodeDecorrelation, GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
     GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
     GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
     GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeRegion,

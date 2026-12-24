@@ -146,7 +146,11 @@ The C ABI and the Python binding decode one such codestream and must match the
 Rust facade.
 
 What remains unproved is agreement with an independent implementation: no
-optional corpus codestream uses this extension.
+optional corpus codestream uses this extension. The installed OpenJPH 0.32, run
+on codestreams that this project [encoded](part2-encoding.md#evidence), takes the
+lifting steps in the order of the ATK marker segment. This project starts with
+the last of them, as G.2.2.2 (page 98) does. With the steps written in the
+opposite order four such kernels came back exactly or within the steps.
 
 ## References
 

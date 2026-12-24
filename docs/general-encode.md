@@ -161,7 +161,7 @@ cost bit-planes.
 | Packet headers | In the bit stream, or all in PPM or all in PPT marker segments |
 | Comments | Any number of 1 to 65531 bytes, binary or ISO/IEC 8859-15, in the main header |
 | Region of interest | Maximum shift, of any samples of any component, in the main header; at most 15 magnitude bit-planes in each sub-band of that component |
-| Extensions of Part 2 | [Point transforms, component stages of arrays, DC offsets, deadzones, trellis coded quantisation, arbitrary decomposition and symmetric kernels](part2-encoding.md) |
+| Extensions of Part 2 | [Point transforms, component stages of arrays, DC offsets, deadzones, trellis coded quantisation, arbitrary decomposition, symmetric kernels and the bypass start](part2-encoding.md) |
 | Layers | 1 to 65535, each by the number of coding passes it holds, by size or by quality, over code-blocks of any kind |
 
 The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
@@ -228,7 +228,7 @@ its own in the packet header (B.10.7.2, page 93):
 | Styles | Segments of a code-block |
 |---|---|
 | Neither bypass nor termination on each pass | One |
-| Bypass | The first ten passes, then by turns a raw significance and refinement pair and a cleanup pass |
+| Bypass | The first ten passes, then by turns a raw significance and refinement pair and a cleanup pass. A [bypass start](part2-encoding.md#bypass-start) of Part 2 shortens the first |
 | Termination on each pass, with or without bypass | One for each pass |
 
 A raw pass that has nothing to say leaves a segment of no bytes. Raw bits fill

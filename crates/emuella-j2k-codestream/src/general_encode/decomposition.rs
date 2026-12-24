@@ -965,6 +965,16 @@ impl<'e> Shapes<'e> {
                     filter
                 }
             };
+            // The inverse of a reversible kernel passes the integers that its
+            // forward direction did, so nothing of it can overflow.
+            let is_real = own.kernel.is_some_and(|kernel| !kernel.is_reversible());
+            if is_real && !shape.filter.is_bounded(&shape.bands) {
+                return Err(GeneralEncodeError::InvalidParameter {
+                    parameter: "kernel",
+                    component: Some(*index),
+                    message: "the lifting steps and the scale of a kernel must not make numbers far beyond the samples",
+                });
+            }
             shape.excess = shape
                 .bands
                 .iter()

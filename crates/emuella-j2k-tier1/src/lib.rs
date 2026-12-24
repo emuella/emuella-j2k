@@ -1389,6 +1389,7 @@ pub fn encode_baseline_code_block_with_scratch(
             width,
             Some(max_magnitude),
             spec,
+            CodeBlockStyle::from_bits(spec.code_block_style),
             output,
             PassLengths::None,
             &mut scratch.packed,
@@ -1453,6 +1454,7 @@ pub fn encode_baseline_code_block_segments_with_scratch(
             width,
             Some(max_magnitude),
             spec,
+            CodeBlockStyle::from_bits(spec.code_block_style),
             output,
             PassLengths::Segments(segment_byte_lengths),
             &mut scratch.packed,
@@ -1470,59 +1472,60 @@ pub fn encode_baseline_code_block_segments_with_scratch(
     )
 }
 
-/// [`encode_baseline_code_block_segments_with_scratch`] with the arithmetic
-/// coding bypass of a style that selects it starting in the `bitplane`th
-/// significant bit-plane (ISO/IEC 15444-2:2021 Annex P). See
+/// What [`encode_code_block_with_bypass_from`] tells of the coding passes,
+/// each as the function of the ordinary bypass does.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum CodeBlockEncodeDetail<'a> {
+    /// [`encode_baseline_code_block_segments_with_strided_scratch`].
+    Segments(&'a mut Vec<usize>),
+    /// [`encode_baseline_code_block_passes_with_strided_scratch`], and the most
+    /// passes to code.
+    Passes(&'a mut Vec<CodeBlockEncodePass>, u16),
+    /// [`encode_baseline_code_block_cuts_with_strided_scratch`].
+    Cuts(&'a mut Vec<CodeBlockEncodeCut>),
+}
+
+/// Encode a strided block with the arithmetic coding bypass of a style that
+/// selects it starting in the `bitplane`th significant bit-plane (ISO/IEC
+/// 15444-2:2021 Annex P), which is the fifth in Part 1. See
 /// [`CodeBlockStyle::with_bypass_from_bitplane`].
 #[doc(hidden)]
-pub fn encode_code_block_segments_with_bypass_from(
+pub fn encode_code_block_with_bypass_from(
     coefficients: &[i32],
+    row_stride: usize,
     spec: CodeBlockEncodeSpec,
     bitplane: u8,
     output: &mut Vec<u8>,
-    segment_byte_lengths: &mut Vec<usize>,
+    detail: CodeBlockEncodeDetail<'_>,
     scratch: &mut CodeBlockEncodeScratch,
 ) -> Result<CodeBlockEncode> {
-    #[cfg(test)]
-    scratch.begin_trace();
-    segment_byte_lengths.clear();
-    spec.validate()?;
     let style = CodeBlockStyle::from_bits(spec.code_block_style)
         .with_bypass_from_bitplane(bitplane)
         .ok_or(Tier1Error::MalformedBitstream {
             reason: "the bypass starts in the second to the fifth significant bit-plane",
         })?;
-    let required = spec.dimensions.coefficient_count();
-    let coefficients =
-        coefficients
-            .get(..required)
-            .ok_or(Tier1Error::CoefficientBufferTooSmall {
-                required,
-                actual: coefficients.len(),
-            })?;
-    let max_magnitude = coefficients
-        .iter()
-        .map(|coefficient| coefficient.unsigned_abs())
-        .max()
-        .unwrap_or(0);
-    if max_magnitude == 0 {
-        return Ok(CodeBlockEncode {
-            pass_count: 0,
-            included: false,
-            missing_bitplanes: spec.available_bitplanes,
-            byte_len: 0,
-        });
-    }
-    let width = usize::from(spec.dimensions.width());
-    let height = usize::from(spec.dimensions.height());
-    let mut ctx = scratch.prepare(width, height, spec.subband, coefficients);
-    encode_prepared_baseline_code_block(
-        &mut ctx,
-        max_magnitude,
+    let mut marks = Marks::default();
+    let lengths = match detail {
+        CodeBlockEncodeDetail::Segments(lengths) => {
+            lengths.clear();
+            PassLengths::Segments(lengths)
+        }
+        CodeBlockEncodeDetail::Passes(passes, most_passes) => {
+            PassLengths::passes(passes, &mut marks, most_passes)
+        }
+        CodeBlockEncodeDetail::Cuts(cuts) => {
+            PassLengths::cuts(cuts, output.len(), style.has_predictable_termination())
+        }
+    };
+    encode_strided(
+        coefficients,
+        row_stride,
         spec,
         style,
         output,
-        PassLengths::Segments(segment_byte_lengths),
+        lengths,
+        scratch,
     )
 }
 
@@ -1578,6 +1581,7 @@ pub fn encode_baseline_code_block_with_known_max_scratch(
             width,
             Some(max_magnitude),
             spec,
+            CodeBlockStyle::from_bits(spec.code_block_style),
             output,
             PassLengths::None,
             &mut scratch.packed,
@@ -1634,6 +1638,7 @@ pub fn encode_baseline_code_block_with_strided_scratch(
             row_stride,
             None,
             spec,
+            CodeBlockStyle::from_bits(spec.code_block_style),
             output,
             PassLengths::None,
             &mut scratch.packed,
@@ -1681,6 +1686,7 @@ pub fn encode_baseline_code_block_segments_with_strided_scratch(
         coefficients,
         row_stride,
         spec,
+        CodeBlockStyle::from_bits(spec.code_block_style),
         output,
         PassLengths::Segments(segment_byte_lengths),
         scratch,
@@ -1708,7 +1714,16 @@ pub fn encode_baseline_code_block_passes_with_strided_scratch(
 ) -> Result<CodeBlockEncode> {
     let mut marks = Marks::default();
     let lengths = PassLengths::passes(passes, &mut marks, most_passes);
-    encode_strided(coefficients, row_stride, spec, output, lengths, scratch)
+    let style = CodeBlockStyle::from_bits(spec.code_block_style);
+    encode_strided(
+        coefficients,
+        row_stride,
+        spec,
+        style,
+        output,
+        lengths,
+        scratch,
+    )
 }
 
 /// Encode every coding pass of a strided block and collect in `cuts` what
@@ -1725,16 +1740,24 @@ pub fn encode_baseline_code_block_cuts_with_strided_scratch(
     cuts: &mut Vec<CodeBlockEncodeCut>,
     scratch: &mut CodeBlockEncodeScratch,
 ) -> Result<CodeBlockEncode> {
-    let predictable =
-        CodeBlockStyle::from_bits(spec.code_block_style).has_predictable_termination();
-    let lengths = PassLengths::cuts(cuts, output.len(), predictable);
-    encode_strided(coefficients, row_stride, spec, output, lengths, scratch)
+    let style = CodeBlockStyle::from_bits(spec.code_block_style);
+    let lengths = PassLengths::cuts(cuts, output.len(), style.has_predictable_termination());
+    encode_strided(
+        coefficients,
+        row_stride,
+        spec,
+        style,
+        output,
+        lengths,
+        scratch,
+    )
 }
 
 fn encode_strided(
     coefficients: &[i32],
     row_stride: usize,
     spec: CodeBlockEncodeSpec,
+    style: CodeBlockStyle,
     output: &mut Vec<u8>,
     lengths: PassLengths<'_>,
     scratch: &mut CodeBlockEncodeScratch,
@@ -1770,6 +1793,7 @@ fn encode_strided(
             row_stride,
             None,
             spec,
+            style,
             output,
             lengths,
             &mut scratch.packed,
@@ -1786,7 +1810,6 @@ fn encode_strided(
         });
     }
 
-    let style = CodeBlockStyle::from_bits(spec.code_block_style);
     encode_prepared_baseline_code_block(&mut ctx, max_magnitude, spec, style, output, lengths)
 }
 

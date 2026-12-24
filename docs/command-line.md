@@ -159,6 +159,7 @@ emuella-j2k encode [options] INPUT... OUTPUT
 encoder](general-encode.md). Without options it loses nothing: `decode` gives
 back the samples of the picture. The options choose the same parameters as the
 library, whose page tells which combinations it takes. The others are refused.
+The [extensions of Part 2](part2-encoding.md) cannot be chosen here yet.
 
 ### Inputs
 

@@ -8,7 +8,8 @@ use core::sync::atomic::Ordering;
 
 use super::super::geometry::Orientation;
 use super::super::{
-    GeneralEncodeBlockCoder, GeneralEncodeHtPasses, GeneralEncodeMarkers, GeneralEncodeStep,
+    GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeComponentCollection,
+    GeneralEncodeComponentStage, GeneralEncodeHtPasses, GeneralEncodeMarkers, GeneralEncodeStep,
     Settings, check_grid, encode_with_markers, load_plane, parts, quantize, requirements, widen,
 };
 use super::*;
@@ -102,6 +103,124 @@ fn rsiz_declares_what_is_used() {
         // CAP names Part 15 alone: no bit of Ccap2 has a use here.
         assert_eq!(codestream[45..53], [0xff, 0x50, 0, 8, 0, 2, 0, 0]);
     }
+}
+
+/// Scod, SXcod, CAP and Rsiz of a bypass start (A.2.3, A.3.13 and Tables A.2,
+/// A.5 and A.11bis, pages 27 to 30 and 51), alone and beside precincts, Part 15
+/// and other extensions.
+#[test]
+fn bypass_starts_follow_annex_a() {
+    const BYPASS: u8 = 1;
+    let cap = [0xff, 0x50, 0, 8, 0x40, 0, 0, 0, 0x80, 0];
+    let bypass = one_level().with_code_block_style(GeneralEncodeCodeBlockStyle::BYPASS);
+    let of = |start| GeneralEncodePart2::default().with_bypass_start(start);
+    let components = [plane(8, false)];
+    for (start, code) in [
+        (GeneralEncodeBypassStart::SecondBitplane, 1),
+        (GeneralEncodeBypassStart::ThirdBitplane, 2),
+        (GeneralEncodeBypassStart::FourthBitplane, 3),
+    ] {
+        assert_eq!(of(start).bypass_from(), code + 1);
+        let codestream = encode(&components, &bypass, of(start)).unwrap();
+        assert_eq!(codestream[6..8], [0xc0, 0]);
+        let found = after_siz(&codestream, 1);
+        assert_eq!(found[..10], cap);
+        #[rustfmt::skip]
+        assert_eq!(found[10..26], [
+            0xff, 0x52, 0, 14, 0x20, 0, 0, 1, 0, 1, 4, 4, BYPASS, 1, 0, code,
+        ]);
+        assert_eq!(found[26..28], [0xff, 0x5c]);
+        // It is the end of the segment, after the sizes of precincts.
+        let mut precincts = [(15, 15); 33];
+        precincts[0] = (7, 8);
+        let options = bypass.with_precinct_exponents(precincts);
+        let codestream = encode(&components, &options, of(start)).unwrap();
+        #[rustfmt::skip]
+        assert_eq!(after_siz(&codestream, 1)[10..28], [
+            0xff, 0x52, 0, 16, 0x21, 0, 0, 1, 0, 1, 4, 4, BYPASS, 1, 0x87, 0xff, 0, code,
+        ]);
+    }
+
+    // A second component of HT code-blocks without the style, whose COC has no
+    // such field, in a codestream with DC offsets.
+    let ht = one_level()
+        .with_block_coder(GeneralEncodeBlockCoder::HighThroughput(
+            GeneralEncodeHtPasses::Cleanup,
+        ))
+        .coding();
+    let components = [components[0], components[0].with_coding(&ht)];
+    let part2 = of(GeneralEncodeBypassStart::FourthBitplane)
+        .with_dc_offsets(GeneralEncodeDcOffsets::Unsigned8(&[128, 128]));
+    let codestream = encode(&components, &bypass, part2).unwrap();
+    assert_eq!(codestream[6..8], [0xc0, 1]);
+    let found = after_siz(&codestream, 2);
+    // The bits of Pcap and the fields after it go by the number of the part.
+    assert_eq!(found[..10], [0xff, 0x50, 0, 10, 0x40, 2, 0, 0, 0x80, 0]);
+    // Both kinds of code-block, by component.
+    assert_eq!(found[10] & 0b1100_1000, 0b1000_0000);
+    assert_eq!(found[12..16], [0xff, 0x52, 0, 14]);
+    assert_eq!(found[16..28], [0x20, 0, 0, 1, 0, 1, 4, 4, BYPASS, 1, 0, 3]);
+    #[rustfmt::skip]
+    assert_eq!(found[37..48], [0xff, 0x53, 0, 9, 1, 0, 1, 4, 4, 0x40, 1]);
+
+    // Of a stage, the codestream's component has the style.
+    let quantized = GeneralEncodeQuantization::ScalarDerived(step(8, 0));
+    let components = [plane(8, false).with_quantization(quantized)];
+    let collections = [GeneralEncodeComponentCollection::new(&[0], &[0])];
+    let stages = [GeneralEncodeComponentStage::new(&collections)];
+    let part2 = of(GeneralEncodeBypassStart::SecondBitplane).with_component_stages(&stages);
+    let codestream = encode(&components, &bypass, part2).unwrap();
+    assert_eq!(codestream[6..8], [0xc1, 0]);
+    assert_eq!(
+        after_siz(&codestream, 1)[10..26],
+        [
+            0xff, 0x52, 0, 14, 0x20, 0, 0, 1, 2, 1, 4, 4, BYPASS, 0, 0, 1
+        ]
+    );
+}
+
+/// A start is refused where no code-block that the codestream has is one with a
+/// bypass.
+#[test]
+fn a_bypass_start_needs_a_bypass() {
+    let part2 =
+        GeneralEncodePart2::default().with_bypass_start(GeneralEncodeBypassStart::ThirdBitplane);
+    let refused = |components: &[GeneralEncodeComponent<'_>], options, part2| {
+        let error = encode(components, options, part2).unwrap_err();
+        matches!(
+            error,
+            GeneralEncodeError::InvalidParameter {
+                parameter: "bypass_start",
+                component: None,
+                ..
+            }
+        )
+    };
+    let plain = one_level();
+    let bypass = plain.with_code_block_style(GeneralEncodeCodeBlockStyle::BYPASS);
+    let own = bypass.coding();
+    let lossy = |component: GeneralEncodeComponent<'static>| {
+        component.with_quantization(GeneralEncodeQuantization::ScalarDerived(step(8, 0)))
+    };
+    let components = [lossy(plane(8, true)); 2];
+    assert!(refused(&components, &plain, part2));
+    let with_own = [components[0], components[1].with_coding(&own)];
+    assert!(encode(&with_own, &plain, part2).is_ok());
+    let ht = plain
+        .with_block_coder(GeneralEncodeBlockCoder::HighThroughput(
+            GeneralEncodeHtPasses::Refinement,
+        ))
+        .coding();
+    let none = components.map(|component| component.with_coding(&ht));
+    assert!(refused(&none, &bypass, part2));
+    // The codestream has the first of these alone.
+    let twice = [GeneralEncodeComponentCollection::new(&[0], &[0, 1])
+        .with_array(GeneralEncodeArray::Signed16(&[1, 1]))];
+    let twice = [GeneralEncodeComponentStage::new(&twice)];
+    let part2 = part2.with_component_stages(&twice);
+    assert!(refused(&with_own, &plain, part2));
+    let with_own = [with_own[1], with_own[0]];
+    assert!(encode(&with_own, &plain, part2).is_ok());
 }
 
 /// Adjustments of zero, and parameters that ask for nothing, leave a Part 1

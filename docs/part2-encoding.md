@@ -3,10 +3,9 @@
 Status: the [general encoder](general-encode.md) writes the non-linear point
 transforms, the irreversible array-based decorrelation of components, the
 variable DC offsets, the variable deadzones, the trellis coded quantisation, the
-arbitrary decomposition and the symmetric wavelet kernels of ISO/IEC
-15444-2:2021, as raw J2K and HTJ2K codestreams. They are implemented from the
-text and self-checked. The other extension of [the model](#the-model) is planned
-and not written yet.
+arbitrary decomposition, the symmetric wavelet kernels and the bypass start of
+ISO/IEC 15444-2:2021, as raw J2K and HTJ2K codestreams. They are implemented from
+the text and self-checked.
 
 An image encoded without them is as before: the codestream is one of Part 1 or
 Part 15, byte for byte what the encoder wrote before it knew Part 2.
@@ -16,7 +15,8 @@ revision `cfb91bb6371f797e23b4a589faa555746fef4be6`, unless Part 1 is named. The
 code is `general_encode/part2.rs` in `emuella-j2k-codestream`, with the
 component stages in `arrays.rs`, the arrays derived from an image in
 `decorrelation.rs`, the trellis in `trellis.rs`, the decompositions and kernels
-in `decomposition.rs` and their transform in `wavelet.rs` beside it.
+in `decomposition.rs` and their transform in `wavelet.rs` beside it. The raw
+passes are those of `emuella-j2k-tier1`.
 
 ## The model
 
@@ -28,7 +28,8 @@ defaults and no presets. One function outside the encoder, which a caller may us
 or not, [derives arrays from an image](#arrays-from-the-image).
 
 `GeneralEncodeMarkers::part2` is a `GeneralEncodePart2`. It is empty by default.
-Its fields hold what is said once for all components, such as DC offsets, and
+Its fields hold what is said once for all components, such as DC offsets and the
+bypass start, and
 `components` has one `GeneralEncodePart2Component` for each component, or none.
 Everything is borrowed from the caller. Every type is `#[non_exhaustive]` and
 built from a constructor or `Default` and `with_` methods, so a later extension
@@ -45,7 +46,7 @@ An encoder runs these steps. A step without an extension is that of Part 1.
 | 4. Wavelet transform | [Whole-sample symmetric kernels](#kernels) | Annex G | Written |
 | 5. Quantisation | Variable deadzone | Annex C | Written |
 | 5. Quantisation | Trellis coded quantisation | Annex D | Written |
-| 6. Code-blocks | Start of the arithmetic coding bypass | Annex P | Planned |
+| 6. Code-blocks | [Start of the arithmetic coding bypass](#bypass-start) | Annex P | Written |
 
 The steps are apart, and each extension replaces one. What crosses from one to
 the next is a plane with a depth and a sign:
@@ -55,11 +56,13 @@ the next is a plane with a depth and a sign:
 - The **coded** depth is what a point transform makes of it, and what SIZ
   declares. The component transform, step sizes, guard bits and weights for rate
   control go by the coded depth and never by the decoded one.
+  `GeneralEncodeStep::derived_for_size` takes it too, and its size is then in coded
+  values.
 - With component stages SIZ declares the components of the codestream, whose
   number and depths [follow from the arrays](#depths), and CBD the coded depths
   of the image's.
 
-Four rules hold for every extension, written or planned.
+Four rules hold for every extension.
 
 1. **Signalling follows use.** `Rsiz` has bit 15 and the bit of an extension
    only when the codestream uses it, and no Part 2 marker segment is written
@@ -127,6 +130,12 @@ A decoder applies `f` last. If it reconstructs a coded value `y` as one between
 both arguments kept within the coded range. An error of quantisation is
 therefore multiplied by the slope of the curve, which can be large near the end
 of a gamma curve, and the encoder does not choose steps to suit it.
+
+A sign-magnitude conversion of a signed component is not such an `f`: it jumps
+at zero, where the coded values just below stand for the lowest samples. An error
+that takes a coded value across zero changes the sample by up to the whole range.
+This is why that conversion suits samples that hold a sign and a magnitude, whose
+own value then errs no more than the coded one.
 
 ## DC offsets
 
@@ -199,7 +208,8 @@ bits, that holds everything that the arrays can make of samples of the image's
 depths, and does not depend on the samples. `general_encode_component_depths`
 tells the depths without encoding. A step (`GeneralEncodeStep`) is relative to
 the depth, so a caller who wants a step of one absolute size in every component
-adds the difference in depth to its exponent.
+adds the difference in depth to its exponent, or gives each of these depths to
+`GeneralEncodeStep::derived_for_size`.
 
 One value may be past the depth: where the highest that the arrays can make is
 just half the range, such as 128 in eight bits, whose highest is 127, it does
@@ -441,7 +451,8 @@ otherwise in 64 bits. The encoder computes in 64 bits, as for 9-7.
 
 G.2.1 (pages 96 and 97) ties the numbers of a kernel together: a constant image must
 leave the low-pass band at the same level. The encoder checks that as the decoder
-does. A reversible kernel must meet it exactly. For an irreversible one the gain
+does. A reversible kernel must meet it to one part in 10^9, which is for the
+rounding of the check. For an irreversible one the gain
 that its steps give may miss `K` by one part in 1,024. A kernel that does not meet
 it is refused, and never mended.
 
@@ -467,9 +478,10 @@ direction apart:
 The result holds away from the edges of a tile and leaves rounding out, as for Part
 1. Targets of size work with any decomposition and kernel. Targets of quality are
 refused where a reversible component has either, because the encoder's allowance for
-the decoder's rounding is measured for 5-3 alone. With quantisation, targets of
-quality on images of noise came out up to 0.6 dB better than asked, and never worse
-by more than the 0.05 dB that the tests allow.
+the decoder's rounding is measured for 5-3 alone. With quantisation, the test of
+targets of quality takes one textured image, on which it allows 0.3 dB less than was
+asked and 0.8 dB more. Other images can miss by more, as [for
+stages](#rate-control-with-stages).
 
 A kernel can also make coefficients that are larger than its samples. The encoder
 runs the forward steps the same way for the most that a coefficient of each sub-band
@@ -485,18 +497,64 @@ With every coding pass and without quantisation a component comes back exactly. 
 each coefficient errs by up to half a step, or by what the coding passes that are left
 out would have told, and a kernel passes that on as its synthesis filters do. Large
 coefficients magnify: the text allows a kernel that turns an error of one into
-thousands within a few levels. The encoder does not refuse such a kernel, since
+thousands within a few levels. The encoder does not refuse a reversible one, since
 nothing is lost where no pass is left out. But this decoder [refuses a
 codestream](part2-symmetric-kernels.md#refused-by-name) whose reversible synthesis
 leaves 32 bits, which can happen when layers leave out passes of samples of many bits
 under such a kernel. Another decoder may wrap.
 
+An irreversible kernel is refused where its numbers go so far beyond the samples that
+a decoder's arithmetic may not hold them. This one reconstructs components of up to 16
+bits in single precision. These are the bounds, which its synthesis keeps within the
+range of that:
+
+- One halving of the synthesis, at any step, makes at most 2^20 of coefficients of one.
+- The energy that a unit coefficient of any sub-band gives the image is at most 2^40 for
+  each sample that the coefficient covers.
+- No coefficient is over 2^62 times what the gain of its sub-band allows for samples of
+  the same size.
+
+They are the encoder's own and wide: a kernel within them can still turn an error of
+one into a million.
+
+## Bypass start
+
+`GeneralEncodePart2::bypass_start` moves the place where the code-block style
+`GeneralEncodeCodeBlockStyle::BYPASS` starts to write raw bits (Annex P, pages 402 and
+403). In Part 1 the significance propagation and magnitude refinement passes are raw
+from the fifth bit-plane of a code-block on, counted from the one with its most
+significant bit. `GeneralEncodeBypassStart` names the second, the third or the fourth
+instead. `None` is the place of Part 1, and then nothing of Part 2 is written.
+
+The codestream says it once, so it holds for every tile and every component whose
+code-blocks have the style. The style is the caller's, for each component. HT
+code-blocks cannot have it, and a start without any code-block to use it is refused.
+
+The segments of a code-block divide [as in Part 1](general-encode.md#code-block-styles),
+but for the first one, which has three passes fewer for each bit-plane that the start is
+earlier. What a start changes is bytes and time alone. The coefficients are those of the
+same passes without it, so the errors, the weights for rate control and the magnitude
+bit-planes stay, and layers of every kind go with it.
+
+Raw bits take less time and are not compressed, which costs bytes where the image has
+any order at that bit-plane. In bit-planes of noise it can save some, since the
+arithmetic coder has nothing to learn there. These are the sizes and times on a slope of
+12 bits with five bits of noise, 2,048 samples on each side, on one thread:
+
+| Start | Without quantisation | With it | Without it, each pass ended | Target of 1 MiB, without it |
+|---|---|---|---|---|
+| Fifth bit-plane, Part 1's | 2,897 kB, 93 ns a sample | 2,055 kB, 88 ns | 2,917 kB, 122 ns | 138 ns |
+| Fourth | 2,883 kB, 82 ns | 2,040 kB, 79 ns | 2,898 kB, 110 ns | 128 ns |
+| Third | 2,890 kB, 68 ns | 2,049 kB, 66 ns | 2,902 kB, 93 ns | 115 ns |
+| Second | 2,919 kB, 62 ns | 2,072 kB, 61 ns | 2,928 kB, 87 ns | 109 ns |
+
 ## Signalling
 
 | Field | Value |
 |---|---|
-| `Rsiz` (Table A.2, page 27) | Bit 15, with bit 0 for DC offsets, bit 1 for deadzones, bit 2 for a trellis, bit 5 for a decomposition, bit 7 for a kernel, bit 8 for component stages and bit 9 for point transforms. With HT code-blocks also bit 14, which goes with CAP |
-| CAP | As for Part 15 without extensions. Its Part 2 bits are for extensions that `Rsiz` has no bit for, and none here is. Bit 11 of `Ccap^15` is set where a tile-part header has a COC |
+| `Rsiz` (Table A.2, page 27) | Bit 15, with bit 0 for DC offsets, bit 1 for deadzones, bit 2 for a trellis, bit 5 for a decomposition, bit 7 for a kernel, bit 8 for component stages and bit 9 for point transforms. With a bypass start, which has no bit of its own, and with HT code-blocks also bit 14, which goes with CAP |
+| CAP (A.3.13, page 51) | With a bypass start: the bit of Part 2 in `Pcap` and `Ccap^2`, with its bit for the extensions of the block coder. With HT code-blocks: as for Part 15 without extensions, but for bit 11 of `Ccap^15`, which is set where a tile-part header has a COC. `Ccap^2` comes first |
+| Scod and SXcod in COD (Tables A.5 and A.11bis, pages 28 and 30) | With a bypass start: bit 5 of Scod, and SXcod with the start at the end of the segment, after any precinct sizes. COC has no such field |
 | SIZ depths | The coded ones, or with component stages those of the codestream's components, all signed |
 | SGcod (Table A.8, page 29) | 2 for its component transform, array-based, with component stages |
 | Levels in COD and COC (Tables A.7 and A.9, pages 28 to 30) | 128 plus the index of a DFS marker segment where first splits differ from those of Part 1. Otherwise their number |
@@ -543,6 +601,8 @@ though a tile must name its ADS itself.
 | `kernel` | Infinite or not a number, or a `K` of zero | The decoder divides by it |
 | `kernel` | A low-pass gain other than G.2.1 asks for | [Kernels](#kernels) |
 | `kernel` | More than 64 steps and coefficients together, or 254 kernels in an image | [Bounds](#bounds) |
+| `kernel` | An irreversible one with numbers far beyond the samples | [Errors of a kernel](#errors-of-a-kernel) |
+| `bypass_start` | Where no component of the codestream has code-blocks with a bypass | It would have no effect |
 | `region`, `deadzone`, `trellis`, `decomposition`, `kernel` | On a component that the codestream, with fewer than the image, does not have | It would have no effect |
 | `bits_per_sample` | A component of the codestream of more than 27 bits | [Depths](#depths) |
 | `dc_offsets` | A count other than that of the components, or more than one DCO marker segment holds | |
@@ -556,10 +616,10 @@ though a tile must name its ADS itself.
 | `point_transform` | A table that does not end above where it starts, with more values than there are coded ones, or with a value over its precision | Pages 48 and 149 |
 | `point_transform`, `bits_per_sample` | Depths outside the table above | |
 
-DC offsets and a trellis go with every kind of layer. A constant changes no
+DC offsets, a trellis and a bypass start go with every kind of layer. A constant changes no
 error, and the encoder counts errors in the coefficients of the shifted samples.
 Other than a trellis with a deadzone in one component, and DC offsets with
-component stages, all seven extensions go with one another and with everything
+component stages, all eight extensions go with one another and with everything
 else that the encoder writes: any tile grid, sampling, progression, tile-parts,
 either kind of code-block or both, layers by coding passes, regions of interest,
 and optional markers. A region is carried through the kernel and decomposition of
@@ -573,7 +633,8 @@ stages](part2-component-transforms.md#readings-of-the-text), for [DCO and the
 deadzone](part2-offsets-and-deadzones.md#readings-of-the-text), for [the
 trellis](part2-trellis-quantisation.md#readings-of-the-text), for
 [decompositions](part2-arbitrary-decomposition.md#readings-of-the-text), for
-[kernels](part2-symmetric-kernels.md#readings-of-the-text) and for [the marker
+[kernels](part2-symmetric-kernels.md#readings-of-the-text), for [the bypass
+start](part2-block-coder.md#readings-of-the-text) and for [the marker
 segments](part2-signalling.md#readings-of-the-text). These concern an
 encoder alone.
 
@@ -640,6 +701,16 @@ encoder already counts for the state of the block coder. Its work is the same fo
 every coefficient. The stop flag is read between code-blocks, of at most 4,096
 coefficients each.
 
+A bypass start takes no storage. The code-block styles bound the segments of a
+code-block as in Part 1, and the encoder has always counted storage for one segment for
+each coding pass.
+
+The storage of all the extensions, for the slope of [the bypass start](#bypass-start)
+with one tile, is little beside that of the samples and coefficients. Without
+quantisation the encoder counts 16.9 MB, and 17.2 MB with a kernel or a decomposition.
+With quantisation it counts 50.5 MB, and 50.8 MB with these. The other extensions add
+less than 0.1 MB there, and all of them together 0.3 MB.
+
 In a release build on one thread, on an image of 4 million equal samples that
 took 14 to 22 ns a sample without an extension:
 
@@ -679,7 +750,10 @@ are whole times and not additions, since the transform stands in the place of th
 
 The kernels at 39 and 41 ns do not make zeros of equal samples, so that classic
 code-blocks have more to code. On the noisy slope none took longer than Part 1's own
-by more than 3 ns.
+by more than 4 ns. A stage, a table, splits of both kinds, a kernel and a trellis
+together took 85 ns a sample there, against 92 ns without an extension and with the same
+steps, and 69 ns with a start at the second bit-plane too. The bits that are left to code
+decide it more than the extensions do.
 
 Without Part 2 parameters, an encoder with this code and one without it ran the
 same number of instructions to within 0.002% on four images of 18 million
@@ -689,8 +763,9 @@ no more than runs differ. The code of the component stages changed it by at most
 0.003%, and that of decompositions and kernels by at most
 0.007%. They wrote the same
 codestreams, or refused with the same errors, for 600,000 random images and options,
-when the trellis was added, when the component stages were, and when decompositions
-and kernels were.
+when the trellis was added, when the component stages were, when decompositions
+and kernels were, and when the bypass start was. That one changed the number of
+instructions by -0.5% to 0.0%.
 
 ## Evidence
 
@@ -723,6 +798,13 @@ and kernels were.
   range, in structures and kernels drawn at random, come back exactly without
   quantisation, and otherwise within what the synthesis filters make of the steps,
   which the tests compute apart from the encoder. The parameters are our own.
+  Irreversible kernels with factors from 1e-308 to 1e308, on flat images too, are
+  refused or give codestreams that decode.
+- **The bypass start.** `Rsiz`, CAP and COD are compared with bytes worked by hand from
+  the tables for each start, with precincts, HT code-blocks in another component,
+  offsets and stages. The bits of raw passes of a small code-block are worked by hand.
+  Every start comes back exactly with every combination of the other styles, from 1 bit
+  to 27, in one layer and in many. Targets of size and quality are met with each.
 - **Errors at the extremes.** Codestreams are decoded and every sample is held
   to the errors above, computed from the synthesis filters and from curves that
   the tests write anew in floating point. The images are noise, both ends of the
@@ -734,16 +816,18 @@ and kernels were.
   stages, and each sample is held to the errors of the codestream's components
   as the arrays weigh them, computed from the synthesis filters; with fine steps
   each comes back exactly.
-- **Together.** Decompositions and kernels pass beside the component transforms,
-  trellises, deadzones, offsets, point transforms, stages, regions, tiles and layers.
-  The other five extensions pass together, on components of unlike depth, sign and
-  sampling, with every block coder, progression and tile-part division,
-  tiles, layers by coding passes, regions, TLM, PLT and PPT.
+- **Together.** Images whose components draw their extensions, block coders, styles
+  and levels at random come back within what the steps, the synthesis filters, the
+  stages and the curves allow, or exactly without quantisation. Every pair of the
+  extensions and of the component transforms that the encoder admits comes up, under
+  tile grids, progressions, tile-parts, regions, layers of each kind and optional
+  markers.
 - **Resources.** The allocation test meters encodes with point transforms,
-  component stages, trellises, decompositions and kernels against the working bytes
-  that they count. Any number of threads gives the same bytes. Limits and the stop flag
-  are tested through the facade, and a fuzz target takes component stages, trellises,
-  decompositions and kernels.
+  component stages, trellises, decompositions, kernels and bypass starts against the
+  working bytes that they count. Any number of threads gives the same bytes. Limits and
+  the stop flag are tested through the facade. A fuzz target writes with all eight
+  extensions, reads what it wrote, and then damages it: a byte changed, the end cut off,
+  or bytes copied over others must give a decoded image or an error.
 
 This decoder and encoder share the function that evaluates a curve, so a round
 trip cannot show a misreading of it. The hand-worked values do that, and the
@@ -792,11 +876,14 @@ images show how it reads two of the marker segments:
   came back exactly or within the steps. As we write them it returned other samples
   without a warning.
 
+Of 24 small codestreams with raw passes, 18 had a bypass start. OpenJPEG refused the
+header of those and FFmpeg returned no image for them. Both read the other six. OpenJPH
+reads no classic code-blocks.
+
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision
-`cfb91bb6371f797e23b4a589faa555746fef4be6`: Annex A (PDF pages 27–52), Annex B
-(pages 53–54), Annex C (pages 55–56), Annex D (pages 57–63), Annex F (pages
-72–95), Annex G (pages 96–102), Annex J (pages
-130–138) and Annex K (pages 146–150). ISO/IEC 15444-1:2024, retrieval revision
-`34e5d1639b9f121807e620c001893ca9d2c8f977`: E.1 and G.1.
+ISO/IEC 15444-2:2021, retrieval revision `cfb91bb6371f797e23b4a589faa555746fef4be6`:
+Annex A (PDF pages 27–52), Annex B (pages 53–54), Annex C (pages 55–56), Annex D
+(pages 57–63), Annex F (pages 72–95), Annex G (pages 96–102), Annex J (pages 130–138),
+Annex K (pages 146–150) and Annex P (pages 402–403). ISO/IEC 15444-1:2024, retrieval
+revision `34e5d1639b9f121807e620c001893ca9d2c8f977`: E.1 and G.1.

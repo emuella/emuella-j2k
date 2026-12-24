@@ -70,11 +70,9 @@ use crate::ht::{
     encode_ht_cleanup_block, encode_ht_refinement_segment,
 };
 use crate::tier1::{
-    CodeBlockDimensions, CodeBlockDistortionScratch, CodeBlockEncodeCut, CodeBlockEncodePass,
-    CodeBlockEncodeScratch, CodeBlockEncodeSpec, Subband, Tier1Error,
-    encode_baseline_code_block_cuts_with_strided_scratch,
-    encode_baseline_code_block_passes_with_strided_scratch,
-    encode_baseline_code_block_segments_with_strided_scratch,
+    CodeBlockDimensions, CodeBlockDistortionScratch, CodeBlockEncodeCut, CodeBlockEncodeDetail,
+    CodeBlockEncodePass, CodeBlockEncodeScratch, CodeBlockEncodeSpec, Subband, Tier1Error,
+    encode_code_block_with_bypass_from,
 };
 use crate::transform::{
     ComponentSampleRange, Irreversible97Config, Irreversible97Edges, IrreversibleQuantizationStep,
@@ -108,8 +106,9 @@ pub use markers::{
     GeneralEncodeTileProgression, GeneralEncodeVolume, MAX_COMMENT_BYTES,
 };
 pub use part2::{
-    GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeGamma, GeneralEncodePart2,
-    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
+    GeneralEncodeBypassStart, GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeGamma,
+    GeneralEncodePart2, GeneralEncodePart2Component, GeneralEncodePointTable,
+    GeneralEncodePointTransform,
 };
 pub use region::GeneralEncodeRegion;
 
@@ -178,6 +177,11 @@ impl GeneralEncodeStep {
     /// The step for [`ScalarDerived`](GeneralEncodeQuantization::ScalarDerived)
     /// that is nearest to `size`, in sample values, for a component of
     /// `bits_per_sample` and `decomposition_levels`.
+    ///
+    /// `bits_per_sample` is the depth that is coded. A point transform may
+    /// change it, and component stages give the components of the codestream
+    /// depths of their own, which [`component_depths`] tells. `size` then is
+    /// in the values of those.
     ///
     /// `size` is that of the finest level before the gain of its sub-bands,
     /// which multiplies it by 2 or 4. Each coarser level has half the size of
@@ -337,11 +341,13 @@ impl GeneralEncodeCodeBlockStyle {
 
     /// Whether the codeword ends after a coding pass, counted from zero, that
     /// is not the block's last (Tables D.8 and D.9, PDF pages 124 and 125).
-    const fn terminates_after(self, pass: u8) -> bool {
+    /// A bypass starts in the bit-plane numbered `bypass_from`, counted from
+    /// one, which is the fifth in Part 1.
+    const fn terminates_after(self, pass: u8, bypass_from: u8) -> bool {
         // Pass 0 is a cleanup pass, and three passes make a bit-plane.
         let significance = pass % 3 == 1;
         self.contains(Self::TERMINATE_EACH_PASS)
-            || self.contains(Self::BYPASS) && pass >= 9 && !significance
+            || self.contains(Self::BYPASS) && pass / 3 + 2 >= bypass_from && !significance
     }
 }
 
@@ -2744,6 +2750,7 @@ impl Part<'_> {
                             rect,
                             bitplanes,
                             style: self.style,
+                            bypass_from: self.coded.bypass_from,
                             weight,
                         })
                 })
@@ -3076,6 +3083,8 @@ struct BlockToCode {
     rect: Rect,
     bitplanes: u8,
     style: GeneralEncodeCodeBlockStyle,
+    /// The bit-plane, counted from one, in which a bypass starts.
+    bypass_from: u8,
     weight: Option<rate::Weight>,
 }
 
@@ -3193,30 +3202,24 @@ impl BlockToCode {
         lengths.clear();
         ends.clear();
         if let Some(weight) = self.weight.filter(|_| coded.detail.has_cuts()) {
-            return rate::code(indices, spec, weight, workspace, coded);
+            return rate::code(indices, spec, self.bypass_from, weight, workspace, coded);
         }
-        let block = if let Detail::Passes(most_passes) = coded.detail {
+        let detail = if let Detail::Passes(most_passes) = coded.detail {
             reserve(ends, MOST_PASSES)?;
-            encode_baseline_code_block_passes_with_strided_scratch(
-                indices.values,
-                indices.stride,
-                spec,
-                most_passes.into(),
-                &mut coded.data,
-                ends,
-                &mut workspace.scratch,
-            )?
+            CodeBlockEncodeDetail::Passes(ends, most_passes.into())
         } else {
             reserve(lengths, MOST_PASSES)?;
-            encode_baseline_code_block_segments_with_strided_scratch(
-                indices.values,
-                indices.stride,
-                spec,
-                &mut coded.data,
-                lengths,
-                &mut workspace.scratch,
-            )?
+            CodeBlockEncodeDetail::Segments(lengths)
         };
+        let block = encode_code_block_with_bypass_from(
+            indices.values,
+            indices.stride,
+            spec,
+            self.bypass_from,
+            &mut coded.data,
+            detail,
+            &mut workspace.scratch,
+        )?;
         let passes = if block.included {
             u8::try_from(block.pass_count).map_err(|_| GeneralEncodeError::SizeOverflow)?
         } else {
@@ -3243,7 +3246,7 @@ impl BlockToCode {
         let whole = if by_pass { 0 } else { passes };
         for pass in 0..whole {
             segment_passes += 1;
-            if pass + 1 == passes || self.style.terminates_after(pass) {
+            if pass + 1 == passes || self.style.terminates_after(pass, self.bypass_from) {
                 let length = lengths.next().ok_or(SEGMENTS_DISAGREE)?;
                 coded.segments.push(Segment {
                     length: u32::try_from(*length).map_err(|_| GeneralEncodeError::SizeOverflow)?,
@@ -4191,14 +4194,19 @@ fn write_main_header(
 
     put_u16(output, SIZ);
     put_u16(output, 38 + 3 * count);
-    let capability = high_throughput_capability(image, options, markers);
+    let capabilities = [
+        markers.part2.extended_capability(),
+        high_throughput_capability(image, options, markers)
+            .map(|capability| (1 << (32 - 15), capability)),
+    ];
+    let mut capabilities = capabilities.iter().flatten().peekable();
     // Rsiz: no capability beyond Part 1, or that of a profile, or those that
     // CAP names, which no profile allows (Table A.10, PDF page 43), and those
     // of Part 2, which stand beside CAP but not beside a profile.
     let profile = options.profile.capability();
     put_u16(
         output,
-        capability.map_or(profile, |_| 0x4000)
+        capabilities.peek().map_or(profile, |_| 0x4000)
             | arrays
                 .map_or(markers.part2, |plan| plan.part2)
                 .capabilities(),
@@ -4225,19 +4233,28 @@ fn write_main_header(
         ]);
     }
 
-    if let Some(capability) = capability {
-        // A.5.2 (PDF pages 44 and 45): Part 15 alone, the fifteenth bit of
-        // Pcap from the top.
+    if capabilities.peek().is_some() {
+        // A.5.2 (PDF pages 44 and 45): a bit of Pcap for each part, the first
+        // at the top, and then what each says in that order.
         put_u16(output, CAP);
-        put_u16(output, 8);
-        put_u32(output, 1 << (32 - 15));
-        put_u16(output, capability);
+        put_u16(output, 6 + 2 * capabilities.clone().count() as u16);
+        put_u32(
+            output,
+            capabilities.clone().fold(0, |sum, (part, _)| sum | part),
+        );
+        capabilities.for_each(|(_, capability)| put_u16(output, *capability));
     }
 
     put_u16(output, COD);
-    put_u16(output, 7 + default_coding.marker_bytes());
+    let extended = markers.part2.extended_coding_style();
+    put_u16(
+        output,
+        7 + default_coding.marker_bytes() + extended.map_or(0, |_| 2),
+    );
     output.push(
         default_coding.style_bits()
+            // Table A.5 of Part 2 (PDF page 28).
+            | u8::from(extended.is_some()) << 5
             | u8::from(markers.start_of_packet) << 1
             | u8::from(markers.end_of_packet_header) << 2,
     );
@@ -4249,6 +4266,9 @@ fn write_main_header(
         None => options.component_transform.into(),
     });
     default_coding.put(output, false);
+    if let Some(extended) = extended {
+        put_u16(output, extended);
+    }
 
     put_u16(output, QCD);
     put_u16(output, 2 + default_quantization.marker_bytes());

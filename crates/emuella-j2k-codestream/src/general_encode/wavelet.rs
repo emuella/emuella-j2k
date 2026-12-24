@@ -31,6 +31,21 @@ use super::{
     Execution, GeneralEncodeError, MAX_DECOMPOSITION_LEVELS, Result, Store, reserve, to_usize,
 };
 
+/// What [`Filter::is_bounded`] admits is for a decoder that reconstructs
+/// components of up to 16 bits in single precision, as this project's does. A
+/// coefficient of those is below 2^29: 16 bits, six of gain and seven guard
+/// bits. All halvings but the last make at most 2^52 of one, by [`MOST_SPREAD`]
+/// over the 2^64 samples that it can cover, and the last one 2^20 in either
+/// direction. That is 2^121, which leaves 2^6 of the range for those that
+/// overlap.
+const MOST_GAIN: f64 = (1_u64 << 20) as f64;
+/// The most of the energy that a unit coefficient gives the samples, for each
+/// that it covers.
+const MOST_SPREAD: f64 = (1_u64 << 40) as f64;
+/// The most of [`Filter::excess`]. Guard bits make up for less than 2^7 of it,
+/// and no sample but zero has room for the rest.
+const MOST_EXCESS: f64 = (1_u64 << 62) as f64;
+
 /// Lines transformed together.
 pub(super) const LANES: usize = 16;
 /// The most halvings that a sub-band has of its own.
@@ -74,6 +89,9 @@ pub(super) struct Filter {
     factors: [f64; MAX_TERMS],
     /// K.
     scale: f64,
+    /// The most that one inverse halving makes, on its way too, of
+    /// coefficients of at most one.
+    gain: f64,
     /// By the halvings before a sub-band's own, and by its own.
     energies: [[f64; SEQUENCES]; MAX_DECOMPOSITION_LEVELS as usize + 1],
     /// The same for the most that a coefficient can be, up to [`FULL`]
@@ -101,6 +119,7 @@ impl Filter {
         whole: [0; MAX_TERMS],
         factors: [0.0; MAX_TERMS],
         scale: 1.0,
+        gain: 1.0,
         energies: [[1.0; SEQUENCES]; MAX_DECOMPOSITION_LEVELS as usize + 1],
         most: [[1.0; SEQUENCES]; FULL + 1],
     };
@@ -205,16 +224,22 @@ impl Filter {
     }
 
     /// What a unit low-pass coefficient at the middle of a line gives each
-    /// sample of it, or a unit high-pass one just after.
-    fn synthesis(&self, high: bool) -> [f64; LINE] {
+    /// sample of it, or a unit high-pass one just after. The second is the most
+    /// that all samples together have at any step.
+    fn synthesis(&self, high: bool) -> ([f64; LINE], f64) {
+        let sum = |line: &[f64; LINE]| line.iter().fold(0.0, |sum, sample| sum + sample.abs());
         let mut line = [0.0; LINE];
         line[MIDDLE + usize::from(high)] = if high { 1.0 / self.scale } else { self.scale };
+        let mut most = sum(&line);
         for lift in self.lifts().iter().rev() {
             for place in places(lift.odd, MIDDLE % 2 == 1, LINE) {
                 line[place] -= self.sum(lift, place, &line);
             }
+            // Not `f64::max`, which drops what is not a number.
+            let own = sum(&line);
+            most = if own <= most { most } else { own };
         }
-        line
+        (line, most)
     }
 
     /// The weighted sum of the neighbours of `place`, with nothing beyond the
@@ -258,8 +283,10 @@ impl Filter {
     fn find_energies(&mut self, execution: &Execution<'_>) -> Result<()> {
         // Waveforms of the filter do not overlap past this.
         let most = 2 * self.reach().max(1);
+        self.gain = 0.0;
         let filters = [false, true].map(|high| {
-            let line = self.synthesis(high);
+            let (line, gain) = self.synthesis(high);
+            self.gain += gain;
             core::array::from_fn::<f64, LINE, _>(|apart| {
                 line.iter()
                     .zip(&line[apart..])
@@ -382,6 +409,19 @@ impl Filter {
         // whose coefficients stay bounded.
         let growth = (at(full) / at(full - 1)).max(1.0);
         (full..finer).fold(at(finer.min(full)), |most, _| most * growth)
+    }
+
+    /// Whether arithmetic of single precision, which a decoder may use, holds
+    /// everything that the inverse makes of coefficients in these sub-bands,
+    /// and of errors in them. See `docs/part2-encoding.md`.
+    pub(super) fn is_bounded(&self, bands: &[SubBand]) -> bool {
+        self.gain <= MOST_GAIN
+            && bands.iter().all(|band| {
+                let halvings =
+                    band.across.finer + band.across.own + band.down.finer + band.down.own;
+                let spread = self.band_weight(band, 1.0) * negative_power_of_two(halvings);
+                spread <= MOST_SPREAD && self.excess(band) <= MOST_EXCESS
+            })
     }
 
     /// The most that a coefficient of the sub-band can be, by what its gain

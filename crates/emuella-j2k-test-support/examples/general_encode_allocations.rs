@@ -15,15 +15,15 @@
 mod allocation_meter;
 
 use emuella_j2k::{
-    GeneralEncodeArray, GeneralEncodeBlockCoder as Coder, GeneralEncodeCodeBlockStyle as Style,
-    GeneralEncodeComponent, GeneralEncodeComponentCollection, GeneralEncodeComponentStage,
-    GeneralEncodeControl, GeneralEncodeDecomposition, GeneralEncodeHtPasses as Passes,
-    GeneralEncodeImage, GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
-    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
-    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeSplit as Split, GeneralEncodeStep,
-    GeneralEncodeTileParts, J2kError, encode_general_into, encode_general_with,
-    general_encode_requirements,
+    GeneralEncodeArray, GeneralEncodeBlockCoder as Coder, GeneralEncodeBypassStart,
+    GeneralEncodeCodeBlockStyle as Style, GeneralEncodeComponent, GeneralEncodeComponentCollection,
+    GeneralEncodeComponentStage, GeneralEncodeControl, GeneralEncodeDecomposition,
+    GeneralEncodeHtPasses as Passes, GeneralEncodeImage, GeneralEncodeIrreversibleKernel,
+    GeneralEncodeKernel, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
+    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeQuantization,
+    GeneralEncodeRegion, GeneralEncodeSplit as Split, GeneralEncodeStep, GeneralEncodeTileParts,
+    J2kError, encode_general_into, encode_general_with, general_encode_requirements,
 };
 
 /// Words of an xorshift generator, cut to samples of `bits` in `bytes` each.
@@ -152,6 +152,10 @@ fn run() -> Result<u64, J2kError> {
     let deep_alone = [of.with_decomposition(deep); 3];
     let shaped = [of.with_decomposition(deep).with_kernel(kernel); 3];
     let across = [of.with_decomposition(across); 3];
+    let every_own = [of
+        .with_decomposition(deep)
+        .with_kernel(kernel)
+        .with_trellis(true); 3];
     let own = |own| GeneralEncodePart2::default().with_components(own);
     // Three planes are held at once here, and there the arrays of 120 small
     // ones take more than all else.
@@ -169,6 +173,10 @@ fn run() -> Result<u64, J2kError> {
         .with_array(GeneralEncodeArray::Float32(&large))];
     let mixed_many = [GeneralEncodeComponentStage::new(&mixed_many)];
     let widely_staged = GeneralEncodePart2::default().with_component_stages(&mixed_many);
+    // Two segments for each bit-plane but the first.
+    let start = GeneralEncodeBypassStart::SecondBitplane;
+    let raw = GeneralEncodePart2::default().with_bypass_start(start);
+    let bypass = base.with_code_block_style(Style::BYPASS);
     let mut spare = u64::MAX;
     println!("case,side,components,bits,required,counted,held,spare");
     let cases = [
@@ -406,6 +414,54 @@ fn run() -> Result<u64, J2kError> {
             derived,
             base.with_decomposition_levels(3).with_tile_size(96, 80),
             pointers.with_part2(own(&shaped)),
+        ),
+        (
+            "bypass start",
+            384,
+            1,
+            16,
+            reversible,
+            bypass,
+            none.with_part2(raw),
+        ),
+        (
+            "bypass start of one block",
+            64,
+            1,
+            27,
+            reversible,
+            bypass.with_decomposition_levels(0),
+            none.with_part2(raw),
+        ),
+        (
+            "bypass start, layers and least blocks",
+            128,
+            1,
+            16,
+            reversible,
+            bypass.with_code_block_exponents(2, 2),
+            pointers_to_layers.with_part2(raw),
+        ),
+        (
+            "bypass start, target sizes and least blocks",
+            128,
+            1,
+            16,
+            reversible,
+            bypass.with_code_block_exponents(2, 2),
+            sized.with_part2(raw),
+        ),
+        (
+            "every extension and target sizes",
+            192,
+            3,
+            16,
+            derived,
+            bypass.with_decomposition_levels(3).with_tile_size(96, 80),
+            sized.with_part2(
+                raw.with_components(&every_own)
+                    .with_component_stages(&mixed_three),
+            ),
         ),
         (
             "component stages",
