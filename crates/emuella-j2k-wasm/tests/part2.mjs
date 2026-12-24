@@ -59,7 +59,7 @@ const REAL = {
   scale: 1.0625,
   startsOdd: true,
 };
-const DEEPER = { splits: ["both", "both"], depths: [2, 1] };
+const DEEPER = { splits: ["both", "both"], depths: [1, 2] };
 
 const ALL = [0, 1, 2];
 const SQUARE = { inputs: ALL, outputs: ALL };
@@ -248,6 +248,14 @@ await run({
       ]);
       assert.deepEqual(formats, answer.components, name);
       assert.equal(hash(decoded.planes), answer.hash, name);
+      if (one.picture === "grey") {
+        const region = { x: 3, y: 2, width: 9, height: 5 };
+        const options = { mode: "rendered", region };
+        const part = withDecoder(codec, codestream, (decoder) => decoder.decode(options));
+        const row = (y) => decoded.planes[0].subarray(y * decoded.width + 3).subarray(0, 9);
+        const rows = [2, 3, 4, 5, 6].map(row);
+        same(part.planes[0], Buffer.concat(rows), name);
+      }
       const { workingBytes } = codec.encodeRequirements(...asked(one));
       assert.ok(workingBytes > 0, name);
     }

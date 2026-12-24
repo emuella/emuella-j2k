@@ -86,7 +86,8 @@ JPX file; those marked * also after --component of that one alone:
                                unsigned-8, signed-16, float-32 or float-64
   --deadzone N|N,...         * quantise to zero below 1 - N/32768 steps, with one N
                                for every sub-band or one for each
-  --trellis on|off           * choose the least costly of near quantiser indices
+  --trellis on|off           * choose the indices that together give the least
+                               error
   --point-transform WHAT     * code other values than the samples: sign-magnitude,
                                gamma:E,S,T,A,B:BITS or none
 

@@ -72,7 +72,7 @@ fn asked(name: &str) -> (String, String) {
              values 0 90 250 480 700 1000",
         ),
         "splits" => file("", "splits horizontal both"),
-        "depths" => file("", "splits both both depths 2 1"),
+        "depths" => file("", "splits both both depths 1 2"),
         "structure" => file("", "splits both,both depths 2 structure none vertical both"),
         "reversible kernel" => file("", KERNEL),
         "irreversible kernel" => file("--derived-step 9:100", REAL),
@@ -100,7 +100,7 @@ fn asked(name: &str) -> (String, String) {
                 &format!(
                     "dc-offsets signed-16 500 250 128\n\
                      component 1\n{TABLE}deadzone 4000\n\
-                     component 0\n{REAL}splits both both depths 2 1\n\
+                     component 0\n{REAL}splits both both depths 1 2\n\
                      component 2\n{KERNEL}"
                 ),
             )
@@ -117,7 +117,7 @@ fn asked(name: &str) -> (String, String) {
                 ),
                 &format!(
                     "stage {KEPT}{APART}component 0\npoint-transform gamma \
-                     32768 196605 8192 72089 6560 10\n{REAL}splits both both depths 2 1\n\
+                     32768 196605 8192 72089 6560 10\n{REAL}splits both both depths 1 2\n\
                      component 2\n{TABLE}"
                 ),
             )
@@ -268,6 +268,18 @@ fn the_library_writes_the_same_of_every_case() {
                     .all(|(one, other)| [one[1], one[0]] == other[..]),
             };
             assert!(same, "{name}, component {component}");
+        }
+        if case.picture == Picture::Grey {
+            succeed(&folder, "decode a.j2k a.pgx --force --region 3,2,9,5");
+            let read = fs::read(folder.join("a.pgx")).unwrap();
+            assert!(read.starts_with(b"PG ML +8 9 5\n"), "{name}");
+            let whole = planes(&image)[0].chunks(WIDTH);
+            let part: Vec<u8> = whole
+                .skip(2)
+                .take(5)
+                .flat_map(|row| row[3..12].to_vec())
+                .collect();
+            assert!(read.ends_with(&part), "{name}");
         }
         for made in names(&folder) {
             if made.starts_with("a") {

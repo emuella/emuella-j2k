@@ -262,7 +262,7 @@ export function encoding(/** @type {ImageData} */ picture, /** @type {Uint16Arra
 
 export function extensions(/** @type {ImageData} */ picture) {
   /** @type {Decomposition} */
-  const decomposition = { splits: ["both", "horizontal"], depths: [2, 1], structure: ["none"] };
+  const decomposition = { splits: ["both", "horizontal"], depths: [1, 2], structure: ["none"] };
   const { array, offsets, variances } = decorrelation(picture, [0, 1n], 1);
   /** @type {Part2Options} */
   const part2 = {

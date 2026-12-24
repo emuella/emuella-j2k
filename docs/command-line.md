@@ -479,7 +479,7 @@ them. Without them nothing of Part 2 is written.
 | `--bypass-start N` | With `--style bypass`, write raw bits from the bit-plane N on, 2 to 4, in place of the fifth |
 | `--dc-offsets TYPE:N,...` | What a decoder adds to each component in place of the usual level shift. TYPE is `unsigned-8`, `signed-16`, `float-32` or `float-64` |
 | `--deadzone N` or `N,...` | Quantise to zero what is below 1 - N/32768 steps. N is from -32768 to 32767, one for every sub-band or one for each |
-| `--trellis on` or `off` | Choose the least costly of several quantiser indices |
+| `--trellis on` or `off` | Choose the quantiser indices that give the least error together |
 | `--point-transform WHAT` | Code other values than the samples: `sign-magnitude`, or `gamma:E,S,T,A,B:BITS` with the five numbers of the codestream's curve and the bits of what is coded. `none` leaves out one component |
 | `--part2 FILE` | Everything that FILE asks for |
 
@@ -503,7 +503,7 @@ stage
 
 # Of every component of the codestream.
 splits both both both
-depths 2 1
+depths 1 2
 trellis on
 
 # Of the component 2 alone.

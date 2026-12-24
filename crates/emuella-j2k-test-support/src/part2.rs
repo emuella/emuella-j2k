@@ -245,7 +245,7 @@ pub fn encoded() -> Vec<Case> {
     let first_only = GeneralEncodeDecomposition::new(&uneven);
     let structure = [Split::None, Split::Vertical, Split::Both];
     let deeper =
-        GeneralEncodeDecomposition::new(&[Split::Both, Split::Both]).with_sub_levels(&[2, 1], &[]);
+        GeneralEncodeDecomposition::new(&[Split::Both, Split::Both]).with_sub_levels(&[1, 2], &[]);
     let steps = reversible_steps();
     let whole = GeneralEncodeReversibleKernel::new(false, &steps);
     let real = GeneralEncodeIrreversibleKernel::new(true, SCALE, &REAL);
