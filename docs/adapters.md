@@ -23,53 +23,54 @@ with the list of rules that it breaks. No adapter chooses for its caller: the
 JPX reader is always asked for by name.
 
 A file that breaks a rule can still be read, and its samples are then given with
-the list. An adapter tells of the list without being asked. Python issues a
-`JpxDepartureWarning` when a file is opened, and C puts the number of departures
-in the description that opening a file fills in. The others have no JPX reader
-yet, and will do it in these ways when they have one:
+the list. An adapter tells of the list without being asked:
 
-- *the command line will write each to standard error*; and
-- *WebAssembly will have `departures` in the description of the file*.
+- C puts the number of departures in the description that opening a file fills in;
+- Python issues a `JpxDepartureWarning` when a file is opened;
+- the command line writes each to standard error; and
+- WebAssembly has `departures` in the description of the file.
 
 ## Reading JPX files
 
 | Facade | C, `emuella_j2k_` | Python | Command line | WebAssembly |
 |---|---|---|---|---|
-| `read_jpx` | `jpx_file_create_positioned` | `JpxFile(data)` | *`info --jpx`* | *`new JpxFile(bytes)`* |
-| `JpxLimits` | `JpxFileOptionsV0` | `max_boxes`, `max_bytes` | *`--max-boxes`* | *`maxBoxes`, `maxBytes`* |
-| `JpxFile::departures` | `jpx_file_departure` | `departures` | *standard error, and `departures` of `info`* | *`departures`* |
-| `brand`, `requirements`, `layer_count`, `composition`, `extensions` and the other fields that describe the whole | `jpx_file_info` and one function for each list | `info` | *`info`* | *`info`* |
-| `codestreams`, `image_header`, `component_format`, `palette`, `component_mapping` | `jpx_file_codestream` | `codestream(index)` | *`info`* | *`codestream(index)`* |
-| `layer_codestreams`, `color_specifications`, `channel_definitions`, `opacity`, `registration`, `resolution`, `pixel_formats` | `jpx_file_layer` | `layer(index)` | *`info`* | *`layer(index)`* |
-| `JpxInstructionSet::instruction` | `jpx_file_instruction` | `instructions(set)` | *`info`* | *`instructions(set)`* |
-| `metadata` | `jpx_file_metadata` | `metadata()` | *`info`* | *`metadata()`* |
-| `entities` | `jpx_file_entities` | `entities(index, repetition)` | – | *`entities(index, repetition)`* |
-| `read_jpx_codestream` | `jpx_file_read_codestream` | `read_codestream(index)` | *`decode --codestream N`* | *`readCodestream(index)`* |
-| `decode_jpx_layer` | `jpx_file_decode_layer` | `decode_layer(index)` | *`decode --layer N`* | *`decodeLayer(index)`* |
-| `compose_jpx`, `compose_jpx_thread` | `jpx_frames_create` | `compose(thread)` | *`decode --frame N`, `--thread N`* | *`compose(thread)`* |
-| `JpxFrameLimits` | `JpxFrameOptionsV0` | `max_frame_instructions`, `max_frame_samples`, `max_held_samples` | – | *the same in camel case* |
-| `JpxFrames::next` | `jpx_frames_next` | iteration, a `JpxFrame` each | *one file for each picture* | *iteration* |
+| `read_jpx` | `jpx_file_create_positioned` | `JpxFile(data)` | `info --jpx` | `new JpxFile(bytes)` |
+| `JpxLimits` | `JpxFileOptionsV0` | `max_boxes`, `max_bytes` | `--max-boxes` | `maxBoxes`, `maxBytes` |
+| `JpxFile::departures` | `jpx_file_departure` | `departures` | standard error, and `departures` of `info` | `departures` |
+| `brand`, `requirements`, `layer_count`, `composition`, `extensions` and the other fields that describe the whole | `jpx_file_info` and one function for each list | `info` | `info` | `info` |
+| `codestreams`, `image_header`, `component_format`, `palette`, `component_mapping` | `jpx_file_codestream` | `codestream(index)` | `info` | `codestream(index)` |
+| `layer_codestreams`, `color_specifications`, `channel_definitions`, `opacity`, `registration`, `resolution`, `pixel_formats` | `jpx_file_layer` | `layer(index)` | `info` | `layer(index)` |
+| `JpxInstructionSet::instruction` | `jpx_file_instruction` | `instructions(set)` | `info` | `instructions(set)` |
+| `metadata` | `jpx_file_metadata` | `metadata()` | `info` | `metadata()` |
+| `entities` | `jpx_file_entities` | `entities(index, repetition)` | – | `entities(index, repetition)` |
+| `read_jpx_codestream` | `jpx_file_read_codestream` | `read_codestream(index)` | `decode --codestream N` | `readCodestream(index)` |
+| `decode_jpx_layer` | `jpx_file_decode_layer` | `decode_layer(index)` | `decode --layer N` | `decodeLayer(index)`, `decodeLayerRgba(index)` |
+| `compose_jpx`, `compose_jpx_thread` | `jpx_frames_create` | `compose(thread)` | `decode --frame N` or `--frame all`, `--thread N` | `compose(thread)` |
+| `JpxFrameLimits` | `JpxFrameOptionsV0` | `max_frame_instructions`, `max_frame_samples`, `max_held_samples` | – | the same in camel case |
+| `JpxFrames::next` | `jpx_frames_next` | iteration, a `JpxFrame` each | one file for each picture | iteration, or `nextRgba()` |
 | `JpxFrames::pause`, `JpxPausedFrames::resume` | – | – | – | – |
 
-What is left out of reading, by Python and C now and by the others when they are
-built:
+What is left out of reading:
 
 - **Pausing.** An adapter uses it and does not offer it. `JpxFrames` borrows the
-  file, which no object of these languages can do. The Python iterator keeps the
-  bytes and a `JpxPausedFrames`, reads the boxes again when the next picture is
-  asked for, and goes on from there. It holds one picture, and the layers that a
-  later one uses again. It can be dropped at any time, and two of one file do not
-  know of each other. The frames of C do the same, and WebAssembly will.
+  file, which no object of these languages can do. The iterator of Python and of
+  WebAssembly keeps the bytes and a `JpxPausedFrames`, reads the boxes again when
+  the next picture is asked for, and goes on from there. It holds one picture, and
+  the layers that a later one uses again. It can be dropped at any time, and two
+  of one file do not know of each other. The frames of C do the same.
 - **The headers as they are in the file.** `default_codestream_header`,
   `codestream_headers`, the same of layers, and `JpxLayerExtension`'s own have
   what each box says, before the defaults are filled in. An adapter gives what
   applies to a codestream or a layer, which is what a reader needs, and the
   number of headers that an extension has.
-- **`entities` on the command line.** `info` will print the numbers of a list as
+- **`entities` on the command line.** `info` prints the numbers of a list as
   they are in the file, with the repetitions of the extension that it is in.
 - **`max_frame_instructions` and the other limits of a picture on the command
-  line.** The defaults will hold, and `--max-output-samples` will bound each layer and
+  line.** The defaults hold, and `--max-output-samples` bounds each layer and
   picture.
+- **The times of a picture on the command line.** `decode --frame` writes the
+  pictures alone. `info` gives the instructions and the ticks that they follow
+  from.
 - **Regions, reductions, components and quality layers.** `decode_jpx_layer`
   renders whole layers and refuses a request for less, so the adapters do not take
   one. A codestream that is read by itself decodes in every way that a raw one
@@ -77,8 +78,9 @@ built:
 - **Cancellation.** No JPX operation of the facade can be cancelled, so none of an
   adapter can. A program can stop between pictures, and the limits bound the
   work of one.
-- **Reading as needed.** `read_jpx` takes the whole file. Python takes its bytes,
-  as WebAssembly will. C reads it from a callback once, when the file is opened.
+- **Reading as needed.** `read_jpx` takes the whole file. Python and WebAssembly
+  take its bytes, and the command line reads it whole. C reads it from a
+  callback once, when the file is opened.
 
 Reading the boxes again for each request takes time in proportion to their number,
 not to the size of the codestreams. `max_boxes` bounds it.

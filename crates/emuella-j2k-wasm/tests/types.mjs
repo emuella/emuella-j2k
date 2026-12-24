@@ -7,6 +7,7 @@
 // @ts-types="../package/emuella_j2k_wasm.d.ts"
 import init, {
   Decoder,
+  JpxFile,
   encode,
   encodeFile,
   encodeRequirements,
@@ -42,6 +43,48 @@ export function decoding(/** @type {ArrayBuffer} */ data) {
   // @ts-expect-error: no data
   new Decoder();
   return [container, new ImageData(pixels, width, height)];
+}
+
+export function presenting(/** @type {ArrayBuffer} */ data) {
+  using file = new JpxFile(data, { maxBoxes: 1000n });
+  /** @type {string[]} */
+  const broken = file.departures.map(({ clause, message }) => `${clause}: ${message}`);
+  /** @type {bigint} */
+  const _mask = file.info.requirements.display;
+  /** @type {number | undefined} */
+  const _repeats = file.info.composition?.repeats ?? undefined;
+  for (const color of file.layer(0).colorSpecifications) {
+    // @ts-expect-error: not every colour has a profile
+    color.profile;
+    if (color.method === "any_icc") {
+      /** @type {Uint8Array<ArrayBuffer>} */
+      const _profile = color.profile;
+    }
+  }
+  for (const box of file.metadata()) {
+    broken.push(box.kind === "label" ? box.text : box.type);
+    /** @type {number | null} */
+    const _extension = box.place.in === "layer_extension" ? box.place.extension : null;
+  }
+  const { planes } = file.decodeLayer(0, { anyIccProfile: "perceptual" });
+  for (const { image, duration } of file.compose(1n, { maxHeldSamples: 5 })) {
+    planes.push(...image.planes);
+    // @ts-expect-error: it may be null
+    duration.toFixed();
+  }
+  using frames = file.compose();
+  const step = frames.nextRgba();
+  // @ts-expect-error: there may be none
+  step.value.image;
+  if (!step.done) {
+    const { data: pixels, width, height } = step.value.image;
+    new ImageData(pixels, width, height);
+  }
+  // @ts-expect-error: layers are rendered whole
+  file.decodeLayer(0, { reduce: 1 });
+  // @ts-expect-error: no number
+  file.codestream();
+  return new Decoder(file.readCodestream(0));
 }
 
 export function encoding(/** @type {ImageData} */ picture, /** @type {Uint16Array} */ plane) {

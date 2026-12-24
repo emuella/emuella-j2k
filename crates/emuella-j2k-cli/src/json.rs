@@ -7,7 +7,8 @@ use std::fmt;
 pub(crate) enum Json {
     Null,
     Bool(bool),
-    Number(i64),
+    /// Any integer of 64 bits.
+    Number(i128),
     String(String),
     Array(Vec<Json>),
     Object(Vec<(&'static str, Json)>),
@@ -18,9 +19,13 @@ impl Json {
         Self::String(value.into())
     }
 
-    /// A count of bytes or boxes, which is far below the largest `i64`.
+    /// A count or an index.
     pub(crate) fn count(value: usize) -> Self {
-        Self::Number(i64::try_from(value).unwrap_or(i64::MAX))
+        Self::Number(i128::try_from(value).unwrap_or(i128::MAX))
+    }
+
+    pub(crate) fn list<T>(items: impl IntoIterator<Item = T>, json: impl FnMut(T) -> Self) -> Self {
+        Self::Array(items.into_iter().map(json).collect())
     }
 
     pub(crate) fn or_null<T>(value: Option<T>, json: impl FnOnce(T) -> Self) -> Self {
@@ -51,12 +56,12 @@ macro_rules! json_from_integer {
     ($($integer:ty),*) => {
         $(impl From<$integer> for Json {
             fn from(value: $integer) -> Self {
-                Self::Number(i64::from(value))
+                Self::Number(i128::from(value))
             }
         })*
     };
 }
-json_from_integer!(u8, i8, u16, u32);
+json_from_integer!(u8, i8, u16, u32, u64);
 
 impl From<bool> for Json {
     fn from(value: bool) -> Self {
@@ -122,7 +127,7 @@ mod tests {
             ("none", Json::Null),
             ("yes", true.into()),
             ("small", i8::MIN.into()),
-            ("large", u32::MAX.into()),
+            ("large", u64::MAX.into()),
             ("empty", Json::Array(Vec::new())),
             ("nothing", Json::Object(Vec::new())),
             (
@@ -132,7 +137,7 @@ mod tests {
         ]);
         assert_eq!(
             value.to_string(),
-            "{\n  \"none\": null,\n  \"yes\": true,\n  \"small\": -128,\n  \"large\": 4294967295,\n  \"empty\": [],\n  \"nothing\": {},\n  \"list\": [\n    1,\n    {\n      \"a\": \"b\"\n    }\n  ]\n}"
+            "{\n  \"none\": null,\n  \"yes\": true,\n  \"small\": -128,\n  \"large\": 18446744073709551615,\n  \"empty\": [],\n  \"nothing\": {},\n  \"list\": [\n    1,\n    {\n      \"a\": \"b\"\n    }\n  ]\n}"
         );
     }
 

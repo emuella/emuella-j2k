@@ -10,7 +10,15 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { declarations, load, moduleDirectory, optionNames, run } from "./support.mjs";
+import {
+  declarations,
+  fixture,
+  load,
+  moduleDirectory,
+  optionNames,
+  run,
+  SKIPPED,
+} from "./support.mjs";
 
 const codec = await load();
 
@@ -38,6 +46,9 @@ const nothing = (name, given) => ({
   ...Object.fromEntries(optionNames(name).map((property) => [property, null])),
   ...given,
 });
+
+/** The same of an interface and of those that it extends. */
+const inherited = (...names) => Object.assign({}, ...names.map((name) => nothing(name)));
 
 await run({
   "the declarations export what the module does"() {
@@ -94,13 +105,34 @@ await run({
       Object.keys(codec.encodeRequirements(image)),
       optionNames("EncodeRequirements"),
     );
+    const opened = new codec.JpxFile(fixture("presented.jpx"), nothing("JpxFileOptions"));
+    opened.instructions(0, nothing("JpxInstructionOptions"));
+    opened.decodeLayer(0, inherited("JpxLayerOptions", "IccOptions"));
+    const frames = opened.compose(
+      0,
+      inherited("JpxFrameOptions", "JpxLayerOptions", "IccOptions"),
+    );
+    // What the package gives has the properties that they say, and no others.
+    for (const [name, value] of [
+      ["JpxFileInfo", opened.info],
+      ["JpxInstructionSet", opened.info.composition.instructionSets[0]],
+      ["JpxLayerExtension", opened.info.extensions[0]],
+      ["JpxInstruction", opened.instructions(0)[0]],
+      ["JpxCodestreamInfo", opened.codestream(0)],
+      ["JpxSampleFormat", opened.codestream(0).componentFormats[0]],
+      ["JpxLayerInfo", opened.layer(0)],
+      ["JpxFrame<Image>", frames.next().value],
+      ["JpxDeparture", new codec.JpxFile(fixture("minor_version.jpx")).departures[0]],
+    ]) {
+      assert.deepEqual(new Set(Object.keys(value)), new Set(optionNames(name)), name);
+    }
   },
 
   "a TypeScript compiler agrees with the declarations' use"() {
     const command = compiler();
     if (!command) {
       console.log("     NOT CHECKED: there is no TypeScript compiler here, as tsc or deno");
-      return;
+      return SKIPPED;
     }
     const directory = mkdtempSync(join(tmpdir(), "emuella-j2k-wasm-types."));
     try {
