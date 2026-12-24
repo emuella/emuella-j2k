@@ -2,6 +2,8 @@
 //! need.
 #![allow(dead_code)]
 
+mod listener;
+
 use emuella_j2k::{
     CodestreamSource, DataBin, DataBinForm, DataBinRebuild, DataBinRebuildLimits, FileColor,
     FileFormat, FileWriteOptions, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeImage,
@@ -10,15 +12,16 @@ use emuella_j2k::{
 };
 use emuella_jpip::{BinKey, Cache, CacheLimits, Decoder, EndReason, Event, StreamKind};
 use emuella_jpip_http::{Catalogue, Server, ServerLimits, ServerOptions};
+pub use listener::Listener;
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
-    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{Shutdown, SocketAddr, TcpStream},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::Duration,
 };
 
@@ -299,46 +302,6 @@ pub fn rebuild(cache: &Cache, kind: StreamKind) -> RebuiltImage {
     match rebuild_file(&held, form, &DataBinRebuildLimits::default()).unwrap() {
         DataBinRebuild::Rebuilt(image) => image,
         other => panic!("{other:?}"),
-    }
-}
-
-/// A listener on the loopback interface with a thread that answers one
-/// connection after another, until this is dropped.
-pub struct Listener {
-    pub address: SocketAddr,
-    stopping: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Listener {
-    /// `answer` has the number of the connection, from 0.
-    pub fn start(mut answer: impl FnMut(usize, TcpStream) + Send + 'static) -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        let stopping = Arc::new(AtomicBool::new(false));
-        let ours = Arc::clone(&stopping);
-        let thread = thread::spawn(move || {
-            for (number, stream) in listener.incoming().enumerate() {
-                if ours.load(Ordering::SeqCst) {
-                    break;
-                }
-                answer(number, stream.unwrap());
-            }
-        });
-        Self {
-            address,
-            stopping,
-            thread: Some(thread),
-        }
-    }
-}
-
-impl Drop for Listener {
-    fn drop(&mut self) {
-        self.stopping.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.address);
-        let result = self.thread.take().unwrap().join();
-        assert!(result.is_ok() || thread::panicking());
     }
 }
 

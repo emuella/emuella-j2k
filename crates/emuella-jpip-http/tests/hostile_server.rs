@@ -62,6 +62,19 @@ fn head_and(body: &str) -> Vec<u8> {
     format!("HTTP/1.1 200 OK\r\nContent-Type: image/jpp-stream\r\n{body}").into_bytes()
 }
 
+/// Another program that connects to the port of a test does not take the answer.
+#[test]
+fn a_script_answers_requests_alone() {
+    let script = Script::start(vec![vec![head_and("Content-Length: 0\r\n\r\n")]]);
+    let open = [(); 3].map(|()| TcpStream::connect(script.address()).unwrap());
+    (&open[1]).write_all(b"GE").unwrap();
+    (&open[2]).write_all(b"HELO a\r\n\r\n").unwrap();
+    drop(TcpStream::connect(script.address()));
+    let result = client(script.address(), |limits| limits.attempts = 1).fetch(&Query::default());
+    assert!(!matches!(result, Err(ClientError::Io(_))), "{result:?}");
+    assert_eq!(script.requests().len(), 1);
+}
+
 #[test]
 fn a_response_that_breaks_the_rules_is_an_error() {
     type Is = fn(&ClientError) -> bool;
@@ -332,7 +345,7 @@ fn a_slow_server_has_a_time_limit() {
         while matches!(stream.read(&mut [0; 4096]), Ok(count) if count > 0) {}
     });
     let mut still = client(quiet.address, |limits| {
-        limits.read_time = Duration::from_millis(30);
+        limits.read_time = Duration::from_millis(300);
         limits.attempts = 2;
     });
     assert!(timed_out(still.fetch(&Query::default()).map(|_| ())));
