@@ -1,5 +1,6 @@
 //! Experimental C ABI for JPEG 2000 Part 1 and HTJ2K codestreams and JP2 and
-//! JPH files: decoding from positioned sources, and encoding.
+//! JPH files: decoding from positioned sources, and encoding. JPX files: reading
+//! their descriptions, layers and pictures.
 #![doc = include_str!("rust-safety.md")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -31,9 +32,13 @@ use emuella_j2k::{
 mod cancel;
 mod encode;
 mod files;
+mod jpx;
+mod jpx_frames;
 pub use cancel::*;
 pub use encode::*;
 pub use files::*;
+pub use jpx::*;
+pub use jpx_frames::*;
 
 pub type EmuellaJ2kStatus = u32;
 pub const EMUELLA_J2K_STATUS_OK: EmuellaJ2kStatus = 0;
@@ -321,6 +326,8 @@ pub const EMUELLA_J2K_COLOR_MODEL_RGBA: u8 = 3;
 /// Red, green, blue and premultiplied alpha, returned as stored.
 pub const EMUELLA_J2K_COLOR_MODEL_RGBA_PREMULTIPLIED: u8 = 4;
 pub const EMUELLA_J2K_COLOR_MODEL_YCBCR: u8 = 5;
+/// Cyan, magenta, yellow and black, as a layer of a JPX file has them.
+pub const EMUELLA_J2K_COLOR_MODEL_CMYK: u8 = 6;
 
 /// Default ceiling on the bytes a container decoder reads into memory: 256 MiB.
 pub const EMUELLA_J2K_CONTAINER_DEFAULT_MAX_FILE_BYTES: u64 = 256 << 20;
@@ -2261,6 +2268,7 @@ fn color_model(model: ColorModel) -> u8 {
         ColorModel::Rgba => EMUELLA_J2K_COLOR_MODEL_RGBA,
         ColorModel::RgbaPremultiplied => EMUELLA_J2K_COLOR_MODEL_RGBA_PREMULTIPLIED,
         ColorModel::YCbCr => EMUELLA_J2K_COLOR_MODEL_YCBCR,
+        ColorModel::Cmyk => EMUELLA_J2K_COLOR_MODEL_CMYK,
         // Unknown, and any model a later core release adds.
         _ => EMUELLA_J2K_COLOR_MODEL_UNKNOWN,
     }
@@ -4898,6 +4906,8 @@ unsafe { decoder(&mut source) };
 
     include!("../tests/native/container_fixtures.rs");
     include!("../tests/native/file_fixtures.rs");
+    include!("../tests/native/jpx_fixtures.rs");
+    include!("../tests/native/jpx_answers.rs");
 
     assert_impl_all!(ContainerDecoderState: Send, Sync);
 

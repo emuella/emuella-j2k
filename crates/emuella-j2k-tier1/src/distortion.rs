@@ -75,6 +75,31 @@ pub fn code_block_pass_squared_errors_with_region(
     errors: &mut Vec<u128>,
     scratch: &mut CodeBlockDistortionScratch,
 ) -> Result<()> {
+    let of_index = |(_, magnitude): (usize, u32), plane: Option<u32>| {
+        let (index, last) = scaled_down(magnitude, plane.unwrap_or(0), region_shift);
+        let position = position(index, reversible);
+        match plane {
+            None => squared(position),
+            Some(_) => squared(position.abs_diff(reconstruction(index, last, reversible))),
+        }
+    };
+    code_block_pass_squared_errors_by(coefficients, row_stride, spec, of_index, errors, scratch)
+}
+
+/// Measure errors as [`code_block_pass_squared_errors`] does, by a measure of
+/// the caller's.
+///
+/// `squared_error` gives that of the coefficient at an index of `coefficients`,
+/// which it has with its magnitude, when that is known down to a bit-plane,
+/// where it is significant, or that of a zero for `None`. All of them together must fit a `u128`.
+pub fn code_block_pass_squared_errors_by(
+    coefficients: &[i32],
+    row_stride: usize,
+    spec: CodeBlockEncodeSpec,
+    squared_error: impl Fn((usize, u32), Option<u32>) -> u128,
+    errors: &mut Vec<u128>,
+    scratch: &mut CodeBlockDistortionScratch,
+) -> Result<()> {
     errors.clear();
     spec.validate()?;
     let width = usize::from(spec.dimensions.width());
@@ -97,9 +122,9 @@ pub fn code_block_pass_squared_errors_with_region(
     let mut error = 0_u128;
     for y in 0..height {
         for x in 0..width {
-            maximum = maximum.max(magnitude(x, y));
-            let (value, _) = scaled_down(magnitude(x, y), 0, region_shift);
-            error += squared(position(value, reversible));
+            let magnitude = magnitude(x, y);
+            maximum = maximum.max(magnitude);
+            error += squared_error((y * row_stride + x, magnitude), None);
         }
     }
     errors.push(error);
@@ -137,22 +162,14 @@ pub fn code_block_pass_squared_errors_with_region(
                     if !coded {
                         continue;
                     }
-                    let coded = magnitude(x, y);
-                    let (value, last) = scaled_down(coded, plane, region_shift);
-                    let position = position(value, reversible);
-                    let before = if state & SIGNIFICANT == 0 {
-                        0
-                    } else {
-                        let (_, last) = scaled_down(coded, plane + 1, region_shift);
-                        reconstruction(value, last, reversible)
-                    };
+                    let before = (state & SIGNIFICANT != 0).then_some(plane + 1);
                     flags[index] |= VISITED;
+                    let coded = magnitude(x, y);
                     if coded >> plane != 0 {
                         flags[index] |= SIGNIFICANT;
-                        let after = reconstruction(value, last, reversible);
+                        let of = |plane| squared_error((y * row_stride + x, coded), plane);
                         // The sum over all coefficients holds `before`'s term.
-                        error = error - squared(position.abs_diff(before))
-                            + squared(position.abs_diff(after));
+                        error = error - of(before) + of(Some(plane));
                     }
                 }
             }
@@ -227,6 +244,7 @@ fn reconstruction(index: u32, plane: u32, reversible: bool) -> u64 {
 
 /// Whether any of the eight neighbours is significant (D.3.1). `causal` leaves
 /// out the row below, which lies in the next stripe (D.7).
+#[inline(always)]
 fn has_significant_neighbour(flags: &[u8], index: usize, padded: usize, causal: bool) -> bool {
     let row = |middle: usize| flags[middle - 1] | flags[middle] | flags[middle + 1];
     let below = if causal { 0 } else { row(index + padded) };

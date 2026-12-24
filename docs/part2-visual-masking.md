@@ -72,7 +72,7 @@ coefficients in a neighbourhood.
 | The bit-planes that E-5 keeps | The most significant `bits_retained` of the magnitude bits of the sub-band | Those of M_b, without the bit-planes that a region of interest adds. A count of M_b or more keeps all | Region scaling is undone before the inverse quantisation, so z has no such planes |
 | R_I in the constant of E-4 | The bit depth of the reconstructed samples of the component, as SIZ gives it | That of SIZ, also where CBD gives the decoded components other depths | The clause names SIZ, and masking acts before the component transform |
 | Exponents above one | The informative E.2 and E.5 speak of values from 0 to 1 | Accepted | The fields hold them and the equations are defined |
-| Range of the first masked level (Table A.23, page 36) | The bit pattern ends at 16 and the text at 32 | 0 to 32 | Part 1 allows 32 decomposition levels |
+| Range of the first masked level (Table A.24, page 36) | The bit pattern ends at 16 and the text at 32 | 0 to 32 | Part 1 allows 32 decomposition levels |
 | Component index of VMS (page 36) | The prose names the region of interest, and two ranges in the table have misprinted ends | The component to which the marker segment applies, as wide as the other component indices | The fields and Lvms admit nothing else |
 
 The length of VMS is in

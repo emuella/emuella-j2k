@@ -207,7 +207,7 @@ impl PointTransforms {
         Some(Curve {
             input: depth(self.reconstructed.components.get(usize::from(component))?),
             output: definition.depth,
-            transform: &definition.transform,
+            function: PointFunction::from(&definition.transform),
         })
     }
 }
@@ -275,37 +275,90 @@ impl Definition {
 
 const SIGNED_GAMMA: &str = "a gamma point transformation of signed components has no settled scale (ISO/IEC 15444-2 Equation K-3)";
 
+/// An inverse point transform, with its table borrowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PointFunction<'a> {
+    None,
+    /// E, S, T, A and B of Table A.45 as the segment holds them.
+    Gamma([u32; 5]),
+    LookUpTable {
+        minimum: u32,
+        maximum: u32,
+        precision: u8,
+        values: &'a [u32],
+    },
+    SignMagnitude,
+}
+
+impl<'a> From<&'a Part2NonLinearity> for PointFunction<'a> {
+    fn from(transform: &'a Part2NonLinearity) -> Self {
+        match transform {
+            Part2NonLinearity::None => Self::None,
+            Part2NonLinearity::Gamma(parameters) => Self::Gamma(*parameters),
+            Part2NonLinearity::LookUpTable {
+                minimum,
+                maximum,
+                precision,
+                values,
+            } => Self::LookUpTable {
+                minimum: *minimum,
+                maximum: *maximum,
+                precision: *precision,
+                values,
+            },
+            Part2NonLinearity::SignMagnitude => Self::SignMagnitude,
+        }
+    }
+}
+
 /// The point transform of one component of a tile.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Curve<'a> {
     /// The depth of the reconstructed component.
     pub(crate) input: Part2ComponentDepth,
     /// The depth of the decoded component.
     pub(crate) output: Part2ComponentDepth,
-    transform: &'a Part2NonLinearity,
+    pub(crate) function: PointFunction<'a>,
 }
 
 impl Curve<'_> {
     /// The decoded sample for the reconstructed sample `sample`, which must
     /// lie within the depth of the component.
     pub(crate) fn at(&self, sample: i64) -> i64 {
-        match self.transform {
-            Part2NonLinearity::None => sample,
-            Part2NonLinearity::Gamma(parameters) => self.gamma(*parameters, sample),
-            Part2NonLinearity::LookUpTable {
+        match self.function {
+            PointFunction::None => sample,
+            PointFunction::Gamma(parameters) => self.gamma(parameters, sample),
+            PointFunction::LookUpTable {
                 minimum,
                 maximum,
                 precision,
                 values,
             } => self.look_up(
-                u64::from(*minimum),
-                u64::from(*maximum),
-                largest(*precision),
+                u64::from(minimum),
+                u64::from(maximum),
+                largest(precision),
                 values,
                 sample,
             ),
-            Part2NonLinearity::SignMagnitude if sample < 0 => -self.input.half() - sample - 1,
-            Part2NonLinearity::SignMagnitude => sample,
+            PointFunction::SignMagnitude if sample < 0 => -self.input.half() - sample - 1,
+            PointFunction::SignMagnitude => sample,
+        }
+    }
+
+    /// Whether a gamma or table never falls as its input rises, so that an
+    /// encoder can search it. Each piece of a gamma rises by itself, so only
+    /// the step from the linear piece to the other can fall.
+    pub(crate) fn is_rising(&self) -> bool {
+        match self.function {
+            PointFunction::None => true,
+            PointFunction::Gamma([_, _, threshold, ..]) => {
+                let input = largest(self.input.bits_per_sample);
+                let last_linear = numerator(threshold) * input / FRACTION;
+                last_linear >= input
+                    || self.at(last_linear as i64) <= self.at(last_linear as i64 + 1)
+            }
+            PointFunction::LookUpTable { values, .. } => values.is_sorted(),
+            PointFunction::SignMagnitude => !self.input.signed,
         }
     }
 
@@ -367,7 +420,7 @@ impl Curve<'_> {
 
 impl Part2ComponentDepth {
     /// Half of the range of a component.
-    fn half(self) -> i64 {
+    pub(crate) fn half(self) -> i64 {
         1 << (self.bits_per_sample - 1)
     }
 }

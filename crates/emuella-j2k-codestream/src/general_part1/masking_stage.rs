@@ -194,3 +194,58 @@ impl<T: IrreversibleSample> Walk<'_, T> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    const MASKING: Part2VisualMasking = Part2VisualMasking {
+        component: None,
+        minimum_level: 0,
+        respect_block_boundaries: false,
+        window_width: 1,
+        bits_retained: 32,
+        alpha: 128,
+        beta: 128,
+    };
+
+    /// The stop flag is read once before each row, of zeros or not, and a
+    /// stage that finds it set changes no coefficient.
+    #[test]
+    fn the_stop_flag_is_read_before_each_row() {
+        let flag = AtomicBool::new(false);
+        let expanded = |plane: &mut [f64]| {
+            let stop = Stop::new(Some(&flag));
+            let mut masked = plane.to_vec();
+            let mut walk = Walk {
+                run: Run {
+                    plane,
+                    masked: &mut masked,
+                    stride: 4,
+                    retained: 0,
+                    stop: &stop,
+                },
+                expansion: Expansion::new(MASKING, 8),
+                reach: 1,
+                columns: Vec::new(),
+            };
+            let result = walk.area((1, 0), (3, 5), 1.0);
+            (result, stop.checks.load(Ordering::Relaxed), stop.observed())
+        };
+        let mut samples = vec![1.0; 20];
+        samples[8..12].fill(0.0);
+        let before = samples.clone();
+        assert_eq!(expanded(&mut samples), (Ok(()), 5, false));
+        assert_ne!(samples, before);
+
+        flag.store(true, Ordering::Relaxed);
+        let mut samples = before.clone();
+        let (result, checks, observed) = expanded(&mut samples);
+        assert!(result.is_err() && observed);
+        assert_eq!(checks, 1);
+        assert_eq!(samples, before);
+    }
+}

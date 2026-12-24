@@ -749,6 +749,9 @@ impl GeneralPart1Work {
 pub(crate) struct Stop<'a> {
     flag: Option<&'a AtomicBool>,
     observed: AtomicBool,
+    /// The checks made, which a test can count.
+    #[cfg(test)]
+    checks: core::sync::atomic::AtomicUsize,
 }
 
 impl<'a> Stop<'a> {
@@ -756,10 +759,14 @@ impl<'a> Stop<'a> {
         Self {
             flag,
             observed: AtomicBool::new(false),
+            #[cfg(test)]
+            checks: core::sync::atomic::AtomicUsize::new(0),
         }
     }
 
     pub(crate) fn check(&self) -> Result<()> {
+        #[cfg(test)]
+        self.checks.fetch_add(1, Ordering::Relaxed);
         if self.flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             self.observed.store(true, Ordering::Relaxed);
             return Err(general_unsupported(
@@ -1036,6 +1043,11 @@ impl GeneralPart1Admission {
                 .as_ref()
                 .map(|transforms| transforms.image_siz()))
             .unwrap_or(&self.siz)
+    }
+
+    /// Whether some tile applies a component transform of ISO/IEC 15444-2.
+    pub(crate) fn applies_array_transform(&self) -> bool {
+        self.tiles.iter().any(|tile| tile.array_transform.is_some())
     }
 
     /// True when some tile's COD selects a multiple component transform.
@@ -1485,7 +1497,7 @@ fn admit_with_part2(
 /// True when the component transform that COD selects applies to components 0
 /// to 2 of `siz`. The one component of a classic codestream has nothing to
 /// transform, so its COD flag has no effect; HTJ2K that flags it is refused.
-fn applies_component_transform(siz: &SizMarker, style: &CodingStyleMarker) -> bool {
+pub(crate) fn applies_component_transform(siz: &SizMarker, style: &CodingStyleMarker) -> bool {
     style.multiple_component_transform && (siz.components.len() != 1 || signals_part15(siz))
 }
 

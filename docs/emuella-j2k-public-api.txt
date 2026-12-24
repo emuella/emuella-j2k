@@ -173,6 +173,187 @@ impl core::marker::Sync for emuella_j2k::ContainerInfo
 impl core::marker::Unpin for emuella_j2k::ContainerInfo
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::ContainerInfo
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ContainerInfo
+#[non_exhaustive] pub enum emuella_j2k::DataBin
+emuella_j2k::DataBin::MainHeader
+emuella_j2k::DataBin::TileHeader
+pub emuella_j2k::DataBin::TileHeader::0: u32
+emuella_j2k::DataBin::Tile
+pub emuella_j2k::DataBin::Tile::0: u32
+emuella_j2k::DataBin::Precinct
+pub emuella_j2k::DataBin::Precinct::0: u64
+emuella_j2k::DataBin::Metadata
+pub emuella_j2k::DataBin::Metadata::0: u64
+impl core::clone::Clone for emuella_j2k::DataBin
+impl core::cmp::Eq for emuella_j2k::DataBin
+impl core::cmp::Ord for emuella_j2k::DataBin
+impl core::cmp::PartialEq for emuella_j2k::DataBin
+impl core::cmp::PartialOrd for emuella_j2k::DataBin
+impl core::fmt::Debug for emuella_j2k::DataBin
+impl core::hash::Hash for emuella_j2k::DataBin
+impl core::marker::Copy for emuella_j2k::DataBin
+impl core::marker::Send for emuella_j2k::DataBin
+impl core::marker::Sync for emuella_j2k::DataBin
+impl core::marker::Unpin for emuella_j2k::DataBin
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DataBin
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::DataBin
+#[non_exhaustive] pub enum emuella_j2k::DataBinAmount
+emuella_j2k::DataBinAmount::Whole
+emuella_j2k::DataBinAmount::Bytes
+pub emuella_j2k::DataBinAmount::Bytes::0: u64
+emuella_j2k::DataBinAmount::Layers
+pub emuella_j2k::DataBinAmount::Layers::0: u64
+impl core::clone::Clone for emuella_j2k::DataBinAmount
+impl core::cmp::Eq for emuella_j2k::DataBinAmount
+impl core::cmp::PartialEq for emuella_j2k::DataBinAmount
+impl core::fmt::Debug for emuella_j2k::DataBinAmount
+impl core::marker::Copy for emuella_j2k::DataBinAmount
+impl core::marker::Send for emuella_j2k::DataBinAmount
+impl core::marker::Sync for emuella_j2k::DataBinAmount
+impl core::marker::Unpin for emuella_j2k::DataBinAmount
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DataBinAmount
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::DataBinAmount
+#[non_exhaustive] pub enum emuella_j2k::DataBinBoxAmount
+emuella_j2k::DataBinBoxAmount::Whole
+emuella_j2k::DataBinBoxAmount::Bytes
+pub emuella_j2k::DataBinBoxAmount::Bytes::0: u64
+emuella_j2k::DataBinBoxAmount::Headers
+impl core::clone::Clone for emuella_j2k::DataBinBoxAmount
+impl core::cmp::Eq for emuella_j2k::DataBinBoxAmount
+impl core::cmp::PartialEq for emuella_j2k::DataBinBoxAmount
+impl core::fmt::Debug for emuella_j2k::DataBinBoxAmount
+impl core::marker::Copy for emuella_j2k::DataBinBoxAmount
+impl core::marker::Send for emuella_j2k::DataBinBoxAmount
+impl core::marker::Sync for emuella_j2k::DataBinBoxAmount
+impl core::marker::Unpin for emuella_j2k::DataBinBoxAmount
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DataBinBoxAmount
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::DataBinBoxAmount
+#[non_exhaustive] pub struct emuella_j2k::DataBinBoxes
+pub emuella_j2k::DataBinBoxes::bin: u64
+pub emuella_j2k::DataBinBoxes::depth: core::option::Option<u64>
+pub emuella_j2k::DataBinBoxes::box_type: core::option::Option<[u8; 4]>
+pub emuella_j2k::DataBinBoxes::amount: emuella_j2k::DataBinBoxAmount
+impl core::clone::Clone for emuella_j2k::DataBinBoxes
+impl core::cmp::Eq for emuella_j2k::DataBinBoxes
+impl core::cmp::PartialEq for emuella_j2k::DataBinBoxes
+impl core::fmt::Debug for emuella_j2k::DataBinBoxes
+impl core::marker::Copy for emuella_j2k::DataBinBoxes
+impl core::marker::Send for emuella_j2k::DataBinBoxes
+impl core::marker::Sync for emuella_j2k::DataBinBoxes
+impl core::marker::Unpin for emuella_j2k::DataBinBoxes
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DataBinBoxes
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::DataBinBoxes
+pub const fn emuella_j2k::DataBinBoxes::new(box_type: core::option::Option<[u8; 4]>) -> Self
+pub const fn emuella_j2k::DataBinBoxes::with_amount(self, amount: emuella_j2k::DataBinBoxAmount) -> Self
+pub const fn emuella_j2k::DataBinBoxes::with_bin(self, bin: u64) -> Self
+pub const fn emuella_j2k::DataBinBoxes::with_depth(self, depth: core::option::Option<u64>) -> Self
+#[non_exhaustive] pub enum emuella_j2k::DataBinForm
+emuella_j2k::DataBinForm::Precincts
+emuella_j2k::DataBinForm::Tiles
+impl core::clone::Clone for emuella_j2k::DataBinForm
+impl core::cmp::Eq for emuella_j2k::DataBinForm
+impl core::cmp::PartialEq for emuella_j2k::DataBinForm
+impl core::fmt::Debug for emuella_j2k::DataBinForm
+impl core::marker::Copy for emuella_j2k::DataBinForm
+impl core::marker::Send for emuella_j2k::DataBinForm
+impl core::marker::Sync for emuella_j2k::DataBinForm
+impl core::marker::Unpin for emuella_j2k::DataBinForm
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DataBinForm
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::DataBinForm
+pub struct emuella_j2k::DataBinIndex<S>
+emuella_j2k::DataBinIndex: private fields
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::boundary(&self, bin: emuella_j2k::DataBin, position: u64) -> core::option::Option<u64>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::box_steps(&self, requests: &[emuella_j2k::DataBinBoxes]) -> alloc::vec::Vec<emuella_j2k::DataBinStep>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::component_count(&self) -> u16
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::image_area(&self) -> [[u64; 2]; 2]
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::length(&self, bin: emuella_j2k::DataBin) -> core::option::Option<u64>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::open(source: S) -> emuella_j2k::Result<Self>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::open_with_limits(source: S, limits: emuella_j2k::SourceFileLimits) -> emuella_j2k::Result<Self>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::read(&self, bin: emuella_j2k::DataBin, offset: u64, destination: &mut [u8]) -> emuella_j2k::Result<bool>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::read_precinct(&self, tile: &emuella_j2k::TileBins, precinct: u64, offset: u64, destination: &mut [u8]) -> emuella_j2k::Result<bool>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::source(&self) -> &S
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::tiles(&self) -> emuella_j2k::Result<emuella_j2k::DataBinTiles<'_>>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::DataBinIndex<S>::window_boxes(&self) -> alloc::vec::Vec<emuella_j2k::DataBinStep>
+impl<S> core::marker::Send for emuella_j2k::DataBinIndex<S> where S: core::marker::Send
+impl<S> core::marker::Sync for emuella_j2k::DataBinIndex<S> where S: core::marker::Sync
+impl<S> core::marker::Unpin for emuella_j2k::DataBinIndex<S> where S: core::marker::Unpin
+impl<S> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DataBinIndex<S> where S: core::panic::unwind_safe::RefUnwindSafe
+impl<S> core::panic::unwind_safe::UnwindSafe for emuella_j2k::DataBinIndex<S> where S: core::panic::unwind_safe::UnwindSafe
+#[non_exhaustive] pub enum emuella_j2k::DataBinRebuild
+emuella_j2k::DataBinRebuild::Rebuilt
+pub emuella_j2k::DataBinRebuild::Rebuilt::0: emuella_j2k::RebuiltImage
+emuella_j2k::DataBinRebuild::Waiting
+pub emuella_j2k::DataBinRebuild::Waiting::0: emuella_j2k::DataBin
+impl core::clone::Clone for emuella_j2k::DataBinRebuild
+impl core::cmp::Eq for emuella_j2k::DataBinRebuild
+impl core::cmp::PartialEq for emuella_j2k::DataBinRebuild
+impl core::fmt::Debug for emuella_j2k::DataBinRebuild
+impl core::marker::Send for emuella_j2k::DataBinRebuild
+impl core::marker::Sync for emuella_j2k::DataBinRebuild
+impl core::marker::Unpin for emuella_j2k::DataBinRebuild
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DataBinRebuild
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::DataBinRebuild
+#[non_exhaustive] pub struct emuella_j2k::DataBinRebuildLimits
+pub emuella_j2k::DataBinRebuildLimits::codestream: emuella_j2k::Part1SourceIndexLimits
+pub emuella_j2k::DataBinRebuildLimits::max_bytes: u64
+pub emuella_j2k::DataBinRebuildLimits::max_packets: u64
+pub emuella_j2k::DataBinRebuildLimits::max_packet_state: u64
+pub emuella_j2k::DataBinRebuildLimits::max_boxes: usize
+impl core::clone::Clone for emuella_j2k::DataBinRebuildLimits
+impl core::cmp::Eq for emuella_j2k::DataBinRebuildLimits
+impl core::cmp::PartialEq for emuella_j2k::DataBinRebuildLimits
+impl core::default::Default for emuella_j2k::DataBinRebuildLimits
+impl core::fmt::Debug for emuella_j2k::DataBinRebuildLimits
+impl core::marker::Copy for emuella_j2k::DataBinRebuildLimits
+impl core::marker::Send for emuella_j2k::DataBinRebuildLimits
+impl core::marker::Sync for emuella_j2k::DataBinRebuildLimits
+impl core::marker::Unpin for emuella_j2k::DataBinRebuildLimits
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DataBinRebuildLimits
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::DataBinRebuildLimits
+pub const fn emuella_j2k::DataBinRebuildLimits::with_codestream(self, codestream: emuella_j2k::Part1SourceIndexLimits) -> Self
+pub const fn emuella_j2k::DataBinRebuildLimits::with_max_boxes(self, max_boxes: usize) -> Self
+pub const fn emuella_j2k::DataBinRebuildLimits::with_max_bytes(self, max_bytes: u64) -> Self
+pub const fn emuella_j2k::DataBinRebuildLimits::with_max_packet_state(self, max_packet_state: u64) -> Self
+pub const fn emuella_j2k::DataBinRebuildLimits::with_max_packets(self, max_packets: u64) -> Self
+pub struct emuella_j2k::DataBinStep
+pub emuella_j2k::DataBinStep::bin: emuella_j2k::DataBin
+pub emuella_j2k::DataBinStep::amount: emuella_j2k::DataBinAmount
+impl core::clone::Clone for emuella_j2k::DataBinStep
+impl core::cmp::Eq for emuella_j2k::DataBinStep
+impl core::cmp::PartialEq for emuella_j2k::DataBinStep
+impl core::fmt::Debug for emuella_j2k::DataBinStep
+impl core::marker::Copy for emuella_j2k::DataBinStep
+impl core::marker::Send for emuella_j2k::DataBinStep
+impl core::marker::Sync for emuella_j2k::DataBinStep
+impl core::marker::Unpin for emuella_j2k::DataBinStep
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DataBinStep
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::DataBinStep
+pub struct emuella_j2k::DataBinTiles<'a>
+emuella_j2k::DataBinTiles: private fields
+impl<'a> !core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DataBinTiles<'a>
+impl<'a> !core::panic::unwind_safe::UnwindSafe for emuella_j2k::DataBinTiles<'a>
+impl<'a> core::marker::Send for emuella_j2k::DataBinTiles<'a>
+impl<'a> core::marker::Sync for emuella_j2k::DataBinTiles<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::DataBinTiles<'a>
+pub fn emuella_j2k::DataBinTiles<'_>::bins(&self, tile: u32) -> emuella_j2k::Result<core::option::Option<emuella_j2k::TileBins>>
+pub fn emuella_j2k::DataBinTiles<'_>::plan(&self, window: &emuella_j2k::DataBinWindow) -> emuella_j2k::Result<emuella_j2k::WindowPlan>
+#[non_exhaustive] pub struct emuella_j2k::DataBinWindow
+pub emuella_j2k::DataBinWindow::discard_levels: u8
+pub emuella_j2k::DataBinWindow::start: [u64; 2]
+pub emuella_j2k::DataBinWindow::end: [u64; 2]
+pub emuella_j2k::DataBinWindow::components: core::option::Option<alloc::vec::Vec<u16>>
+pub emuella_j2k::DataBinWindow::layers: core::option::Option<u16>
+impl core::clone::Clone for emuella_j2k::DataBinWindow
+impl core::cmp::Eq for emuella_j2k::DataBinWindow
+impl core::cmp::PartialEq for emuella_j2k::DataBinWindow
+impl core::fmt::Debug for emuella_j2k::DataBinWindow
+impl core::marker::Send for emuella_j2k::DataBinWindow
+impl core::marker::Sync for emuella_j2k::DataBinWindow
+impl core::marker::Unpin for emuella_j2k::DataBinWindow
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::DataBinWindow
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::DataBinWindow
+pub const fn emuella_j2k::DataBinWindow::new(discard_levels: u8, start: [u64; 2], end: [u64; 2]) -> Self
+pub const fn emuella_j2k::DataBinWindow::with_layers(self, layers: core::option::Option<u16>) -> Self
+pub fn emuella_j2k::DataBinWindow::with_components(self, components: core::option::Option<alloc::vec::Vec<u16>>) -> Self
 #[non_exhaustive] pub struct emuella_j2k::DecodeLimits
 pub emuella_j2k::DecodeLimits::max_output_samples: u64
 pub emuella_j2k::DecodeLimits::max_threads: usize
@@ -665,6 +846,42 @@ impl<'a> pub const fn emuella_j2k::GeneralEncodeControl<'a>::with_max_threads(se
 impl<'a> pub const fn emuella_j2k::GeneralEncodeControl<'a>::with_max_working_bytes(self, max_working_bytes: u64) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeControl<'a>::with_stop(self, stop: &'a core::sync::atomic::AtomicBool) -> Self
 impl<'a> pub fn emuella_j2k::GeneralEncodeControl<'a>::encode_threads(&self) -> usize
+#[non_exhaustive] pub enum emuella_j2k::GeneralEncodeDcOffsets<'a>
+emuella_j2k::GeneralEncodeDcOffsets::Unsigned8
+pub emuella_j2k::GeneralEncodeDcOffsets::Unsigned8::0: &'a [u8]
+emuella_j2k::GeneralEncodeDcOffsets::Signed16
+pub emuella_j2k::GeneralEncodeDcOffsets::Signed16::0: &'a [i16]
+emuella_j2k::GeneralEncodeDcOffsets::Float32
+pub emuella_j2k::GeneralEncodeDcOffsets::Float32::0: &'a [f32]
+emuella_j2k::GeneralEncodeDcOffsets::Float64
+pub emuella_j2k::GeneralEncodeDcOffsets::Float64::0: &'a [f64]
+impl core::cmp::Eq for emuella_j2k::GeneralEncodeDcOffsets<'_>
+impl core::cmp::PartialEq for emuella_j2k::GeneralEncodeDcOffsets<'_>
+impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodeDcOffsets<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::GeneralEncodeDcOffsets<'a>
+impl<'a> core::marker::Copy for emuella_j2k::GeneralEncodeDcOffsets<'a>
+impl<'a> core::marker::Send for emuella_j2k::GeneralEncodeDcOffsets<'a>
+impl<'a> core::marker::Sync for emuella_j2k::GeneralEncodeDcOffsets<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::GeneralEncodeDcOffsets<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeDcOffsets<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeDcOffsets<'a>
+#[non_exhaustive] pub enum emuella_j2k::GeneralEncodeDeadzone<'a>
+emuella_j2k::GeneralEncodeDeadzone::Standard
+emuella_j2k::GeneralEncodeDeadzone::Derived
+pub emuella_j2k::GeneralEncodeDeadzone::Derived::0: i16
+emuella_j2k::GeneralEncodeDeadzone::Expounded
+pub emuella_j2k::GeneralEncodeDeadzone::Expounded::0: &'a [i16]
+impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodeDeadzone<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodeDeadzone<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodeDeadzone<'a>
+impl<'a> core::default::Default for emuella_j2k::GeneralEncodeDeadzone<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::GeneralEncodeDeadzone<'a>
+impl<'a> core::marker::Copy for emuella_j2k::GeneralEncodeDeadzone<'a>
+impl<'a> core::marker::Send for emuella_j2k::GeneralEncodeDeadzone<'a>
+impl<'a> core::marker::Sync for emuella_j2k::GeneralEncodeDeadzone<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::GeneralEncodeDeadzone<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeDeadzone<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeDeadzone<'a>
 #[non_exhaustive] pub struct emuella_j2k::GeneralEncodeFrameRate
 pub emuella_j2k::GeneralEncodeFrameRate::frames: u32
 pub emuella_j2k::GeneralEncodeFrameRate::seconds: u32
@@ -679,6 +896,24 @@ impl core::marker::Unpin for emuella_j2k::GeneralEncodeFrameRate
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeFrameRate
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeFrameRate
 pub const fn emuella_j2k::GeneralEncodeFrameRate::new(frames: u32, seconds: u32) -> Self
+#[non_exhaustive] pub struct emuella_j2k::GeneralEncodeGamma
+pub emuella_j2k::GeneralEncodeGamma::exponent: u32
+pub emuella_j2k::GeneralEncodeGamma::toe_slope: u32
+pub emuella_j2k::GeneralEncodeGamma::threshold: u32
+pub emuella_j2k::GeneralEncodeGamma::continuity_a: u32
+pub emuella_j2k::GeneralEncodeGamma::continuity_b: u32
+pub emuella_j2k::GeneralEncodeGamma::coded_bits: u8
+impl core::clone::Clone for emuella_j2k::GeneralEncodeGamma
+impl core::cmp::Eq for emuella_j2k::GeneralEncodeGamma
+impl core::cmp::PartialEq for emuella_j2k::GeneralEncodeGamma
+impl core::fmt::Debug for emuella_j2k::GeneralEncodeGamma
+impl core::marker::Copy for emuella_j2k::GeneralEncodeGamma
+impl core::marker::Send for emuella_j2k::GeneralEncodeGamma
+impl core::marker::Sync for emuella_j2k::GeneralEncodeGamma
+impl core::marker::Unpin for emuella_j2k::GeneralEncodeGamma
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodeGamma
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodeGamma
+pub const fn emuella_j2k::GeneralEncodeGamma::new(parameters: [u32; 5], coded_bits: u8) -> Self
 #[non_exhaustive] pub enum emuella_j2k::GeneralEncodeHtPasses
 emuella_j2k::GeneralEncodeHtPasses::Cleanup
 emuella_j2k::GeneralEncodeHtPasses::Refinement
@@ -741,6 +976,7 @@ pub emuella_j2k::GeneralEncodeMarkers::packet_lengths: bool
 pub emuella_j2k::GeneralEncodeMarkers::packet_headers: emuella_j2k::GeneralEncodePacketHeaders
 pub emuella_j2k::GeneralEncodeMarkers::comments: &'a [emuella_j2k::GeneralEncodeComment<'a>]
 pub emuella_j2k::GeneralEncodeMarkers::quality_layers: emuella_j2k::GeneralEncodeLayers<'a>
+pub emuella_j2k::GeneralEncodeMarkers::part2: emuella_j2k::GeneralEncodePart2<'a>
 impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodeMarkers<'a>
 impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodeMarkers<'a>
 impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodeMarkers<'a>
@@ -756,6 +992,7 @@ impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_comments(self,
 impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_end_of_packet_header(self, end_of_packet_header: bool) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_packet_headers(self, packet_headers: emuella_j2k::GeneralEncodePacketHeaders) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_packet_lengths(self, packet_lengths: bool) -> Self
+impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_part2(self, part2: emuella_j2k::GeneralEncodePart2<'a>) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_progression_volumes(self, volumes: &'a [emuella_j2k::GeneralEncodeVolume]) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_quality_layers(self, quality_layers: emuella_j2k::GeneralEncodeLayers<'a>) -> Self
 impl<'a> pub const fn emuella_j2k::GeneralEncodeMarkers<'a>::with_start_of_packet(self, start_of_packet: bool) -> Self
@@ -811,6 +1048,79 @@ impl core::marker::Sync for emuella_j2k::GeneralEncodePacketHeaders
 impl core::marker::Unpin for emuella_j2k::GeneralEncodePacketHeaders
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodePacketHeaders
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodePacketHeaders
+#[non_exhaustive] pub struct emuella_j2k::GeneralEncodePart2<'a>
+pub emuella_j2k::GeneralEncodePart2::dc_offsets: core::option::Option<emuella_j2k::GeneralEncodeDcOffsets<'a>>
+pub emuella_j2k::GeneralEncodePart2::components: &'a [emuella_j2k::GeneralEncodePart2Component<'a>]
+impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodePart2<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodePart2<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodePart2<'a>
+impl<'a> core::default::Default for emuella_j2k::GeneralEncodePart2<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::GeneralEncodePart2<'a>
+impl<'a> core::marker::Copy for emuella_j2k::GeneralEncodePart2<'a>
+impl<'a> core::marker::Send for emuella_j2k::GeneralEncodePart2<'a>
+impl<'a> core::marker::Sync for emuella_j2k::GeneralEncodePart2<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::GeneralEncodePart2<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodePart2<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodePart2<'a>
+impl<'a> pub const fn emuella_j2k::GeneralEncodePart2<'a>::with_components(self, components: &'a [emuella_j2k::GeneralEncodePart2Component<'a>]) -> Self
+impl<'a> pub const fn emuella_j2k::GeneralEncodePart2<'a>::with_dc_offsets(self, dc_offsets: emuella_j2k::GeneralEncodeDcOffsets<'a>) -> Self
+impl<'a> pub fn emuella_j2k::GeneralEncodePart2<'a>::is_used(&self) -> bool
+#[non_exhaustive] pub struct emuella_j2k::GeneralEncodePart2Component<'a>
+pub emuella_j2k::GeneralEncodePart2Component::point_transform: emuella_j2k::GeneralEncodePointTransform<'a>
+pub emuella_j2k::GeneralEncodePart2Component::deadzone: emuella_j2k::GeneralEncodeDeadzone<'a>
+pub emuella_j2k::GeneralEncodePart2Component::trellis: bool
+impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodePart2Component<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodePart2Component<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodePart2Component<'a>
+impl<'a> core::default::Default for emuella_j2k::GeneralEncodePart2Component<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::GeneralEncodePart2Component<'a>
+impl<'a> core::marker::Copy for emuella_j2k::GeneralEncodePart2Component<'a>
+impl<'a> core::marker::Send for emuella_j2k::GeneralEncodePart2Component<'a>
+impl<'a> core::marker::Sync for emuella_j2k::GeneralEncodePart2Component<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::GeneralEncodePart2Component<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodePart2Component<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodePart2Component<'a>
+impl<'a> pub const fn emuella_j2k::GeneralEncodePart2Component<'a>::with_deadzone(self, deadzone: emuella_j2k::GeneralEncodeDeadzone<'a>) -> Self
+impl<'a> pub const fn emuella_j2k::GeneralEncodePart2Component<'a>::with_point_transform(self, point_transform: emuella_j2k::GeneralEncodePointTransform<'a>) -> Self
+impl<'a> pub const fn emuella_j2k::GeneralEncodePart2Component<'a>::with_trellis(self, trellis: bool) -> Self
+#[non_exhaustive] pub struct emuella_j2k::GeneralEncodePointTable<'a>
+pub emuella_j2k::GeneralEncodePointTable::minimum: u32
+pub emuella_j2k::GeneralEncodePointTable::maximum: u32
+pub emuella_j2k::GeneralEncodePointTable::precision: u8
+pub emuella_j2k::GeneralEncodePointTable::values: &'a [u32]
+pub emuella_j2k::GeneralEncodePointTable::coded_bits: u8
+pub emuella_j2k::GeneralEncodePointTable::coded_signed: bool
+impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodePointTable<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodePointTable<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodePointTable<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::GeneralEncodePointTable<'a>
+impl<'a> core::marker::Copy for emuella_j2k::GeneralEncodePointTable<'a>
+impl<'a> core::marker::Send for emuella_j2k::GeneralEncodePointTable<'a>
+impl<'a> core::marker::Sync for emuella_j2k::GeneralEncodePointTable<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::GeneralEncodePointTable<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodePointTable<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodePointTable<'a>
+impl<'a> pub const fn emuella_j2k::GeneralEncodePointTable<'a>::new(precision: u8, values: &'a [u32], coded_bits: u8) -> Self
+impl<'a> pub const fn emuella_j2k::GeneralEncodePointTable<'a>::with_coded_signed(self, coded_signed: bool) -> Self
+impl<'a> pub const fn emuella_j2k::GeneralEncodePointTable<'a>::with_range(self, minimum: u32, maximum: u32) -> Self
+#[non_exhaustive] pub enum emuella_j2k::GeneralEncodePointTransform<'a>
+emuella_j2k::GeneralEncodePointTransform::None
+emuella_j2k::GeneralEncodePointTransform::Gamma
+pub emuella_j2k::GeneralEncodePointTransform::Gamma::0: emuella_j2k::GeneralEncodeGamma
+emuella_j2k::GeneralEncodePointTransform::Table
+pub emuella_j2k::GeneralEncodePointTransform::Table::0: emuella_j2k::GeneralEncodePointTable<'a>
+emuella_j2k::GeneralEncodePointTransform::SignMagnitude
+impl<'a> core::clone::Clone for emuella_j2k::GeneralEncodePointTransform<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::GeneralEncodePointTransform<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::GeneralEncodePointTransform<'a>
+impl<'a> core::default::Default for emuella_j2k::GeneralEncodePointTransform<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::GeneralEncodePointTransform<'a>
+impl<'a> core::marker::Copy for emuella_j2k::GeneralEncodePointTransform<'a>
+impl<'a> core::marker::Send for emuella_j2k::GeneralEncodePointTransform<'a>
+impl<'a> core::marker::Sync for emuella_j2k::GeneralEncodePointTransform<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::GeneralEncodePointTransform<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodePointTransform<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodePointTransform<'a>
 #[non_exhaustive] pub enum emuella_j2k::GeneralEncodeProfile
 emuella_j2k::GeneralEncodeProfile::Unrestricted
 emuella_j2k::GeneralEncodeProfile::Cinema2k
@@ -980,6 +1290,20 @@ impl core::marker::Unpin for emuella_j2k::GridResolution
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GridResolution
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GridResolution
 pub const fn emuella_j2k::GridResolution::new(vertical: (u16, u16, i8), horizontal: (u16, u16, i8)) -> Self
+#[non_exhaustive] pub struct emuella_j2k::HeldDataBin<'a>
+pub emuella_j2k::HeldDataBin::bytes: &'a [u8]
+pub emuella_j2k::HeldDataBin::complete: bool
+impl<'a> core::clone::Clone for emuella_j2k::HeldDataBin<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::HeldDataBin<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::HeldDataBin<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::HeldDataBin<'a>
+impl<'a> core::marker::Copy for emuella_j2k::HeldDataBin<'a>
+impl<'a> core::marker::Send for emuella_j2k::HeldDataBin<'a>
+impl<'a> core::marker::Sync for emuella_j2k::HeldDataBin<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::HeldDataBin<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::HeldDataBin<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::HeldDataBin<'a>
+impl<'a> pub const fn emuella_j2k::HeldDataBin<'a>::new(bytes: &'a [u8], complete: bool) -> Self
 pub struct emuella_j2k::Htj2kDecodeWorkspace
 emuella_j2k::Htj2kDecodeWorkspace: private fields
 impl core::default::Default for emuella_j2k::Htj2kDecodeWorkspace
@@ -2827,6 +3151,22 @@ impl<'a> core::marker::Sync for emuella_j2k::PlaneMut<'a>
 impl<'a> core::marker::Unpin for emuella_j2k::PlaneMut<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::PlaneMut<'a>
 impl<'a> pub fn emuella_j2k::PlaneMut<'a>::new(samples: &'a mut [u8], width: u32, height: u32, stride_bytes: usize, sample_format: emuella_j2k::SampleFormat) -> emuella_j2k::Result<Self>
+pub struct emuella_j2k::PrecinctPlace
+pub emuella_j2k::PrecinctPlace::tile: u32
+pub emuella_j2k::PrecinctPlace::component: u16
+pub emuella_j2k::PrecinctPlace::resolution: u8
+pub emuella_j2k::PrecinctPlace::position: u32
+impl core::clone::Clone for emuella_j2k::PrecinctPlace
+impl core::cmp::Eq for emuella_j2k::PrecinctPlace
+impl core::cmp::PartialEq for emuella_j2k::PrecinctPlace
+impl core::fmt::Debug for emuella_j2k::PrecinctPlace
+impl core::hash::Hash for emuella_j2k::PrecinctPlace
+impl core::marker::Copy for emuella_j2k::PrecinctPlace
+impl core::marker::Send for emuella_j2k::PrecinctPlace
+impl core::marker::Sync for emuella_j2k::PrecinctPlace
+impl core::marker::Unpin for emuella_j2k::PrecinctPlace
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::PrecinctPlace
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::PrecinctPlace
 pub struct emuella_j2k::PreparedPart1Decode<'a>
 emuella_j2k::PreparedPart1Decode: private fields
 impl<'a> !core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::PreparedPart1Decode<'a>
@@ -2852,6 +3192,22 @@ impl core::marker::Sync for emuella_j2k::ProgressionOrder
 impl core::marker::Unpin for emuella_j2k::ProgressionOrder
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::ProgressionOrder
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::ProgressionOrder
+#[non_exhaustive] pub struct emuella_j2k::RebuiltImage
+pub emuella_j2k::RebuiltImage::bytes: alloc::vec::Vec<u8>
+pub emuella_j2k::RebuiltImage::packets: u64
+pub emuella_j2k::RebuiltImage::absent_packets: u64
+pub emuella_j2k::RebuiltImage::absent_tile_headers: u32
+pub emuella_j2k::RebuiltImage::absent_boxes: u64
+impl core::clone::Clone for emuella_j2k::RebuiltImage
+impl core::cmp::Eq for emuella_j2k::RebuiltImage
+impl core::cmp::PartialEq for emuella_j2k::RebuiltImage
+impl core::fmt::Debug for emuella_j2k::RebuiltImage
+impl core::marker::Send for emuella_j2k::RebuiltImage
+impl core::marker::Sync for emuella_j2k::RebuiltImage
+impl core::marker::Unpin for emuella_j2k::RebuiltImage
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::RebuiltImage
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::RebuiltImage
+pub const fn emuella_j2k::RebuiltImage::is_complete(&self) -> bool
 pub struct emuella_j2k::Region
 pub emuella_j2k::Region::x: u32
 pub emuella_j2k::Region::y: u32
@@ -3089,6 +3445,26 @@ impl core::marker::Unpin for emuella_j2k::SupportStatus
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::SupportStatus
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::SupportStatus
 pub fn emuella_j2k::SupportStatus::permits_decode(&self) -> bool
+pub struct emuella_j2k::TileBins
+emuella_j2k::TileBins: private fields
+impl core::clone::Clone for emuella_j2k::TileBins
+impl core::fmt::Debug for emuella_j2k::TileBins
+impl core::marker::Send for emuella_j2k::TileBins
+impl core::marker::Sync for emuella_j2k::TileBins
+impl core::marker::Unpin for emuella_j2k::TileBins
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::TileBins
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::TileBins
+pub fn emuella_j2k::TileBins::layer_end(&self, precinct: u64, layers: u64) -> core::option::Option<u64>
+pub fn emuella_j2k::TileBins::layers(&self) -> u16
+pub fn emuella_j2k::TileBins::layers_complete(&self, precinct: u64, bytes: u64) -> core::option::Option<u16>
+pub fn emuella_j2k::TileBins::levels_missing(&self, bytes: u64) -> u8
+pub fn emuella_j2k::TileBins::place(&self, precinct: u64) -> core::option::Option<emuella_j2k::PrecinctPlace>
+pub fn emuella_j2k::TileBins::precinct(&self, place: emuella_j2k::PrecinctPlace) -> core::option::Option<u64>
+pub fn emuella_j2k::TileBins::precinct_grid(&self, component: u16, resolution: u8) -> core::option::Option<[u32; 2]>
+pub fn emuella_j2k::TileBins::tile(&self) -> u32
+pub fn emuella_j2k::TileBins::tile_part(&self, part: u32) -> core::option::Option<[u64; 2]>
+pub fn emuella_j2k::TileBins::tile_parts(&self) -> u32
+pub fn emuella_j2k::TileBins::window_end(&self, window: &emuella_j2k::DataBinWindow) -> u64
 pub struct emuella_j2k::TileGrid
 pub emuella_j2k::TileGrid::tile_width: u32
 pub emuella_j2k::TileGrid::tile_height: u32
@@ -3181,6 +3557,20 @@ impl core::marker::Sync for emuella_j2k::WaveletTransform
 impl core::marker::Unpin for emuella_j2k::WaveletTransform
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::WaveletTransform
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::WaveletTransform
+pub struct emuella_j2k::WindowPlan
+emuella_j2k::WindowPlan: private fields
+impl core::clone::Clone for emuella_j2k::WindowPlan
+impl core::cmp::Eq for emuella_j2k::WindowPlan
+impl core::cmp::PartialEq for emuella_j2k::WindowPlan
+impl core::fmt::Debug for emuella_j2k::WindowPlan
+impl core::marker::Send for emuella_j2k::WindowPlan
+impl core::marker::Sync for emuella_j2k::WindowPlan
+impl core::marker::Unpin for emuella_j2k::WindowPlan
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::WindowPlan
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::WindowPlan
+pub const emuella_j2k::WindowPlan::MAX_RUNS: usize = _
+pub fn emuella_j2k::WindowPlan::precinct_steps(&self) -> impl core::iter::traits::iterator::Iterator<Item = emuella_j2k::DataBinStep> + '_
+pub fn emuella_j2k::WindowPlan::tiles(&self) -> &[u32]
 pub fn emuella_j2k::apply_icc_profile(image: &emuella_j2k::Image, profile: &[u8], intent: emuella_j2k::IccRenderingIntent) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::apply_icc_profile_with_black_point_compensation(image: &emuella_j2k::Image, profile: &[u8], intent: emuella_j2k::IccRenderingIntent) -> emuella_j2k::Result<emuella_j2k::Image>
 pub fn emuella_j2k::compose_jpx<'f, 'a>(file: &'f emuella_j2k::JpxFile<'a>, options: &emuella_j2k::DecodeOptions, limits: &emuella_j2k::JpxFrameLimits) -> emuella_j2k::Result<emuella_j2k::JpxFrames<'f, 'a>>
@@ -3232,6 +3622,8 @@ pub fn emuella_j2k::read_file_metadata<'a>(input: &'a [u8], limits: &emuella_j2k
 pub fn emuella_j2k::read_jpx<'a>(input: &'a [u8], limits: &emuella_j2k::JpxLimits) -> emuella_j2k::Result<emuella_j2k::JpxFile<'a>>
 pub fn emuella_j2k::read_jpx_codestream<'a>(file: &emuella_j2k::JpxFile<'a>, index: usize) -> emuella_j2k::Result<alloc::borrow::Cow<'a, [u8]>>
 pub fn emuella_j2k::read_source_file_metadata(source: &dyn emuella_j2k::CodestreamSource, limits: &emuella_j2k::FileMetadataLimits) -> emuella_j2k::Result<emuella_j2k::SourceFileMetadata>
+pub fn emuella_j2k::rebuild_codestream<'a>(held: &dyn core::ops::function::Fn(emuella_j2k::DataBin) -> core::option::Option<emuella_j2k::HeldDataBin<'a>>, form: emuella_j2k::DataBinForm, limits: &emuella_j2k::DataBinRebuildLimits) -> emuella_j2k::Result<emuella_j2k::DataBinRebuild>
+pub fn emuella_j2k::rebuild_file<'a>(held: &dyn core::ops::function::Fn(emuella_j2k::DataBin) -> core::option::Option<emuella_j2k::HeldDataBin<'a>>, form: emuella_j2k::DataBinForm, limits: &emuella_j2k::DataBinRebuildLimits) -> emuella_j2k::Result<emuella_j2k::DataBinRebuild>
 pub fn emuella_j2k::wrap_codestream(codestream: &[u8], options: &emuella_j2k::FileWriteOptions<'_>) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
 pub fn emuella_j2k::wrap_codestream_into(codestream: &[u8], output: &mut alloc::vec::Vec<u8>, options: &emuella_j2k::FileWriteOptions<'_>) -> emuella_j2k::Result<()>
 pub fn emuella_j2k::write_jpx(contents: &emuella_j2k::JpxContents<'_>) -> emuella_j2k::Result<alloc::vec::Vec<u8>>

@@ -15,7 +15,8 @@ composed viewer, general JPIP conformance or external-server interoperability.
 [`docs/jpip.md`](../../docs/jpip.md) describes the package: the request fields
 that it uses, ignores and refuses, its types, the limits, and the readings
 chosen. Its types are `Query`, `Reply`, `Window`, `Sessions`, `ServerModel`,
-`Responder`, `Decoder::for_stream` and `Cache::for_stream`.
+`Responder`, `Decoder::for_stream` and `Cache::for_stream`. `Cache::held` lends
+what a client holds to the codec, which makes a codestream or a file of it.
 
 The rest of this file describes an older and narrower interface for stateless
 JPP requests, `Request`, `ResponseFields` and `deliver`, which behaves as before.

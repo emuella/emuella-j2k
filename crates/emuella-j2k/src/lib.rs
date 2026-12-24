@@ -15,12 +15,14 @@
 //! | Select native components, a region or reduction | [`decode_partial`], [`decode_partial_info`], [`decode_partial_component_info`], [`decode_partial_into`] | [`PartialDecodeOptions`], [`ComponentInfo`] |
 //! | Render a region, tile, reduction or the first quality layers | [`decode_rendered_partial`], [`decode_rendered_partial_info`], [`decode_rendered_partial_into`] | [`PartialDecodeOptions`], [`IccRenderingIntent`] |
 //! | Decode a JP2 or JPH file from a positioned source, without reading it whole | [`SourceFileDecoder`] | [`SourceFileLimits`], [`CodestreamSource`] |
+//! | Find the JPIP data-bins of a raw, JP2 or JPH codestream, and those that a view window needs | [`DataBinIndex`], [`DataBinTiles::plan`], [`DataBinTiles::bins`] | [`DataBinWindow`], [`WindowPlan`], [`TileBins`], [`DataBinBoxes`] |
+//! | Make a codestream or a file of the JPIP data-bins that a client holds, all of them or some | [`rebuild_codestream`], [`rebuild_file`] | [`HeldDataBin`], [`DataBinForm`], [`DataBinRebuildLimits`], [`DataBinRebuild`], [`RebuiltImage`] |
 //! | Stop a decode that is running | [`decode_with_stop`], [`decode_partial_with_stop`], [`decode_rendered_partial_with_stop`], [`SourceDecoder::decode_with_stop`] | [`J2kError::Cancelled`] |
 //! | Render or convert through an ICC profile that Part 1 does not admit | [`DecodeOptions::any_icc_profile`], [`apply_icc_profile`], [`apply_icc_profile_with_black_point_compensation`] | [`IccRenderingIntent`], [`DecodeOptions::icc_black_point_compensation`], [`Image`] |
 //! | Encode Part 1 lossless or target-rate output | [`encode`], [`encode_into`] | [`ImageView`], [`EncodeOptions`], [`EncodeQuality`] |
 //! | Encode lossless HTJ2K raw/JPH | [`encode_htj2k`], [`encode_htj2k_jph`] | [`Htj2kEncodeOptions`] |
 //! | Encode target-rate HTJ2K raw/JPH | [`encode_htj2k_lossy`], [`encode_htj2k_lossy_jph`] | [`Htj2kLossyEncodeOptions`] |
-//! | Choose the structure of a raw Part 1 or HTJ2K codestream | [`encode_general`], [`encode_general_with`], [`encode_general_into`], [`general_encode_components`], [`general_encode_requirements`] | [`GeneralEncodeImage`], [`GeneralEncodeOptions`], [`GeneralEncodeMarkers`], [`GeneralEncodeControl`] |
+//! | Choose the structure of a raw Part 1 or HTJ2K codestream, or use extensions of Part 2 | [`encode_general`], [`encode_general_with`], [`encode_general_into`], [`general_encode_components`], [`general_encode_requirements`] | [`GeneralEncodeImage`], [`GeneralEncodeOptions`], [`GeneralEncodeMarkers`], [`GeneralEncodePart2`], [`GeneralEncodeControl`] |
 //! | Write a JP2 or JPH file, with its colour, channels, palette, resolution and metadata, round a codestream or an image | [`wrap_codestream`], [`wrap_codestream_into`], [`encode_general_file`], [`encode_general_file_into`] | [`FileWriteOptions`], [`FileFormat`], [`FileColor`], [`FilePalette`], [`FileChannelDefinition`], [`ResolutionInfo`], [`FileMetadata`], [`FileImageHeader`] |
 //! | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file | [`read_file_metadata`], [`read_source_file_metadata`] | [`FileMetadataBox`], [`FileMetadata`], [`FileMetadataLimits`] |
 //! | Describe a JPX file, and take any of its codestreams to decode | [`read_jpx`], [`read_jpx_codestream`] | [`JpxFile`], [`JpxLimits`], [`JpxRule`] |
@@ -131,9 +133,11 @@ pub use emuella_j2k_core::{
 // General encode.
 pub use emuella_j2k_core::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
-    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeDcOffsets,
+    GeneralEncodeDeadzone, GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
+    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeProfile,
     GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements, GeneralEncodeStep,
     GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
     GeneralEncodeVolume, encode_general, encode_general_into, encode_general_with,
@@ -185,6 +189,13 @@ pub use emuella_j2k_core::{
 pub use emuella_j2k_core::{Htj2kDecodeWorkspace, decode_htj2k_with_workspace};
 pub use emuella_j2k_core::{
     Part1DecodeWorkspace, decode_into_with_workspace, decode_partial_into_with_workspace,
+};
+
+// JPIP data-bins.
+pub use emuella_j2k_core::{
+    DataBin, DataBinAmount, DataBinBoxAmount, DataBinBoxes, DataBinForm, DataBinIndex,
+    DataBinRebuild, DataBinRebuildLimits, DataBinStep, DataBinTiles, DataBinWindow, HeldDataBin,
+    PrecinctPlace, RebuiltImage, TileBins, WindowPlan, rebuild_codestream, rebuild_file,
 };
 
 // Prepared Part 1 requests and positioned sources.
