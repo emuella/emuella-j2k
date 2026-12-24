@@ -1953,6 +1953,12 @@ coefficients and refusals unchanged:
   presentation threads. `jpx_write_round_trip` writes files of codestreams,
   headers, compositions, extensions and metadata, reads them back, and reads them
   again when damaged.
+- Eight fuzz targets of the codestream fuzz workspace, `jpip_request` to
+  `jpip_client`, cover [JPIP](jpip.md#checks) from the text of a request to a client
+  and a server over connections. `jpip_server` and `jpip_client` open hundreds of
+  connections a second on the loopback interface. On Linux, `unshare -rn` gives them
+  a network of their own, in which `ip link set lo up` must come first, so that they
+  do not take the ports of other programs.
 - The `ht_set_decode` fuzz target of the codestream fuzz workspace decodes
   arbitrary segments as HT sets of every code-block shape up to 64 by 64,
   every `S_blk` below 32, including the values of 18 or more where the set

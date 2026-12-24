@@ -3,7 +3,8 @@
 `emuella-j2k` is a pure-Rust JPEG 2000 and HTJ2K library for inspecting images,
 encoding selected image profiles, and decoding pixels through an
 application-facing Rust API. It includes a command-line program that describes
-images, decodes them to PNM, PGX and PNG files, and encodes such files.
+images, decodes them to PNM, PGX and PNG files, encodes such files, and serves
+and fetches images over JPIP.
 Use it when you need to examine a codestream or container, work with native
 component samples, or encode and decode within the documented profiles.
 Structural inspection and pixel reconstruction have different admission rules:
@@ -91,7 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Run it as `cargo run -- path/to/image.jp2` in your application. The repository
 also contains the `emuella-j2k-cli` package, whose program
-[describes, decodes and encodes files](https://github.com/emuella/emuella-j2k/blob/main/docs/command-line.md).
+[describes, decodes, encodes, serves and fetches files](https://github.com/emuella/emuella-j2k/blob/main/docs/command-line.md).
 From a source checkout, run it against your own file:
 
 ```sh
