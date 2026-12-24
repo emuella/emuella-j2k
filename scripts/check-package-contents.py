@@ -18,6 +18,7 @@ from package_legal_policy import (  # noqa: E402
     PACKAGE_POLICY,
     PackageLegalPolicy,
     legal_content_errors,
+    notice_errors,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -144,6 +145,12 @@ def check_archive(
         errors.extend(
             f"{archive_path.name}: {error}"
             for error in legal_content_errors(package_name, legal_files)
+        )
+
+        notices = {"NOTICE": legal_files["NOTICE"]} if "NOTICE" in legal_files else {}
+        errors.extend(
+            f"{archive_path.name}: {error}"
+            for error in notice_errors(notices, {path.as_posix() for path in relative_members})
         )
 
         if (

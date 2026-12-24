@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 
 sys.dont_write_bytecode = True
 
+from package_legal_policy import notice_errors  # noqa: E402
 from public_tree_policy import content_policy_errors, sha256_bytes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -233,6 +234,12 @@ def check_wheel(
                     f"{label}: legal members {sorted(actual_members)!r} do not match "
                     f"{sorted(expected_members)!r}"
                 )
+            notices = {
+                name: archive.read(name)
+                for name in names
+                if PurePosixPath(name).name == "NOTICE"
+            }
+            errors.extend(f"{label}: {error}" for error in notice_errors(notices, names))
             for name, expected_content in legal_sources.items():
                 member = (license_root / name).as_posix()
                 if member in names and archive.read(member) != expected_content:
@@ -260,6 +267,13 @@ def check_sdist(
                     errors.append(f"sdist: unsafe archive path {member.name!r}")
                 if member.issym() or member.islnk():
                     errors.append(f"sdist: archive contains a link: {member.name}")
+
+            notices = {
+                member.name: archive.extractfile(member).read()
+                for member in members
+                if member.isfile() and PurePosixPath(member.name).name == "NOTICE"
+            }
+            errors.extend(f"sdist: {error}" for error in notice_errors(notices, names))
 
             roots = {PurePosixPath(name).parts[0] for name in names if name}
             if len(roots) != 1:

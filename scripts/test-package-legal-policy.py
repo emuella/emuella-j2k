@@ -13,7 +13,9 @@ sys.dont_write_bytecode = True
 from package_legal_policy import (  # noqa: E402
     OPENJPH_COMMIT,
     PACKAGE_POLICY,
+    files_named_in,
     legal_content_errors,
+    notice_errors,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -178,6 +180,43 @@ class PackageLegalPolicyTests(unittest.TestCase):
         )
         errors = legal_content_errors("emuella-j2k-accel", files)
         self.assertTrue(any("omits copyright holder" in error for error in errors))
+
+    def test_the_files_that_our_notices_name_are_found(self) -> None:
+        compiled = [
+            "THIRD_PARTY_DEPENDENCIES.md",
+            "THIRD_PARTY_LICENSES/",
+            "LICENSE-APACHE-2.0",
+            "LICENSE-OPENJPH-BSD-2-CLAUSE",
+            "THIRD_PARTY.md",
+        ]
+        expected = {
+            "NOTICE": ["LICENSES/OpenJPH-BSD-2-Clause.txt", "THIRD_PARTY.md"],
+            "crates/emuella-j2k-accel/NOTICE": ["LICENSE-BSD-2-CLAUSE", "THIRD_PARTY.md"],
+            "crates/emuella-j2k-codestream/NOTICE": [],
+            "crates/emuella-j2k-ht/NOTICE": ["LICENSE-BSD-2-CLAUSE", "THIRD_PARTY.md"],
+            "crates/emuella-j2k-python/NOTICE": compiled,
+            "crates/emuella-j2k-wasm/NOTICE": compiled,
+        }
+        found = {"NOTICE", *(p.relative_to(ROOT).as_posix() for p in ROOT.glob("crates/*/NOTICE"))}
+        self.assertEqual(found, set(expected))
+        for path, names in expected.items():
+            with self.subTest(path=path):
+                self.assertEqual(files_named_in((ROOT / path).read_text("utf-8")), names)
+
+    def test_a_file_that_a_notice_names_has_to_be_beside_it(self) -> None:
+        notices = {"a/NOTICE": b"See LICENSE-X, THIRD_PARTY.md and TEXTS/."}
+        whole = {"a/NOTICE", "a/LICENSE-X", "a/THIRD_PARTY.md", "a/TEXTS/one"}
+        self.assertEqual(notice_errors(notices, whole), [])
+        for member, name in (
+            ("a/LICENSE-X", "LICENSE-X"),
+            ("a/THIRD_PARTY.md", "THIRD_PARTY.md"),
+            ("a/TEXTS/one", "TEXTS/"),
+        ):
+            with self.subTest(member=member):
+                self.assertEqual(
+                    notice_errors(notices, whole - {member} | {f"b/{name}x"}),
+                    [f"a/NOTICE names a file that is not there: {name}"],
+                )
 
     def test_stale_openjpeg_attribution_is_rejected(self) -> None:
         files = source_legal_files("emuella-j2k-ht")

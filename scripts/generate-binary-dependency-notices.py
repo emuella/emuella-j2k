@@ -35,6 +35,10 @@ TARGETS = {
         "emuella-j2k-cli",
         ROOT / "crates/emuella-j2k-cli",
     ),
+    "c": (
+        "emuella-j2k-capi",
+        ROOT / "crates/emuella-j2k-capi",
+    ),
 }
 
 

@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Tests of the release archives' inspection and of the C library's description."""
+
+from __future__ import annotations
+
+import gzip
+import importlib.util
+import io
+import shutil
+import stat
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+
+import release_bundle as release  # noqa: E402
+
+SPEC = importlib.util.spec_from_file_location(
+    "package_c_library", Path(__file__).with_name("package-c-library.py")
+)
+c_library = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(c_library)
+
+NAME = "tool-1.0-target"
+CONTENTS = release.Contents(
+    name=NAME,
+    files={"tool": b"\x7fELF program", "NOTICE": b"A notice.\n", "lib/tool.pc": b"Name: tool\n"},
+    exceptions=frozenset({"tool", "lib/tool.pc"}),
+    programs=frozenset({"tool"}),
+)
+
+
+class ArchiveTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.place = Path(temporary.name)
+        dated = mock.patch.object(release, "answer", return_value="1700000000")
+        dated.start()
+        self.addCleanup(dated.stop)
+
+    def tar(self, *members: tuple[str, bytes, int], link: str | None = None) -> Path:
+        path = self.place / "archive.tar.gz"
+        with tarfile.open(path, "w:gz") as output:
+            for name, content, mode in members:
+                member = tarfile.TarInfo(name)
+                member.size, member.mode = len(content), mode
+                output.addfile(member, io.BytesIO(content))
+            if link is not None:
+                member = tarfile.TarInfo(link)
+                member.type, member.linkname = tarfile.SYMTYPE, "/etc/hostname"
+                output.addfile(member)
+        return path
+
+    def members(self, **changed: bytes) -> list[tuple[str, bytes, int]]:
+        files = CONTENTS.files | changed
+        return [(f"{NAME}/{name}", content, 0o755 if name == "tool" else 0o644)
+                for name, content in files.items()]
+
+    def test_what_is_written_is_accepted_repeats_and_unpacks(self) -> None:
+        for windows, suffix in ((False, ".tar.gz"), (True, ".zip")):
+            with (
+                self.subTest(suffix=suffix),
+                mock.patch.multiple(release, WINDOWS=windows, SUFFIX=suffix),
+            ):
+                archive = release.package(CONTENTS, self.place / suffix)
+                self.assertEqual(archive.name, NAME + suffix)
+                first = archive.read_bytes()
+                self.assertEqual(release.package(CONTENTS, self.place / suffix).read_bytes(), first)
+                folder = release.unpack(archive, CONTENTS, self.place / f"unpacked{suffix}")
+                for name, content in CONTENTS.files.items():
+                    self.assertEqual((folder / name).read_bytes(), content)
+                hashes = (self.place / suffix / "members-SHA256SUMS").read_text()
+                self.assertEqual(len(hashes.splitlines()), len(CONTENTS.files))
+
+    def test_a_changed_archive_is_refused(self) -> None:
+        whole = self.members()
+        cases = {
+            "content differs: tool": lambda: self.tar(*self.members(tool=b"\x7fELF other")),
+            "content differs: NOTICE": lambda: self.tar(*self.members(NOTICE=b"Another.\n")),
+            "missing member: NOTICE": lambda: self.tar(*[m for m in whole if "NOTICE" not in m[0]]),
+            "undeclared member: 'tool-1.0-target/extra.md'":
+                lambda: self.tar(*whole, (f"{NAME}/extra.md", b"", 0o644)),
+            "undeclared member: '../tool'": lambda: self.tar(*whole, ("../tool", b"", 0o644)),
+            "undeclared member: '/tool-1.0-target/tool'":
+                lambda: self.tar(*whole, (f"/{NAME}/tool", b"", 0o644)),
+            "repeated member: NOTICE": lambda: self.tar(*whole, whole[1]),
+            "wrong permission to execute: NOTICE":
+                lambda: self.tar(*[(name, content, 0o755) for name, content, _ in whole]),
+            "wrong permission to execute: tool":
+                lambda: self.tar(*[(name, content, 0o644) for name, content, _ in whole]),
+            "not a plain file: NOTICE":
+                lambda: self.tar(*[m for m in whole if "NOTICE" not in m[0]], link=f"{NAME}/NOTICE"),
+        }
+        self.assertEqual(release.inspect(self.tar(*whole), CONTENTS), [])
+        for error, archive in cases.items():
+            with self.subTest(error=error):
+                found = release.inspect(archive(), CONTENTS)
+                self.assertIn(f"archive.tar.gz: {error}", found)
+
+    def test_what_a_notice_names_has_to_be_there(self) -> None:
+        naming = release.Contents(NAME, CONTENTS.files | {"NOTICE": b"See LICENSES/One.txt.\n"},
+                                  CONTENTS.exceptions, CONTENTS.programs)
+        with self.assertRaisesRegex(release.ReleaseError, "not there: LICENSES/One.txt"):
+            release.package(naming, self.place)
+        whole = release.Contents(NAME, naming.files | {"LICENSES/One.txt": b"A licence.\n"},
+                                 CONTENTS.exceptions, CONTENTS.programs)
+        release.package(whole, self.place)
+
+    def test_the_project_s_own_notice_agrees_with_the_archives(self) -> None:
+        with mock.patch.object(release, "answer", return_value=str(self.place)):
+            notices = self.place / "share/doc/rust/COPYRIGHT-library.html"
+            notices.parent.mkdir(parents=True)
+            notices.write_bytes(b"")
+            for crate in ("emuella-j2k-cli", "emuella-j2k-capi"):
+                files = release.legal_files(crate)
+                self.assertEqual(release.notice_errors({"NOTICE": files["NOTICE"]}, files), [])
+
+    def test_a_damaged_archive_is_refused(self) -> None:
+        path = self.tar(*self.members())
+        path.write_bytes(path.read_bytes()[:60])
+        self.assertIn("unreadable", release.inspect(path, CONTENTS)[0])
+        path.write_bytes(gzip.compress(b"not a tar file" * 100))
+        self.assertIn("unreadable", release.inspect(path, CONTENTS)[0])
+
+    def test_a_link_in_a_zip_file_is_refused(self) -> None:
+        path = self.place / "archive.zip"
+        with zipfile.ZipFile(path, "w") as output:
+            member = zipfile.ZipInfo(f"{NAME}/NOTICE")
+            member.external_attr = (stat.S_IFLNK | 0o777) << 16
+            output.writestr(member, "/etc/hostname")
+        self.assertIn("archive.zip: not a plain file: NOTICE", release.inspect(path, CONTENTS))
+
+    def test_what_the_policy_refuses_has_to_be_declared(self) -> None:
+        undeclared = release.Contents(NAME, CONTENTS.files, frozenset({"tool"}), CONTENTS.programs)
+        with self.assertRaisesRegex(release.ReleaseError, "unreviewed file type .pc"):
+            release.package(undeclared, self.place)
+        undeclared = release.Contents(NAME, CONTENTS.files, frozenset({"lib/tool.pc"}),
+                                      CONTENTS.programs)
+        with self.assertRaisesRegex(release.ReleaseError, "unreviewed file type <none>: tool"):
+            release.package(undeclared, self.place)
+
+    def test_the_clean_place_is_outside_the_repository_and_goes(self) -> None:
+        with release.clean_place() as place:
+            self.assertFalse(place.is_relative_to(release.ROOT))
+            self.assertIn(" ", place.name)
+        self.assertFalse(place.exists())
+        with (
+            mock.patch.object(release, "ROOT", self.place.resolve()),
+            mock.patch.object(tempfile, "tempdir", str(self.place)),
+            self.assertRaisesRegex(release.ReleaseError, "inside the repository"),
+            release.clean_place(),
+        ):
+            pass
+
+    def test_the_clean_environment_does_not_lead_back(self) -> None:
+        leading = {"CARGO_TARGET_DIR", "PYTHONPATH", "LD_LIBRARY_PATH", "PKG_CONFIG_PATH", "CPATH"}
+        with mock.patch.dict("os.environ", dict.fromkeys(leading, "x") | {"PATH": "y"}):
+            environment = release.clean_environment()
+        self.assertFalse(leading & environment.keys())
+        self.assertEqual(environment["PATH"], "y")
+
+
+class DescriptionTests(unittest.TestCase):
+    """The `pkg-config` file, and our reading of it where there is no `pkg-config`."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory(prefix="a (place) ")
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name).resolve()
+        path = self.folder / c_library.PC
+        path.parent.mkdir(parents=True)
+        path.write_bytes(c_library.pkg_config_file("1.0"))
+
+    def test_it_follows_the_folder(self) -> None:
+        found = c_library.expand(self.folder / c_library.PC)
+        self.assertEqual(Path(found["Cflags"][0][2:]).resolve(), self.folder / "include")
+        self.assertEqual(Path(found["Libs"][0][2:]).resolve(), self.folder / "lib")
+        self.assertTrue(found["Libs"][1].startswith("-lemuella_j2k_capi"))
+        self.assertEqual(len(found["Libs.private"]), len(c_library.SYSTEM_LIBRARIES))
+
+    @unittest.skipIf(release.WINDOWS or shutil.which("pkg-config") is None, "needs pkg-config")
+    def test_pkg_config_reads_it_as_we_do(self) -> None:
+        environment = release.clean_environment()
+        found = c_library.flags(self.folder, environment)
+        self.assertEqual(found["Libs.private"], [f"-l{n}" for n in c_library.SYSTEM_LIBRARIES])
+        path = self.folder / c_library.PC
+        with (
+            mock.patch.object(c_library, "expand", return_value=c_library.expand(path)
+                              | {"Libs": ["-lother"]}),
+            self.assertRaisesRegex(release.ReleaseError, "differently"),
+        ):
+            c_library.flags(self.folder, environment)
+
+
+if __name__ == "__main__":
+    unittest.main()
