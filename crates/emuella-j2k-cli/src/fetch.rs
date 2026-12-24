@@ -13,6 +13,7 @@ use emuella_j2k_core::{
 use emuella_jpip::{FrameSize, ImageArea, IndexRange, Query, Reply, Round, StreamKind};
 use emuella_jpip_http::{Client, ClientError, ClientOptions};
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 pub(crate) const HELP: &str = "\
@@ -372,9 +373,11 @@ fn write(request: &Request, rebuilt: &RebuiltImage) -> Result<(), String> {
         }
     }
     // An interrupted write must not leave half a file. The first signal ends it
-    // and has the files removed, but not while a pipe has no reader. One time
-    // limit or key can bring two.
-    signals::note(3);
+    // and has the files removed, and one time limit or key can bring two. But a
+    // pipe or device may hold the program up, and then the second must end it.
+    let mut outputs = pictures.iter().map(|(path, _)| path).chain(&request.save);
+    let may_wait = outputs.any(|path| fs::metadata(path).is_ok_and(|found| !found.is_file()));
+    signals::note(if may_wait { 1 } else { 3 });
     let mut files = output::Files::new(&[], request.force);
     for (path, picture) in &pictures {
         files.add(path, |out| {

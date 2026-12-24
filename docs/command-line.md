@@ -544,9 +544,9 @@ components for a PNM file is not looked at until the end.
 Nothing is written before everything has come and is decoded. When the server or
 the connection fails for good, when the image on the server changes, or when an
 interrupt, termination or hang-up signal comes, no file is made or replaced.
-Only a fourth signal while files are written ends the program at once, and can
-leave files that are not whole. On systems other than Unix, the first interrupt
-can.
+Only a fourth signal while files are written ends the program at once, or a
+second when one of them is a pipe or a device, and can leave files that are not
+whole. On systems other than Unix, the first interrupt can.
 
 [The client](jpip.md#safety) trusts no server, and has its limits. A server that
 sends only a few bytes for each of a thousand requests is given up. The

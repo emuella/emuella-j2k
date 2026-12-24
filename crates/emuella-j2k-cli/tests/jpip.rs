@@ -826,6 +826,46 @@ fn a_fetch_that_is_interrupted_twice_writes_nothing() {
     }
 }
 
+/// A time limit must end a fetch that a pipe holds up.
+#[cfg(unix)]
+#[test]
+fn a_fetch_that_waits_for_a_reader_ends_at_the_second_signal() {
+    let folder = folder("jpip-no-reader");
+    image(&folder);
+    let made = Command::new("mkfifo").arg(folder.join("pipe")).status();
+    assert!(made.unwrap().success());
+    let server = Served::start(&folder, "image.jp2");
+    let before = names(&folder);
+    let line = format!(
+        "fetch {} pipe --format pnm --save new.jp2 --force",
+        server.url()
+    );
+    let mut program = Command::new(env!("CARGO_BIN_EXE_emuella-j2k"))
+        .args(line.split_whitespace())
+        .current_dir(&folder)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut errors = BufReader::new(program.stderr.take().unwrap());
+    let mut told = String::new();
+    while !told.contains("everything that the window needs has come") {
+        assert_ne!(errors.read_line(&mut told).unwrap(), 0, "{told}");
+    }
+    // It has some time to get to the pipe.
+    thread::sleep(Duration::from_millis(500));
+    signal("TERM", &program);
+    signal("TERM", &program);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while program.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            program.kill().unwrap();
+            panic!("it still waits");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(names(&folder), before);
+}
+
 /// A server that always has a little more does not hold a fetch for good.
 #[test]
 fn a_server_that_sends_a_byte_at_a_time_is_given_up() {
