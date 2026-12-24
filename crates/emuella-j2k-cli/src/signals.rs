@@ -1,17 +1,21 @@
 //! The signals that ask a program to stop.
 #![cfg_attr(unix, allow(unsafe_code))]
 
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 /// The signal that came, or 0.
 static CAUGHT: AtomicI32 = AtomicI32::new(0);
+/// How many more signals are only noted.
+static PATIENCE: AtomicU32 = AtomicU32::new(0);
 
-/// From now on the first signal to interrupt, end or hang up is only noted, so
-/// that the program can stop in good order. A second one ends it at once.
+/// From now on `patience` signals to interrupt, end or hang up are only noted,
+/// so that the program can stop in good order. Then the same signal ends it at
+/// once.
 ///
 /// A signal that the program was started to ignore, as `nohup` does, stays
 /// ignored. Other systems than Unix end the program as before.
-pub(crate) fn note() {
+pub(crate) fn note(patience: u32) {
+    PATIENCE.store(patience, Ordering::SeqCst);
     #[cfg(unix)]
     unix::note();
 }
@@ -28,7 +32,7 @@ pub(crate) fn caught() -> Option<&'static str> {
 
 #[cfg(unix)]
 mod unix {
-    use super::CAUGHT;
+    use super::{CAUGHT, PATIENCE};
     use std::ffi::c_int;
     use std::sync::atomic::Ordering;
 
@@ -45,17 +49,21 @@ mod unix {
 
     extern "C" fn handler(number: c_int) {
         CAUGHT.store(number, Ordering::SeqCst);
-        // SAFETY: `signal` may be called from a handler, and the number is that
-        // of the signal being handled.
-        unsafe { signal(number, DEFAULT) };
+        let left = PATIENCE.load(Ordering::SeqCst).saturating_sub(1);
+        PATIENCE.store(left, Ordering::SeqCst);
+        if left == 0 {
+            // SAFETY: `signal` may be called from a handler, and the number is
+            // that of the signal being handled.
+            unsafe { signal(number, DEFAULT) };
+        }
     }
 
     pub(super) fn note() {
         for number in SIGNALS {
             // SAFETY: The numbers are those of signals, IGNORE is an action, and
             // `handler` has the type that an action must have. All that it does
-            // is allowed in a handler: a store in a lock-free atomic, and
-            // `signal`.
+            // is allowed in a handler: loads and stores of lock-free atomics,
+            // and `signal`.
             unsafe {
                 if signal(number, IGNORE) != IGNORE {
                     signal(number, handler as *const () as usize);

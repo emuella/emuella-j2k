@@ -23,17 +23,18 @@ inspect/decode/encode entry points. Lower-level crates parse boxes and markers,
 walk packets, decode or encode code blocks, and apply transforms. Optional
 parallel and SIMD paths retain deterministic scalar fallbacks.
 
-Among the library and application crates, project-authored unsafe code is
-confined to two; the others keep `unsafe_code = "deny"`. The only other
-exception is test-only: the diagnostic allocation-meter examples in
-`emuella-j2k-test-support` wrap the system allocator, and they are never
-linked into codec libraries. `emuella-j2k-accel` is the internal acceleration
-boundary. It holds raw-pointer output views that parallel workers split by
-consuming ownership, with manual `Send` implementations for those views. It
-also holds pointer-based scalar kernels and SIMD intrinsic kernels selected by
-runtime CPU detection. Callers reach them only through checked safe wrappers
-that validate geometry and source bounds first. The C API unsafe inventory and
-its audit do not cover this crate.
+Among the library crates, project-authored unsafe code is confined to two; the
+others keep `unsafe_code = "deny"`. So does the CLI, except in its `signals`
+module, which has the C library note a signal to stop. The only other exception
+is test-only: the diagnostic allocation-meter examples in
+`emuella-j2k-test-support` wrap the system allocator, and they are never linked
+into codec libraries. `emuella-j2k-accel` is the internal acceleration boundary.
+It holds raw-pointer output views that parallel workers split by consuming
+ownership, with manual `Send` implementations for those views. It also holds
+pointer-based scalar kernels and SIMD intrinsic kernels selected by runtime CPU
+detection. Callers reach them only through checked safe wrappers that validate
+geometry and source bounds first. The C API unsafe inventory and its audit do
+not cover this crate.
 
 The container crate's `mj2` module reads the structure of
 [Motion JPEG 2000](motion-jpeg-2000.md) files over a borrowed byte slice: the

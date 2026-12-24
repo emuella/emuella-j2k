@@ -5,13 +5,14 @@
 mod common;
 
 use common::{fail, folder, grey_profile, names, program, succeed};
+use emuella_jpip::{BinKey, DataMessage, EndReason, encode_end, encode_message};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -32,11 +33,15 @@ struct Served {
 
 impl Served {
     fn start(folder: &Path, line: &str) -> Self {
+        Self::start_with(folder, line, Stdio::piped())
+    }
+
+    fn start_with(folder: &Path, line: &str, input: Stdio) -> Self {
         let mut program = Command::new(env!("CARGO_BIN_EXE_emuella-j2k"))
             .arg("serve")
             .args(line.split_whitespace())
             .current_dir(folder)
-            .stdin(Stdio::piped())
+            .stdin(input)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -416,6 +421,25 @@ fn serve_ends_with_its_input() {
     assert!(TcpStream::connect(at).is_err());
 }
 
+/// Someone else who has the same input can make it one that does not wait.
+#[cfg(unix)]
+#[test]
+fn serve_goes_on_while_its_input_has_nothing() {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    let folder = folder("jpip-no-wait");
+    image(&folder);
+    let (mine, input) = UnixStream::pair().unwrap();
+    input.set_nonblocking(true).unwrap();
+    let mut server = Served::start_with(&folder, "image.jp2", OwnedFd::from(input).into());
+    thread::sleep(Duration::from_millis(500));
+    assert!(server.program.try_wait().unwrap().is_none());
+    fetch(&folder, &format!("{} --save x.jp2", server.url()));
+    drop(mine);
+    let (status, last) = server.end();
+    assert!(status.success(), "{last}");
+    assert!(last.contains("standard input ended"), "{last}");
+}
+
 #[cfg(unix)]
 #[test]
 fn serve_ends_at_a_signal() {
@@ -751,9 +775,11 @@ fn a_fetch_that_is_interrupted_writes_nothing() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // This waits until the program has the pipe open, which fills before it
+    // The pipe opens when the program opens it too, and fills before the program
     // gets to the other file.
-    let mut picture = fs::File::open(&pipe).unwrap();
+    let (opened, picture) = mpsc::channel();
+    thread::spawn(move || opened.send(fs::File::open(&pipe).unwrap()));
+    let mut picture = picture.recv_timeout(Duration::from_secs(60)).unwrap();
     signal("INT", &program);
     let mut bytes = Vec::new();
     picture.read_to_end(&mut bytes).unwrap();
@@ -762,4 +788,82 @@ fn a_fetch_that_is_interrupted_writes_nothing() {
     assert_eq!(output.status.code(), Some(2), "{errors}");
     assert!(errors.contains("SIGINT came"), "{errors}");
     assert_eq!(names(&folder), before);
+}
+
+/// One time limit, or an impatient user, can bring two signals.
+#[cfg(unix)]
+#[test]
+fn a_fetch_that_is_interrupted_twice_writes_nothing() {
+    let folder = folder("jpip-interrupted-twice");
+    // A picture that takes a while to compress.
+    picture(&folder, "in.ppm", 1500, 1200);
+    succeed(&folder, "encode in.ppm image.jp2 --rate 0.1 --levels 2");
+    fs::write(folder.join("old.png"), "old").unwrap();
+    let server = Served::start(&folder, "image.jp2");
+    let before = contents(&folder);
+    for line in ["new.png --save new.jp2", "old.png --save new.jp2 --force"] {
+        let line = format!("fetch {} {line}", server.url());
+        let mut program = Command::new(env!("CARGO_BIN_EXE_emuella-j2k"))
+            .args(line.split_whitespace())
+            .current_dir(&folder)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The picture is under way as soon as there is another file.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while names(&folder).len() == before.len() {
+            assert!(program.try_wait().unwrap().is_none(), "{line}");
+            assert!(Instant::now() < deadline, "{line}");
+            thread::sleep(Duration::from_millis(1));
+        }
+        signal("TERM", &program);
+        signal("TERM", &program);
+        let output = program.wait_with_output().unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{errors}");
+        assert!(errors.contains("SIGTERM came"), "{errors}");
+        assert_eq!(contents(&folder), before, "{line}");
+    }
+}
+
+/// A server that always has a little more does not hold a fetch for good.
+#[test]
+fn a_server_that_sends_a_byte_at_a_time_is_given_up() {
+    let folder = folder("jpip-drops");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/a.jp2", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let mut offset = 0;
+        // The program has ended when a connection that it had closes.
+        let (mut client, _) = listener.accept().unwrap();
+        let mut request = [0; 4096];
+        while let Ok(1..) = client.read(&mut request) {
+            let message = DataMessage {
+                key: BinKey { class: 6, id: 0 },
+                offset,
+                final_bin: false,
+                auxiliary: None,
+                bytes: &[0],
+            };
+            let message = encode_message(message).unwrap();
+            let body = [&message[..], &encode_end(EndReason::ByteLimit.code())].concat();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/jpp-stream\r\nJPIP-tid: a\r\n\
+                 Content-Length: {}\r\n\r\n",
+                body.len()
+            );
+            if client
+                .write_all(&[head.as_bytes(), &body].concat())
+                .is_err()
+            {
+                break;
+            }
+            offset += 1;
+        }
+        offset
+    });
+    let errors = fail(&folder, &format!("fetch {url} x.png"));
+    assert!(errors.contains("too little at a time"), "{errors}");
+    assert_eq!(server.join().unwrap(), 1000);
+    assert!(names(&folder).is_empty());
 }

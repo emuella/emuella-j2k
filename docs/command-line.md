@@ -492,11 +492,11 @@ emuella-j2k: listening on 127.0.0.1:8080 until a signal comes or standard input 
 
 It stops in good order, with status 0, when an interrupt, termination or hang-up
 signal comes, or when standard input ends, so that a program that starts it can
-stop it by closing a pipe. A second signal ends it at once. `--ignore-input`
-leaves standard input alone. It is needed for a service whose input is empty,
-and for a job in the background of a terminal, which the system would suspend
-for reading. On systems other than Unix, an interrupt ends the program without
-good order.
+stop it by closing a pipe. The same signal ends it at once when it comes again.
+`--ignore-input` leaves standard input alone. It is needed for a service whose
+input is empty, and for a job in the background of a terminal, which the system
+would suspend for reading. On systems other than Unix, an interrupt ends the
+program without good order.
 
 ## `fetch`
 
@@ -532,7 +532,8 @@ emuella-j2k fetch http://127.0.0.1:8080/harbour.jp2 mole.png \
   134,217,728, and 1,048,576 without it. Standard error tells how much has come
   after each.
 - `--stream jpt` asks for data by tiles instead of precincts. A server without
-  such data refuses it.
+  such data refuses it. An image of very many precincts may come whole only in
+  this way, since a server and a client keep account of only so many.
 - `--max-cache-bytes N` is the most that is held at a time, 134,217,728 without
   it. An image or window that needs more is refused.
 
@@ -541,9 +542,19 @@ region outside it, is refused before the rest is fetched. The number of
 components for a PNM file is not looked at until the end.
 
 Nothing is written before everything has come and is decoded. When the server or
-the connection fails for good, when the image on the server changes, or when a
-signal comes, no file is made or replaced. [The client](jpip.md#safety) trusts
-no server, and has its limits. The connection is not encrypted.
+the connection fails for good, when the image on the server changes, or when an
+interrupt, termination or hang-up signal comes, no file is made or replaced.
+Only a fourth signal while files are written ends the program at once, and can
+leave files that are not whole. On systems other than Unix, the first interrupt
+can.
+
+[The client](jpip.md#safety) trusts no server, and has its limits. A server that
+sends only a few bytes for each of a thousand requests is given up. The
+connection is not encrypted.
+
+`fetch` cannot put together an image of several tiles whose packet headers are
+all in the main header, unless it has TLM marker segments, though `serve` offers
+it.
 
 ## Files that are written
 

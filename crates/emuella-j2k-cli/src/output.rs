@@ -1,7 +1,8 @@
-//! The files that `decode` and `encode` write.
+//! The files that `decode`, `encode` and `fetch` write.
 
+use crate::signals;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, ErrorKind, Write};
+use std::io::{self, BufWriter, ErrorKind, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,23 @@ struct Target {
     temporary: Option<PathBuf>,
     /// Whether this program made the file that it writes, and so may remove it.
     made: bool,
+}
+
+/// A file that takes nothing more once a signal has been noted, so that a long
+/// write ends soon and what it made is removed.
+struct Interruptible(File);
+
+impl Write for Interruptible {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match signals::caught() {
+            Some(signal) => Err(io::Error::other(format!("{signal} came"))),
+            None => self.0.write(bytes),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
 /// Refuse to write to `path` when it exists without `force`, or leads to one of
@@ -62,7 +80,7 @@ impl<'a> Files<'a> {
         check(path, self.inputs, self.force)?;
         let (file, target) = open(path, self.force, &mut self.temporary_names)?;
         self.targets.push(target);
-        let mut out = BufWriter::new(file);
+        let mut out = BufWriter::new(Interruptible(file));
         write(&mut out).map_err(|error| cannot_write(path, error))?;
         out.flush().map_err(|error| cannot_write(path, error))
     }

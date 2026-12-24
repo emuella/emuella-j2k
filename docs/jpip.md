@@ -801,10 +801,11 @@ loopback interface:
   same pictures again from the file that `--save` writes;
 - names that a request has no right to, and directories with links, hidden files and
   files that cannot be served;
-- each signal, the end of standard input, and every refusal of both commands;
+- each signal, the end of standard input, a server that sends a byte at a time, and
+  every refusal of both commands;
 - servers that break off after so many bytes or are something else, a file that
-  changes while it is served, a disk that is full and an interrupt in the middle of
-  writing, after which no file is new or changed.
+  changes while it is served, a disk that is full, and one interrupt or two in the
+  middle of writing, after which no file is new or changed.
 
 No other JPIP program has read these data-bins, or talked to this server or this
 client.

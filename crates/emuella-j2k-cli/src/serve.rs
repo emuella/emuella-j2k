@@ -60,7 +60,7 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     let connections = request.options.limits.connections;
     let host = request.options.hosts.first().cloned();
     let shelf = Shelf::fill(&request.paths, connections)?;
-    signals::note();
+    signals::note(1);
     let asked = request.options.address;
     let server = Server::start(shelf.catalogue, request.options)
         .map_err(|error| format!("cannot listen on {asked}: {error}"))?;
@@ -104,6 +104,8 @@ fn wait(ignore_input: bool) -> String {
                     Ok(0) => break,
                     Ok(_) => {}
                     Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                    // Another program with the same input may have asked for this.
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => thread::sleep(PAUSE),
                     Err(_) => break,
                 }
             }

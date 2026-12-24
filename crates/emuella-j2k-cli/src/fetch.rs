@@ -57,6 +57,10 @@ const STEPS: std::ops::RangeInclusive<u64> = 1024..=128 << 20;
 /// that has not come, and headers.
 const REBUILD_EXTRA: u64 = 16 << 20;
 
+/// So many requests must have brought this many bytes each on average. A server
+/// could otherwise make a fetch last for as long as it likes.
+const LEAST: (u64, u64) = (1000, 32);
+
 #[derive(Debug)]
 struct Request {
     url: String,
@@ -132,9 +136,12 @@ fn differ(save: &Path, picture: &Path) -> Result<(), String> {
 
 fn failed(error: ClientError) -> String {
     let advice = match error {
-        ClientError::CacheFull => "; --max-cache-bytes allows more",
+        ClientError::CacheFull => {
+            "; --max-cache-bytes allows more bytes, and --stream jpt has fewer parts"
+        }
         ClientError::Stalled(_) => {
-            "; a smaller --region or a larger --reduce may come whole, and --max-bytes takes part"
+            "; a smaller --region, a larger --reduce or --stream jpt may come whole, and \
+             --max-bytes takes part"
         }
         ClientError::Changed => "; run the command again for the new one",
         _ => "",
@@ -214,6 +221,10 @@ impl Reported {
             }
             if fetched.is_complete() {
                 return Ok(true);
+            }
+            let (requests, bytes) = LEAST;
+            if self.requests >= requests && client.cache().bytes() as u64 / self.requests < bytes {
+                return Err("cannot fetch: the server sends too little at a time".to_owned());
             }
         }
         Ok(false)
@@ -360,25 +371,24 @@ fn write(request: &Request, rebuilt: &RebuiltImage) -> Result<(), String> {
             differ(save, path)?;
         }
     }
-    // An interrupted write must not leave half a file.
-    signals::note();
-    let go_on = || match signals::caught() {
-        Some(signal) => Err(format!("{signal} came, so nothing is written")),
-        None => Ok(()),
-    };
+    // An interrupted write must not leave half a file. The first signal ends it
+    // and has the files removed, but not while a pipe has no reader. One time
+    // limit or key can bring two.
+    signals::note(3);
     let mut files = output::Files::new(&[], request.force);
     for (path, picture) in &pictures {
         files.add(path, |out| {
             picture::write(picture, request.decode.format, out)
         })?;
-        go_on()?;
     }
     if let Some(save) = &request.save {
         files.add(save, |out| {
             out.write_all(&rebuilt.bytes)
                 .map_err(|error| error.to_string())
         })?;
-        go_on()?;
+    }
+    if let Some(signal) = signals::caught() {
+        return Err(format!("{signal} came, so nothing is written"));
     }
     files.finish()?;
     for (path, _) in &pictures {
