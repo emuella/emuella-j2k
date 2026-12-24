@@ -56,7 +56,8 @@ pub enum Turn {
 pub enum SessionError {
     /// There is no such channel, or no longer.
     Channel,
-    /// There is no room for another session, channel or request.
+    /// There is no room for another request on the channel, or for a channel
+    /// to another target.
     Full,
     /// The request has a `qid` that has had its turn or is in the queue.
     RequestId,
@@ -87,8 +88,8 @@ struct Entry {
     number: u64,
     qid: Option<u64>,
     waits: bool,
-    /// Its turn only moves the queue on.
-    void: bool,
+    /// The channel is there because of this request.
+    opens: bool,
 }
 struct Channel {
     target: String,
@@ -98,33 +99,76 @@ struct Channel {
     /// The request that made the channel had no `qid`, and none has come since.
     unnumbered: bool,
     queue: Vec<Entry>,
+    /// Numbers not yet reached whose requests were refused or given up, as
+    /// runs, first and last, that do not touch.
+    refused: Vec<[u64; 2]>,
     running: Option<u64>,
     /// To close once the running request is done.
     close: Option<Close>,
     closing: bool,
 }
 impl Channel {
-    fn fits(&self, qid: u64) -> bool {
-        self.next == Some(qid) || (self.unnumbered && qid == 1)
+    /// The `qid` that comes next. After an opening request without one that is
+    /// 1 if there is such a request, and otherwise 2.
+    fn awaited(&self) -> Option<u64> {
+        let one = self.queue.iter().any(|entry| entry.qid == Some(1)) || self.is_refused(1);
+        if self.unnumbered && one {
+            Some(1)
+        } else {
+            self.next
+        }
     }
-    /// Take the next entry, if it may go now, after any void ones.
+    fn is_refused(&self, qid: u64) -> bool {
+        self.refused
+            .iter()
+            .any(|[first, last]| (*first..=*last).contains(&qid))
+    }
+    /// Whether the number has had its turn, is in the queue or was refused.
+    fn is_used(&self, qid: u64) -> bool {
+        let passed = self.next.is_none_or(|next| qid < next) && !(self.unnumbered && qid == 1);
+        passed || self.is_refused(qid) || self.queue.iter().any(|other| other.qid == Some(qid))
+    }
+    /// Count a number as used. False says that there is no room to.
+    fn refuse(&mut self, qid: u64, most: usize) -> bool {
+        if self.is_used(qid) {
+            return true;
+        }
+        // Join it to the runs that it touches.
+        let mut run = [qid, qid];
+        self.refused.retain(|&[first, last]| {
+            if last.checked_add(1) == Some(qid) {
+                run[0] = first;
+            } else if qid.checked_add(1) == Some(first) {
+                run[1] = last;
+            } else {
+                return true;
+            }
+            false
+        });
+        self.refused.push(run);
+        self.line_up();
+        self.refused.len() <= most
+    }
+    /// The place in the queue of the request that may go now.
     fn line_up(&mut self) -> Option<usize> {
         loop {
-            let at = self
-                .queue
-                .iter()
-                .position(|entry| entry.qid.is_none_or(|qid| self.fits(qid)))?;
-            if !self.queue[at].void {
-                return Some(at);
-            }
-            self.take(at);
+            let awaited = self.awaited();
+            let run = self.refused.iter().position(|[first, last]| {
+                awaited.is_some_and(|awaited| (*first..=*last).contains(&awaited))
+            });
+            let Some(run) = run else {
+                return self
+                    .queue
+                    .iter()
+                    .position(|entry| entry.qid.is_none() || entry.qid == awaited);
+            };
+            let [_, last] = self.refused.remove(run);
+            self.pass(last);
         }
     }
-    fn take(&mut self, at: usize) {
-        if let Some(qid) = self.queue.remove(at).qid {
-            self.next = qid.checked_add(1);
-            self.unnumbered = false;
-        }
+    fn pass(&mut self, qid: u64) {
+        self.next = qid.checked_add(1);
+        self.unnumbered = false;
     }
     fn overtaken(&mut self) -> bool {
         self.line_up().is_some_and(|at| !self.queue[at].waits)
@@ -192,6 +236,10 @@ impl Sessions {
     /// targets and change with their data. `offer` is the name of a new
     /// channel, for a request with a `cnew` that the server grants. Names must
     /// be hard to guess: whoever knows one can use the channel.
+    ///
+    /// Without room for the new channel the request is served as if it had not
+    /// asked for one, unless it names another target than its channel's. After
+    /// an error, give the request to [`refuse`](Self::refuse).
     pub fn arrive(
         &mut self,
         query: &Query,
@@ -216,12 +264,22 @@ impl Sessions {
             }
         }
         let qid = query.qid.filter(|qid| *qid != 0);
-        let (cid, new_channel) = match (offer, &query.cid) {
-            (Some(offer), _) => {
-                let home = home.zip(query.cid.as_deref());
-                self.new_channel(offer, home, tid, kind, qid, now)?;
-                (offer, true)
+        let mut offer = offer;
+        if let Some(cid) = offer {
+            let home = home.zip(query.cid.as_deref());
+            match self.new_channel(cid, home, tid, kind, qid, now) {
+                Err(SessionError::Full)
+                    if home.is_none_or(|(_, cid)| {
+                        self.channel(cid).is_some_and(|(target, _)| target == tid)
+                    }) =>
+                {
+                    offer = None;
+                }
+                other => other?,
             }
+        }
+        let (cid, new_channel) = match (offer, &query.cid) {
+            (Some(offer), _) => (offer, true),
             (None, Some(cid)) => (cid.as_str(), false),
             (None, None) => {
                 if let Some(Close::Channels(channels)) = &query.cclose {
@@ -239,7 +297,7 @@ impl Sessions {
             number,
             qid,
             waits: query.wait == Some(true),
-            void: false,
+            opens: new_channel,
         };
         let id = *self.channels.get(cid).ok_or(SessionError::Channel)?;
         let session = self.sessions.get_mut(&id).ok_or(SessionError::Channel)?;
@@ -340,6 +398,7 @@ impl Sessions {
                 next: Some(qid.unwrap_or(2)),
                 unnumbered: qid.is_none(),
                 queue: Vec::new(),
+                refused: Vec::new(),
                 running: None,
                 close: None,
                 closing: false,
@@ -350,26 +409,21 @@ impl Sessions {
     }
     /// Take note of a request that is refused with an error status. When it
     /// has a `qid`, those after it no longer wait for it.
+    ///
+    /// A channel remembers as many separate runs of such numbers as requests
+    /// may wait on it. One with more is closed, so that nothing waits for ever.
     pub fn refuse(&mut self, cid: &str, qid: Option<u64>, now: u64) {
         let Some(qid) = qid.filter(|qid| *qid != 0) else {
             return;
         };
-        let number = self.next;
-        let limits = self.limits;
+        let most = self.limits.waiting;
         if let Ok(id) = self.open_channel(cid)
             && let Some(session) = self.sessions.get_mut(&id)
             && let Some(channel) = session.channels.get_mut(cid)
         {
-            let entry = Entry {
-                number,
-                qid: Some(qid),
-                waits: false,
-                void: true,
-            };
-            if place(channel, entry, limits.waiting).is_ok() {
-                self.next += 1;
-                session.active = session.active.max(now);
-                channel.line_up();
+            session.active = session.active.max(now);
+            if !channel.refuse(qid, most) {
+                self.close(cid);
             }
         }
     }
@@ -392,7 +446,7 @@ impl Sessions {
         if channel.running == Some(ticket.number) {
             return Ok(Turn::Start);
         }
-        let mine = |entry: &Entry| entry.number == ticket.number && !entry.void;
+        let mine = |entry: &Entry| entry.number == ticket.number;
         if !channel.queue.iter().any(mine) {
             return Err(SessionError::Channel);
         }
@@ -403,12 +457,22 @@ impl Sessions {
             Some(at) if mine(&channel.queue[at]) => at,
             _ => return Ok(Turn::Wait),
         };
-        channel.take(at);
+        let entry = channel.queue.remove(at);
+        if let Some(qid) = entry.qid {
+            channel.pass(qid);
+        }
         session.active = session.active.max(now);
-        channel
+        if channel
             .profile
             .update(&query.cap, &query.pref, most)
-            .map_err(|_| SessionError::Capabilities)?;
+            .is_err()
+        {
+            // An error makes no channel.
+            if entry.opens {
+                self.close(&ticket.channel);
+            }
+            return Err(SessionError::Capabilities);
+        }
         if query.tid.as_ref().is_none_or(|tid| *tid == channel.target)
             && let Some(target) = session.targets.get_mut(&channel.target)
         {
@@ -465,6 +529,7 @@ impl Sessions {
     /// The request is done with: it was answered, or its client has gone,
     /// before its turn or after. Channels that it closes are now closed.
     pub fn finish(&mut self, ticket: &Ticket, now: u64) {
+        let most = self.limits.waiting;
         let Ok((session, cid)) = self.find(ticket) else {
             return;
         };
@@ -481,8 +546,12 @@ impl Sessions {
             .iter()
             .position(|entry| entry.number == ticket.number)
         {
-            channel.queue[at].void = true;
-            channel.line_up();
+            let entry = channel.queue.remove(at);
+            if let Some(qid) = entry.qid
+                && !channel.refuse(qid, most)
+            {
+                self.close(&ticket.channel);
+            }
         }
     }
     /// Close what the request that has just had its turn wants closed, and the
@@ -554,11 +623,8 @@ impl Sessions {
     }
 }
 fn place(channel: &mut Channel, entry: Entry, most: usize) -> Result<(), SessionError> {
-    if let Some(qid) = entry.qid {
-        let passed = !channel.fits(qid) && channel.next.is_none_or(|next| qid < next);
-        if passed || channel.queue.iter().any(|other| other.qid == Some(qid)) {
-            return Err(SessionError::RequestId);
-        }
+    if entry.qid.is_some_and(|qid| channel.is_used(qid)) {
+        return Err(SessionError::RequestId);
     }
     if channel.queue.len() >= most {
         return Err(SessionError::Full);

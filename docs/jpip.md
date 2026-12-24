@@ -107,7 +107,7 @@ Also outside JPIP in Emuella are:
 
 - the transports over TCP and UDP (Annexes G, H and K). `cnew` may ask for them,
   and the server grants a channel over HTTP if the request allows that too, or
-  else answers the request on its own;
+  else serves the request as if it had asked for no channel;
 - more than one codestream in a target;
 - encryption and authentication. The server will listen on the local machine
   unless told otherwise, and one that others can reach needs a reverse proxy in
@@ -145,7 +145,12 @@ whatever has happened.
   asked for it. After that each has its own.
 - A request that is refused changes nothing, but its `qid` counts as used
   (D.1.4, page 78). `Query::sender` finds the channel and the `qid` of a query
-  that could not be read, and `Sessions::refuse` records them.
+  that could not be read, and `Sessions::refuse` records them. A channel with
+  more such numbers in store than it can remember is closed, so that no request
+  waits for one that will not come.
+- A request for a new channel that there is no room for is served without one,
+  on the channel that it names or on its own (C.3.3, pages 40 and 41). Only one
+  that names another target than its channel's is refused.
 
 ### Cache models
 
@@ -210,7 +215,9 @@ quantity that the other side chooses has a limit that applies before it is used.
 | Length of a query, and entries of any list in it | `QueryLimits`: 64 KiB and 4,096 | Caller |
 | Entries of a list in a reply | The argument of `Reply::parse` | Caller |
 | Sessions, channels of one, requests waiting on a channel, bins in a model, capabilities of a channel, idle time and lifetime | `SessionLimits` | Caller |
-| Bins in the model of a request on its own | The argument of `ServerModel::for_request` | Caller |
+| Separate runs of `qid`s that a channel remembers as refused | The requests that may wait on it, after which the channel is closed | Caller |
+| Colour methods that a channel remembers from `pref` | `QueryLimits::entries` | Caller |
+| Bins in the model of a request on its own | The argument of `ServerModel::for_request`, or the request's statements on single bins if they are more | Caller |
 | Statements on many bins in a request on its own | 64 | Fixed |
 | Entries of a model that the statements of one request may visit | 2^20, after which a removal clears the model | Fixed |
 | Separate runs of bytes held in the model of one bin | 16, after which one is forgotten | Fixed |
@@ -234,7 +241,7 @@ Where the text leaves something open, or could be read in two ways:
 
 - **First `qid`.** When the request that opens a channel has no `qid`, the first
   one on the channel that has may be 1 or 2, since the opening request may or may
-  not count as the first (C.3.5, page 41).
+  not count as the first (C.3.5, page 41). When both wait, 1 goes first.
 - **`qid=0`** is the same as none.
 - **`twait`** gives the latest time at which the request should take over
   (C.7.8, page 64). It takes over at once, which is never too late.

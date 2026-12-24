@@ -319,16 +319,24 @@ fn numbers_of_sessions_channels_and_requests_are_bounded() {
     server.open("cid=a&cnew=http", "a2");
     server.open("cid=a&cnew=http", "a3");
     assert_eq!(
-        server.arrive("cid=a&cnew=http", Some("a4")),
+        server
+            .sessions
+            .arrive(&query("cid=a&cnew=http"), "sea-2", JPP, Some("a4"), 0),
         Err(SessionError::Full)
     );
     server.open("cnew=http", "b");
-    assert_eq!(
-        server.arrive("cnew=http", Some("c")),
-        Err(SessionError::Full)
-    );
+    // Without room for its channel, a request is served without one.
+    assert_eq!(server.arrive("cnew=http", Some("c")), Ok(Arrival::Alone));
+    let Ok(Arrival::Queued {
+        ticket,
+        new_channel: false,
+    }) = server.arrive("cid=a&cnew=http&qid=2", Some("a4"))
+    else {
+        panic!()
+    };
+    assert_eq!(ticket.channel(), "a");
     assert_eq!(SessionError::Full.status().code(), 503);
-    for qid in 3..7 {
+    for qid in 3..6 {
         server.queued(&format!("cid=a&qid={qid}"));
     }
     assert_eq!(server.arrive("cid=a&qid=9", None), Err(SessionError::Full));
@@ -342,6 +350,84 @@ fn numbers_of_sessions_channels_and_requests_are_bounded() {
         server.sessions.close("x");
         assert_eq!(server.sessions.channel("x"), None);
     }
+}
+
+#[test]
+fn numbers_that_come_out_of_order_all_have_their_turn() {
+    for order in [[1, 2, 3], [2, 1, 3], [3, 2, 1], [2, 3, 1]] {
+        let mut server = Server::new();
+        let Ok(Arrival::Queued { ticket: open, .. }) = server.arrive("cnew=http", Some("a")) else {
+            panic!()
+        };
+        assert_eq!(server.turn(&open, "cnew=http"), Ok(Turn::Start));
+        let text = |qid| format!("cid=a&qid={qid}&wait=yes");
+        let mut tickets = order.map(|qid| (qid, server.queued(&text(qid))));
+        server.sessions.finish(&open, 0);
+        tickets.sort_by_key(|(qid, _)| *qid);
+        for (at, (qid, ticket)) in tickets.iter().enumerate() {
+            for (later, ticket) in &tickets[at + 1..] {
+                assert_eq!(server.turn(ticket, &text(*later)), Ok(Turn::Wait));
+            }
+            assert_eq!(server.turn(ticket, &text(*qid)), Ok(Turn::Start));
+            server.sessions.finish(ticket, 0);
+        }
+    }
+}
+
+#[test]
+fn a_number_refused_for_want_of_room_does_not_hold_up_the_rest() {
+    let mut server = Server::new();
+    server.open("cnew=http&qid=1", "a");
+    let text = |qid| format!("cid=a&qid={qid}&wait=yes");
+    let tickets = [2, 3, 4, 5].map(|qid| (qid, server.queued(&text(qid))));
+    // 6 to 9 are one run, whatever their order, and 11 another.
+    for qid in [6, 8, 11, 9, 7] {
+        assert_eq!(server.arrive(&text(qid), None), Err(SessionError::Full));
+        server.sessions.refuse("a", Some(qid), 0);
+    }
+    for (qid, ticket) in tickets {
+        assert_eq!(server.turn(&ticket, &text(qid)), Ok(Turn::Start));
+        server.sessions.finish(&ticket, 0);
+    }
+    for qid in [6, 9, 11] {
+        assert_eq!(
+            server.arrive(&text(qid), None),
+            Err(SessionError::RequestId)
+        );
+    }
+    for qid in [10, 12] {
+        let ticket = server.queued(&text(qid));
+        assert_eq!(server.turn(&ticket, &text(qid)), Ok(Turn::Start));
+        server.sessions.finish(&ticket, 0);
+    }
+    // Four runs are remembered. A fifth closes the channel, and so does a
+    // request given up in the queue.
+    for given_up in [false, true] {
+        let mut server = Server::new();
+        server.open("cnew=http&qid=1", "a");
+        for qid in [10, 20, 30, 40, 20] {
+            server.sessions.refuse("a", Some(qid), 0);
+        }
+        assert!(server.sessions.channel("a").is_some());
+        if given_up {
+            let ticket = server.queued("cid=a&qid=50");
+            server.sessions.finish(&ticket, 0);
+        } else {
+            server.sessions.refuse("a", Some(50), 0);
+        }
+        assert_eq!(server.arrive("cid=a", None), Err(SessionError::Channel));
+    }
+}
+
+#[test]
+fn an_error_makes_no_channel() {
+    let mut server = Server::new();
+    let text = "cnew=http&cap=vc.a,vc.b,vc.c,vc.d,vc.e";
+    let Ok(Arrival::Queued { ticket, .. }) = server.arrive(text, Some("a")) else {
+        panic!()
+    };
+    assert_eq!(server.turn(&ticket, text), Err(SessionError::Capabilities));
+    assert!(server.sessions.is_empty());
 }
 
 /// Any order of calls keeps the bounds and lets each request end once.
@@ -360,7 +446,10 @@ fn random_calls_keep_the_rules() {
             match numbers.below(6) {
                 0 => {
                     let text = format!("cnew=http&qid={qid}");
-                    let _ = server.arrive(&text, Some(&format!("c{}", at % 8)));
+                    let offer = format!("c{}", at % 8);
+                    if let Ok(Arrival::Queued { ticket, .. }) = server.arrive(&text, Some(&offer)) {
+                        open.push((ticket, text));
+                    }
                 }
                 1 => server.sessions.refuse(&cid, Some(qid), server.now),
                 2 | 3 => {
@@ -389,6 +478,24 @@ fn random_calls_keep_the_rules() {
             }
             assert!(server.sessions.len() <= LIMITS.sessions);
         }
+        // Nothing waits for a number that has passed: with every gap refused,
+        // each request that is left has its turn.
+        for qid in 1..=9 {
+            for at in 0..8 {
+                let cid = format!("c{at}");
+                server.sessions.refuse(&cid, Some(qid), server.now);
+            }
+        }
+        for _ in 0..open.len() {
+            open.retain(|(ticket, text)| match server.turn(ticket, text) {
+                Ok(Turn::Wait) => true,
+                _ => {
+                    server.sessions.finish(ticket, server.now);
+                    false
+                }
+            });
+        }
+        assert!(open.is_empty(), "{open:?}");
         server.sessions.expire(server.now + LIMITS.lifetime);
         assert!(server.sessions.is_empty());
     }

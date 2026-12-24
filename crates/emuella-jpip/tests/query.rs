@@ -17,8 +17,8 @@ const REQUESTS: &[&str] = &[
     "cclose=a1,b2&metareq=[asoc:20/ws!;xml_:r;*:0]R6D2,[\\165\\165id/ga]!!",
     "model=Hm,-M0:15,[0],P7:L2,-t1c0r2p5:L1,H3,-T4:900&tpmodel=2.1,-3.0-5.2,[0],1.7&mset=0-3:2",
     "need=[0;2-],P*,t0-5c*r0-1p2:L3,M*,H*,r1&tpneed=0.0-9.1",
-    "cap=cc.jp2_,cc.mjp2,vc.example.zoom:2.5,vc.x,depth:12,config:6&pref=fullwindow/r,\
-     color-ricc:2;color-enum,mbw:3M,slice:4/r,meta:orig,codeseq:interleaved,concise,later:x/r",
+    "cap=cc.jp2_,cc.mjp2,vc.example.zoom:2.5,vc.x,depth:12,config:6&pref=mbw:3M,\
+     color-enum:5;color-icc:3,slice:4/r,progressive/r,meta:orig,codeseq:interleaved,concise,later:x/r",
 ];
 
 #[test]
@@ -114,7 +114,7 @@ fn every_field_in_use_is_read() {
     let sixth = query(REQUESTS[5]);
     assert_eq!(sixth.cap[0], Capability::Brand(*b"jp2 "));
     assert_eq!(sixth.cap[4], Capability::Depth(12));
-    assert_eq!(sixth.pref[2].preference, Preference::MaxBandwidth(3 << 20));
+    assert_eq!(sixth.pref[0].preference, Preference::MaxBandwidth(3 << 20));
     let unmet = sixth.unmet_preferences(|preference| {
         matches!(preference, Preference::Window(_) | Preference::Slice(_))
     });

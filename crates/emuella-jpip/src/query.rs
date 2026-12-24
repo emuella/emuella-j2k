@@ -213,10 +213,10 @@ pub enum Close {
 /// use emuella_jpip::{FrameSize, Query, QueryLimits, Round};
 /// let mut query = Query::default();
 /// query.target = Some("map".into());
-/// query.fsiz = Some(FrameSize { size: [640, 480], round: Round::Up });
-/// query.rsiz = Some([320, 200]);
+/// query.fsiz = Some(FrameSize { size: [900, 600], round: Round::Up });
+/// query.rsiz = Some([250, 75]);
 /// let text = query.encode()?;
-/// assert_eq!(text, "target=map&fsiz=640,480,round-up&rsiz=320,200");
+/// assert_eq!(text, "target=map&fsiz=900,600,round-up&rsiz=250,75");
 /// assert_eq!(Query::parse(&text, &QueryLimits::default())?, query);
 /// # Ok::<(), emuella_jpip::FieldError>(())
 /// ```
