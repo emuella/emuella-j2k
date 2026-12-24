@@ -685,7 +685,8 @@ export interface JpxCodestreamHeader {
     unknownColorSpace?: boolean | null;
     intellectualProperty?: boolean | null;
   } | null;
-  componentFormats?: SampleFormat[] | null;
+  /** Refused if it has a `null`, for a component that a file does not describe. */
+  componentFormats?: (SampleFormat | null)[] | null;
   palette?: {
     entries: Integer;
     columns: SampleFormat[];
@@ -693,6 +694,10 @@ export interface JpxCodestreamHeader {
     values: Bytes;
   } | null;
   componentMapping?: { component: Integer; column?: Integer | null }[] | null;
+  /** These three say where a codestream was that was read, and are not used. */
+  offset?: Integer | null;
+  length?: Integer | null;
+  fragments?: JpxCodestreamInfo["fragments"];
 }
 
 export type JpxColorSource = (
@@ -742,6 +747,8 @@ export interface JpxLayerHeader {
       bits?: Integer | null;
     }[]
     | null;
+  /** Those that reading gives, which are not used. `registration` says them. */
+  codestreams?: Integer[] | null;
 }
 
 /** How to show the next layer. An absent property has its value in brackets. */
@@ -769,6 +776,8 @@ export interface JpxInstructionSetSource {
   repeats?: Integer | null;
   /** The milliseconds of a tick. The default is 1. */
   tick?: Integer | null;
+  /** As reading gives it. A set with a reason here cannot be written. */
+  reserved?: string | null;
 }
 
 /** The picture that the layers make. */
@@ -810,9 +819,9 @@ export type JpxMetadataSource = {
 );
 
 /**
- * What to write in a JPX file. What `JpxFile` gives for a codestream header, a
- * layer, instructions or metadata is taken here too, without the properties
- * that only a file has.
+ * What to write in a JPX file. What `JpxFile` gives for a codestream, a layer,
+ * instructions or metadata is taken here too. All lists together, in one
+ * another too, have at most 1,048,576 entries.
  */
 export interface JpxContents {
   /** Those at the top level of the file, one at least. */

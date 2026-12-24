@@ -251,7 +251,7 @@ const file = writeJpx({
 | --- | --- |
 | `codestreams` | required: `{data, pieces}` for each, where `pieces` has the length of each fragment, or is absent for a codestream in one |
 | `defaultLayerHeader` | required, with `colorSpecifications`: what a layer has without its own. The other properties are those of `layer(index)` |
-| `defaultCodestreamHeader` | what a codestream has without its own: `palette` and `componentMapping` of `codestream(index)`, and an `imageHeader` or `componentFormats` |
+| `defaultCodestreamHeader` | what a codestream has without its own, as `codestream(index)` gives it. The facade makes an `imageHeader` and `componentFormats` that are absent |
 | `codestreamHeaders`, `layerHeaders` | a header, or `{}`, for each codestream and layer, or an empty list |
 | `codestreamGroups` | codestreams that are kept together after the others, as lists of `{data, pieces}` and of such lists |
 | `pieceOrder` | `{codestream, piece}` for every piece, in the order in which they are to be in the file |
@@ -266,10 +266,14 @@ The [rules for options](#options) hold for these objects, with one exception: a
 user goes on. Leave the property out for its default, 0. An instruction persists
 unless `persist` is `false`.
 
-What reading gives can be written again: a header, a set's `repeats` and `tick`
-with its `instructions(set)`, and the metadata. Leave out the properties that only
-tell of the file, such as the `codestreams` of a layer. They are refused as
-unknown names, as every other is.
+What reading gives can be written again: `codestream(index)`, `layer(index)`, a
+set with its `instructions(set)` in place of their number, and the metadata. The
+`offset`, `length` and `fragments` of a codestream and the `codestreams` of a layer
+tell of the file that was read, and are not used. A set whose `reserved` is not
+`null` is refused, since an instruction set that the standard reserves cannot be
+written. Any name that reading does not give there is refused as unknown. A colour
+without a `precedence` has 0, and one without an `approximation` has 1, which says
+that it is exact.
 
 ## Encoding
 
@@ -470,8 +474,9 @@ memory to the system, drop the instance, or its worker.
 | input | 2,147,483,647 bytes, the most that one allocation can hold | `ResourceLimitError` |
 | each array of samples to encode | the same | `ResourceLimitError` |
 | `maxWorkingBytes`, to encode | 2,147,483,648 bytes by default, for all storage but the copy of the arrays and the result | `ResourceLimitError`, before any sample is copied if the image's shape alone needs more |
-| `maxOutputBytes`, to encode | 2,147,483,647 bytes by default | `ResourceLimitError`, before any comment is copied if the comments alone need more |
+| `maxOutputBytes`, to encode | 2,147,483,647 bytes by default | `ResourceLimitError`, before any comment is copied into the codestream if the comments alone need more. The package copies them into the module first |
 | `maxOutputSamples`, to decode | 134,217,728 samples in all components by default; the facade's own bounds apply above it | `ResourceLimitError` |
+| all lists of the contents of a JPX file to write, in one another too | 1,048,576 entries together, each counted as often as something names it, and 32 groups of codestreams in one another | `InvalidArgumentError` |
 | `maxBoxes` and `maxBytes` of a JPX file | 65,536 boxes, and 268,435,456 bytes copied or joined from them, by default | `ResourceLimitError` |
 | `maxFrameInstructions`, `maxFrameSamples` and `maxHeldSamples` of `compose` | 65,536 instructions, 1,073,741,824 samples of work and 268,435,456 samples held, for a picture, by default | `ResourceLimitError` |
 

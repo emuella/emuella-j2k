@@ -659,9 +659,11 @@ is named. They cut a codestream at every byte and change each of its bits. Those
 `tests/part_2.rs` write codestreams with component stages, and compare each layer
 that is read back with the samples that were encoded.
 
-The C and Python adapters write by the same function. Their tests describe files
-that the facade wrote, by hand and from what reading them gives, and require the
-same bytes, and the same refusals of descriptions that are changed.
+The C, Python and WebAssembly adapters write by the same function. Their tests
+describe files that the facade wrote, by hand and from what reading them gives,
+and require the same bytes, and the same refusals of descriptions that are
+changed. Those of the command line require the bytes that the facade writes of
+what the options describe.
 
 Two fuzz targets are in the codestream fuzz workspace:
 

@@ -154,14 +154,11 @@ await run({
       const codestreams = readStreams(file);
       codestreams[3].pieces = file.codestream(3).fragments.map(({ length }) => length);
       const layers = (from) => range(layerCount).map((index) => from.layer(index));
-      const layerHeaders = layers(file).map(({ codestreams: _, ...header }) => header);
+      const layerHeaders = layers(file);
       // Its codestreams have the default header, but for these.
       const described = file.codestream(0);
-      const codestreamHeaders = range(count).map((index) =>
-        index === 0
-          ? { palette: described.palette, componentMapping: described.componentMapping }
-          : {},
-      );
+      const { imageHeader, componentFormats, ...unstated } = described;
+      const codestreamHeaders = range(count).map((index) => (index === 0 ? unstated : {}));
       const contents = {
         codestreams,
         defaultLayerHeader: enumerated(GREY),
@@ -170,9 +167,9 @@ await run({
         vendorFeatures: requirements.vendor.map(({ id }) => ({ id, display: true })),
       };
       same(codec.writeJpx(contents), expected);
-      // The image headers that the reader gives are those that are made.
-      const { imageHeader } = described;
-      const headers = [{ ...codestreamHeaders[0], imageHeader }, ...codestreamHeaders.slice(1)];
+      // All that the reader says of a codestream can be stated.
+      assert.equal(componentFormats.length, imageHeader.components);
+      const headers = [described, ...codestreamHeaders.slice(1)];
       withFile(codec.writeJpx({ ...contents, codestreamHeaders: headers }), (again) => {
         assert.deepEqual(again.codestream(0).imageHeader, imageHeader);
         assert.deepEqual(layers(again), layers(file));
@@ -187,9 +184,8 @@ await run({
       same(codec.writeJpx(contents), expected);
       // With the instructions and metadata as the reader has them.
       const { repeats, instructionSets } = file.info.composition;
-      const sets = instructionSets.map(({ repeats, tick }, index) => ({
-        repeats,
-        tick,
+      const sets = instructionSets.map((set, index) => ({
+        ...set,
         instructions: file.instructions(index),
       }));
       const composition = { ...contents.composition, repeats, instructionSets: sets };
@@ -211,6 +207,24 @@ await run({
         ],
       };
       same(codec.writeJpx(contents), expected);
+    });
+  },
+
+  "a codestream whose depths the contents state has the facade's bytes"() {
+    const expected = data("stages");
+    withFile(expected, (file) => {
+      const described = file.codestream(0);
+      assert.equal(described.imageHeader.sampleFormat, null);
+      const contents = {
+        codestreams: readStreams(file),
+        defaultLayerHeader: enumerated(SRGB),
+        defaultCodestreamHeader: {
+          imageHeader: { width: 7, height: 5, components: 3 },
+          componentFormats: [8, 12, 8].map((precision) => ({ precision })),
+        },
+      };
+      same(codec.writeJpx(contents), expected);
+      same(codec.writeJpx({ ...contents, defaultCodestreamHeader: described }), expected);
     });
   },
 
@@ -339,7 +353,9 @@ await run({
       [set([{ life: 2 ** 31 - 1 }]), "life below"],
       [set([{ life: "1" }]), "instructions[0].life must be an integer"],
       [set([{ persist: 1 }]), "instructions[0].persist must be a boolean"],
-      [set([{}], { reserved: null }), "has an unknown name: reserved"],
+      [set([{}], { reserved: "a reason" }), "that the standard reserves cannot be written"],
+      [set([{}], { instruction: 0 }), "has an unknown name: instruction"],
+      [{ layerHeaders: [{ codestream: 0 }] }, "has an unknown name: codestream"],
       [{ composition: { width: 4, height: 3 } }, "composition.instructionSets is missing"],
       [{ extensions: [{ repetitions: 1 }] }, "contents.extensions[0].groups is missing"],
       [box({ kind: "contents", data: grey() }), "contents.metadata[0].type is missing"],
@@ -365,6 +381,53 @@ await run({
     for (const contents of [undefined, null, [], "jpx"]) {
       invalid(() => codec.writeJpx(contents));
     }
+  },
+
+  "lists have an end, however they are named and whatever they say"() {
+    const most = 2 ** 20;
+    const refused = (given) => {
+      const { message } = invalid(() => codec.writeJpx(one(given)));
+      assert.ok(message.includes(`at most ${most} entries together`), message);
+    };
+    // With the codestream and its colour, that is all, and the facade has it.
+    const features = (length) => ({ statedFeatures: new Array(length).fill(0) });
+    const all = invalid(() => codec.writeJpx(one(features(most - 2))));
+    assert.ok(!all.message.includes("entries together"), all.message);
+    refused(features(most - 1));
+    // One short list that is named many times.
+    let wide = new Array(1000).fill({ data: Uint8Array.of(1) });
+    for (const _ of range(3)) {
+      wide = new Array(100).fill(wide);
+    }
+    refused({ codestreamGroups: wide });
+    // An array that says that it is longer than it is, and counts what is read.
+    let reads = 0;
+    const endless = new Proxy([], {
+      get: (_, name) => (name === "length" ? 2 ** 32 - 1 : ((reads += 1), 36)),
+    });
+    refused({ statedFeatures: endless });
+    assert.ok(reads <= most, `${reads} entries were read`);
+    // 32 groups in one another are the most that there can be.
+    const at = { x: 1, y: 1 };
+    const nested = (depth) => {
+      const group = range(depth).reduce((inner) => [inner], { data: grey(9) });
+      const registered = { codestream: 0, resolution: at, offset: { x: 0, y: 0 } };
+      const registration = { grid: at, codestreams: [registered] };
+      return one({ codestreamGroups: [group], layerHeaders: [{ registration }] });
+    };
+    withFile(codec.writeJpx(nested(32)), (file) => assert.equal(file.info.codestreams, 2));
+    assert.match(invalid(() => codec.writeJpx(nested(33))).message, /at most 32 groups/);
+  },
+
+  "the approximation of a colour is 1 unless it is said"() {
+    const color = (given) => {
+      const colorSpecifications = [{ method: "enumerated", space: GREY, ...given }];
+      const file = codec.writeJpx(one({ defaultLayerHeader: { colorSpecifications } }));
+      const read = withFile(file, (opened) => opened.layer(0).colorSpecifications[0]);
+      return [read.precedence, read.approximation];
+    };
+    assert.deepEqual(color({}), [0, 1]);
+    assert.deepEqual(color({ precedence: -3, approximation: 2 }), [-3, 2]);
   },
 
   "the facade's own refusals keep their kinds"() {

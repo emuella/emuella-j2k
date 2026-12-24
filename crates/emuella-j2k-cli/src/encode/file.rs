@@ -183,6 +183,11 @@ impl FileOptions {
         self.channels.is_some()
     }
 
+    /// How many channels the options say something of.
+    pub(super) fn channel_count(&self) -> usize {
+        self.channels.as_ref().map_or(0, Vec::len)
+    }
+
     /// Whether components 0 to 2 are red, green and blue as far as the options
     /// and `kind`, of what was read, tell.
     pub(super) fn rgb(&self, kind: Kind) -> bool {

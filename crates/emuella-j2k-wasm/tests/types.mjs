@@ -91,20 +91,19 @@ export function presenting(/** @type {ArrayBuffer} */ data) {
 
 export function rewriting(/** @type {ArrayBuffer} */ data) {
   using file = new JpxFile(data);
-  const { imageHeader, palette, componentMapping } = file.codestream(0);
-  const { codestreams: _, ...layer } = file.layer(0);
+  const [set] = file.info.composition?.instructionSets ?? [];
   /** @type {JpxContents} */
   const contents = {
     codestreams: [{ data: file.readCodestream(0), pieces: [40, 100n] }],
     codestreamGroups: [[{ data }, [{ data }]]],
     defaultLayerHeader: { colorSpecifications: [{ method: "enumerated", space: 17 }] },
-    codestreamHeaders: [{ imageHeader, palette, componentMapping }],
-    layerHeaders: [layer],
+    codestreamHeaders: [file.codestream(0)],
+    layerHeaders: [file.layer(0)],
     composition: {
       width: 4,
       height: 3,
       repeats: null,
-      instructionSets: [{ tick: 40, instructions: file.instructions(0) }, { instructions: [{}] }],
+      instructionSets: [{ ...set, instructions: file.instructions(0) }, { instructions: [{}] }],
     },
     metadata: [...file.metadata(), { kind: "contents", type: "xml ", data }],
   };

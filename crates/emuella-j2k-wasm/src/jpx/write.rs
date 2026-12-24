@@ -2,6 +2,7 @@
 //! the facade's `JpxContents`, in camel case, and what they hold has the form
 //! in which `JpxFile` gives it.
 
+use std::cell::Cell;
 use std::fmt::Display;
 
 use emuella_j2k::{
@@ -21,25 +22,31 @@ use crate::fields::{Fields, is_list, list, narrow, narrow_signed};
 use crate::values::{bytes, format, resolution, text, uuid};
 use crate::{guard, output};
 
-/// The most entries of a list. The facade has the bounds of each, and there may
-/// be no memory for that many.
-const MOST: u32 = u32::MAX;
+/// Most entries of all lists of a file to write, each counted as often as
+/// something names it. An array of codestream groups may be in itself.
+const MAX_ENTRIES: u32 = 1 << 20;
 /// How deep the facade lets groups of codestreams be in one another.
 const MAX_GROUP_DEPTH: usize = 32;
 
-const HEADER_NAMES: [&str; 4] = [
+const HEADER_NAMES: [&str; 7] = [
     "imageHeader",
     "componentFormats",
     "palette",
     "componentMapping",
+    // Where it was in the file that it was read from, which is not used.
+    "offset",
+    "length",
+    "fragments",
 ];
-const LAYER_NAMES: [&str; 6] = [
+const LAYER_NAMES: [&str; 7] = [
     "colorSpecifications",
     "channelDefinitions",
     "opacity",
     "registration",
     "resolution",
     "pixelFormats",
+    // What the registration or the number of the layer says; it is not used.
+    "codestreams",
 ];
 
 /// Write a JPX file of codestreams, which it has as they are.
@@ -52,87 +59,457 @@ pub fn write_jpx(
     #[wasm_bindgen(unchecked_param_type = "JpxContents")] contents: JsValue,
 ) -> Result<JsValue, JsValue> {
     guard::check()?;
-    let contents = read(&contents)?;
+    let reader = Reader {
+        entries_left: Cell::new(MAX_ENTRIES),
+    };
+    let contents = reader.contents(&contents)?;
     guard::run(|| output::bytes(&write(&contents).map_err(codec)?))
 }
 
-fn read(contents: &JsValue) -> Result<JpxContents<'static>, JsValue> {
-    let fields = Fields::read_required(
-        "contents",
-        contents,
-        &[&[
-            "codestreams",
-            "codestreamGroups",
-            "pieceOrder",
-            "defaultCodestreamHeader",
-            "defaultLayerHeader",
-            "codestreamHeaders",
-            "layerHeaders",
-            "composition",
-            "extensions",
-            "metadata",
-            "statedFeatures",
-            "vendorFeatures",
-            "baseline",
-        ]],
-    )?;
-    let mut contents = JpxContents::default();
-    contents.codestreams = all(&fields, "codestreams", source)?;
-    contents.codestream_groups = some(&fields, "codestreamGroups", |path, value| {
-        group(path, value, 0)
-    })?;
-    contents.piece_order = some(&fields, "pieceOrder", |path, value| {
-        let piece = Fields::read_required(&path.to_string(), value, &[&["codestream", "piece"]])?;
-        Ok((piece.required("codestream")?, piece.required("piece")?))
-    })?;
-    if let Some(header) = fields.object("defaultCodestreamHeader", &HEADER_NAMES)? {
-        contents.default_codestream_header = codestream_header(&header)?;
+/// How many entries the lists of a file may still have.
+struct Reader {
+    entries_left: Cell<u32>,
+}
+
+impl Reader {
+    /// The items of an array, each counted as it is read: a proxy can say that its
+    /// array has any length.
+    fn list<T>(
+        &self,
+        path: &dyn Display,
+        value: &JsValue,
+        mut read: impl FnMut(&dyn Display, &JsValue) -> Result<T, JsValue>,
+    ) -> Result<Vec<T>, JsValue> {
+        list(path, value, u32::MAX, |path, item| {
+            let left = self.entries_left.get().checked_sub(1).ok_or_else(|| {
+                invalid(&format!(
+                    "the lists of contents must have at most {MAX_ENTRIES} entries together"
+                ))
+            })?;
+            self.entries_left.set(left);
+            read(path, item)
+        })
     }
-    let name = "defaultLayerHeader";
-    contents.default_layer_header = layer_header(&Fields::read_required(
-        &fields.path(name),
-        &fields.get_required(name)?,
-        &[&LAYER_NAMES],
-    )?)?;
-    contents.codestream_headers = some(&fields, "codestreamHeaders", codestream_header_at)?;
-    contents.layer_headers = some(&fields, "layerHeaders", layer_header_at)?;
-    contents.composition = fields
-        .object(
-            "composition",
-            &["width", "height", "repeats", "instructionSets"],
-        )?
-        .map(|one| composition(&one))
-        .transpose()?;
-    contents.extensions = some(&fields, "extensions", extension)?;
-    contents.metadata = some(&fields, "metadata", metadata)?;
-    contents.stated_features = some(&fields, "statedFeatures", |path, value| narrow(path, value))?;
-    contents.vendor_features = some(&fields, "vendorFeatures", |path, value| {
-        let feature = Fields::read_required(&path.to_string(), value, &[&["id", "display"]])?;
-        Ok(JpxVendorFeature::new(
-            id(&feature)?,
-            feature.flag("display")?,
-        ))
-    })?;
-    contents.baseline = fields.flag("baseline")?;
-    Ok(contents)
-}
 
-/// The items of a list that may be absent, which is then empty.
-fn some<T>(
-    fields: &Fields,
-    name: &str,
-    read: impl FnMut(&dyn Display, &JsValue) -> Result<T, JsValue>,
-) -> Result<Vec<T>, JsValue> {
-    Ok(fields.list(name, MOST, read)?.unwrap_or_default())
-}
+    /// The list `name` of `fields`, unless it is absent.
+    fn field<T>(
+        &self,
+        fields: &Fields,
+        name: &str,
+        read: impl FnMut(&dyn Display, &JsValue) -> Result<T, JsValue>,
+    ) -> Result<Option<Vec<T>>, JsValue> {
+        fields
+            .get(name)?
+            .map(|value| self.list(&fields.path(name), &value, read))
+            .transpose()
+    }
 
-/// The items of a list that must be there.
-fn all<T>(
-    fields: &Fields,
-    name: &str,
-    read: impl FnMut(&dyn Display, &JsValue) -> Result<T, JsValue>,
-) -> Result<Vec<T>, JsValue> {
-    list(&fields.path(name), &fields.get_required(name)?, MOST, read)
+    fn contents(&self, contents: &JsValue) -> Result<JpxContents<'static>, JsValue> {
+        let fields = Fields::read_required(
+            "contents",
+            contents,
+            &[&[
+                "codestreams",
+                "codestreamGroups",
+                "pieceOrder",
+                "defaultCodestreamHeader",
+                "defaultLayerHeader",
+                "codestreamHeaders",
+                "layerHeaders",
+                "composition",
+                "extensions",
+                "metadata",
+                "statedFeatures",
+                "vendorFeatures",
+                "baseline",
+            ]],
+        )?;
+        let mut contents = JpxContents::default();
+        contents.codestreams = self.all(&fields, "codestreams", |path, value| {
+            self.source(path, value)
+        })?;
+        contents.codestream_groups = self.some(&fields, "codestreamGroups", |path, value| {
+            self.group(path, value, 0)
+        })?;
+        contents.piece_order = self.some(&fields, "pieceOrder", |path, value| {
+            let piece =
+                Fields::read_required(&path.to_string(), value, &[&["codestream", "piece"]])?;
+            Ok((piece.required("codestream")?, piece.required("piece")?))
+        })?;
+        if let Some(header) = fields.object("defaultCodestreamHeader", &HEADER_NAMES)? {
+            contents.default_codestream_header = self.codestream_header(&header)?;
+        }
+        let name = "defaultLayerHeader";
+        contents.default_layer_header = self.layer_header(&Fields::read_required(
+            &fields.path(name),
+            &fields.get_required(name)?,
+            &[&LAYER_NAMES],
+        )?)?;
+        contents.codestream_headers = self.some(&fields, "codestreamHeaders", |path, value| {
+            self.codestream_header_at(path, value)
+        })?;
+        contents.layer_headers = self.some(&fields, "layerHeaders", |path, value| {
+            self.layer_header_at(path, value)
+        })?;
+        contents.composition = fields
+            .object(
+                "composition",
+                &["width", "height", "repeats", "instructionSets"],
+            )?
+            .map(|one| self.composition(&one))
+            .transpose()?;
+        contents.extensions = self.some(&fields, "extensions", |path, value| {
+            self.extension(path, value)
+        })?;
+        contents.metadata = self.some(&fields, "metadata", |path, value| {
+            self.metadata(path, value)
+        })?;
+        contents.stated_features =
+            self.some(&fields, "statedFeatures", |path, value| narrow(path, value))?;
+        contents.vendor_features = self.some(&fields, "vendorFeatures", |path, value| {
+            let feature = Fields::read_required(&path.to_string(), value, &[&["id", "display"]])?;
+            Ok(JpxVendorFeature::new(
+                id(&feature)?,
+                feature.flag("display")?,
+            ))
+        })?;
+        contents.baseline = fields.flag("baseline")?;
+        Ok(contents)
+    }
+
+    /// The items of a list that may be absent, which is then empty.
+    fn some<T>(
+        &self,
+        fields: &Fields,
+        name: &str,
+        read: impl FnMut(&dyn Display, &JsValue) -> Result<T, JsValue>,
+    ) -> Result<Vec<T>, JsValue> {
+        Ok(self.field(fields, name, read)?.unwrap_or_default())
+    }
+
+    /// The items of a list that must be there.
+    fn all<T>(
+        &self,
+        fields: &Fields,
+        name: &str,
+        read: impl FnMut(&dyn Display, &JsValue) -> Result<T, JsValue>,
+    ) -> Result<Vec<T>, JsValue> {
+        self.list(&fields.path(name), &fields.get_required(name)?, read)
+    }
+
+    fn source(
+        &self,
+        path: &dyn Display,
+        value: &JsValue,
+    ) -> Result<JpxCodestreamSource<'static>, JsValue> {
+        let fields = Fields::read_required(&path.to_string(), value, &[&["data", "pieces"]])?;
+        let source = JpxCodestreamSource::new(bytes(&fields, "data")?);
+        Ok(
+            match self.field(&fields, "pieces", |path, value| narrow(path, value))? {
+                Some(pieces) => source.with_pieces(pieces),
+                None => source,
+            },
+        )
+    }
+
+    /// An array of codestreams and of further groups. The depth is bounded here,
+    /// since an array can also hold itself.
+    fn group(
+        &self,
+        path: &dyn Display,
+        value: &JsValue,
+        depth: usize,
+    ) -> Result<JpxCodestreamGroup<'static>, JsValue> {
+        if depth >= MAX_GROUP_DEPTH {
+            return Err(invalid(&format!(
+                "codestreamGroups must be at most {MAX_GROUP_DEPTH} groups in one another"
+            )));
+        }
+        let items = self.list(path, value, |path, item| {
+            Ok(if is_list(item)? {
+                JpxCodestreamItem::Group(self.group(path, item, depth + 1)?)
+            } else {
+                JpxCodestreamItem::Codestream(self.source(path, item)?)
+            })
+        })?;
+        Ok(JpxCodestreamGroup::new(items))
+    }
+
+    fn codestream_header_at(
+        &self,
+        path: &dyn Display,
+        value: &JsValue,
+    ) -> Result<JpxCodestreamHeader<'static>, JsValue> {
+        self.codestream_header(&Fields::read_required(
+            &path.to_string(),
+            value,
+            &[&HEADER_NAMES],
+        )?)
+    }
+
+    fn codestream_header(&self, fields: &Fields) -> Result<JpxCodestreamHeader<'static>, JsValue> {
+        let mut header = JpxCodestreamHeader::default();
+        header.image = fields
+            .object(
+                "imageHeader",
+                &[
+                    "width",
+                    "height",
+                    "components",
+                    "sampleFormat",
+                    "compressionType",
+                    "unknownColorSpace",
+                    "intellectualProperty",
+                ],
+            )?
+            .map(|image| image_header(&image))
+            .transpose()?;
+        header.component_formats = self.field(fields, "componentFormats", sample_format)?;
+        // Reading repeats the one format of an image header for each component.
+        let whole = header
+            .image
+            .as_ref()
+            .and_then(|image| Some((image.sample_format?, usize::from(image.components))));
+        if let (Some((format, count)), Some(formats)) = (whole, &header.component_formats)
+            && formats.len() == count
+            && formats.iter().all(|one| *one == format)
+        {
+            header.component_formats = None;
+        }
+        header.palette = fields
+            .object("palette", &["entries", "columns", "values"])?
+            .map(|palette| {
+                Ok::<_, JsValue>(JpxPalette::new(
+                    palette.required("entries")?,
+                    self.all(&palette, "columns", sample_format)?,
+                    bytes(&palette, "values")?,
+                ))
+            })
+            .transpose()?;
+        header.component_mapping = self.field(fields, "componentMapping", |path, value| {
+            let source =
+                Fields::read_required(&path.to_string(), value, &[&["component", "column"]])?;
+            let component = source.required("component")?;
+            Ok(match source.integer("column")? {
+                None => JpxChannelSource::Component(component),
+                Some(column) => JpxChannelSource::Palette { component, column },
+            })
+        })?;
+        Ok(header)
+    }
+
+    fn layer_header_at(
+        &self,
+        path: &dyn Display,
+        value: &JsValue,
+    ) -> Result<JpxLayerHeader<'static>, JsValue> {
+        self.layer_header(&Fields::read_required(
+            &path.to_string(),
+            value,
+            &[&LAYER_NAMES],
+        )?)
+    }
+
+    fn layer_header(&self, fields: &Fields) -> Result<JpxLayerHeader<'static>, JsValue> {
+        let mut header = JpxLayerHeader::default();
+        header.color_specifications =
+            self.field(fields, "colorSpecifications", |path, value| {
+                color(&path.to_string(), value)
+            })?;
+        header.channel_definitions = self.field(fields, "channelDefinitions", |path, value| {
+            let one = Fields::read_required(
+                &path.to_string(),
+                value,
+                &[&["channel", "kind", "association"]],
+            )?;
+            Ok(JpxChannelDefinition::new(
+                one.required("channel")?,
+                one.required("kind")?,
+                one.required("association")?,
+            ))
+        })?;
+        header.opacity = fields
+            .get("opacity")?
+            .map(|value| opacity(&fields.path("opacity"), &value))
+            .transpose()?;
+        header.registration = fields
+            .object("registration", &["grid", "codestreams"])?
+            .map(|one| self.registration(&one))
+            .transpose()?;
+        header.resolution = fields
+            .object("resolution", &["capture", "defaultDisplay"])?
+            .map(|one| {
+                Ok::<_, JsValue>(JpxResolution {
+                    capture: grid(&one, "capture")?,
+                    default_display: grid(&one, "defaultDisplay")?,
+                })
+            })
+            .transpose()?;
+        header.pixel_formats = self.field(fields, "pixelFormats", pixel_format)?;
+        Ok(header)
+    }
+
+    fn registration(&self, fields: &Fields) -> Result<JpxRegistration, JsValue> {
+        const POINT: [&str; 2] = ["x", "y"];
+        let grid = required_pair(fields, "grid", POINT)?;
+        let codestreams = self.all(fields, "codestreams", |path, value| {
+            let one = Fields::read_required(
+                &path.to_string(),
+                value,
+                &[&["codestream", "resolution", "offset"]],
+            )?;
+            Ok(JpxRegisteredCodestream::new(
+                one.required("codestream")?,
+                required_pair(&one, "resolution", POINT)?,
+                required_pair(&one, "offset", POINT)?,
+            ))
+        })?;
+        Ok(JpxRegistration::new(grid, codestreams))
+    }
+
+    fn composition(&self, fields: &Fields) -> Result<JpxComposition<'static>, JsValue> {
+        let composition = JpxComposition::new(
+            fields.required("width")?,
+            fields.required("height")?,
+            self.all(fields, "instructionSets", |path, value| {
+                self.instruction_set(path, value)
+            })?,
+        );
+        let repeats = fields.integer_or_none("repeats", composition.repeats)?;
+        Ok(composition.with_repeats(repeats))
+    }
+
+    fn instruction_set(
+        &self,
+        path: &dyn Display,
+        value: &JsValue,
+    ) -> Result<JpxInstructionSet<'static>, JsValue> {
+        let fields = Fields::read_required(
+            &path.to_string(),
+            value,
+            &[&["instructions", "repeats", "tick", "reserved"]],
+        )?;
+        if fields.get("reserved")?.is_some() {
+            return Err(invalid(&format!(
+                "{path}: an instruction set that the standard reserves cannot be written"
+            )));
+        }
+        let instructions = self.all(&fields, "instructions", instruction)?;
+        let set = guard::run(|| Ok(JpxInstructionSet::new(&instructions)))?;
+        let mut set = set.ok_or_else(|| {
+            invalid(&format!(
+                "{} must be one instruction or more, of which all or none have a size and all or \
+             none a crop, neither of them empty, with life below 2^31 - 1, nextUse at most that \
+             and at most 3 quarterTurns",
+                fields.path("instructions")
+            ))
+        })?;
+        if let Some(tick) = fields.integer("tick")? {
+            set = set.with_tick(tick);
+        }
+        let repeats = fields.integer_or_none("repeats", set.repeats)?;
+        Ok(set.with_repeats(repeats))
+    }
+
+    fn extension(
+        &self,
+        path: &dyn Display,
+        value: &JsValue,
+    ) -> Result<JpxLayerExtension<'static>, JsValue> {
+        let fields = Fields::read_required(
+            &path.to_string(),
+            value,
+            &[&[
+                "repetitions",
+                "codestreamHeaders",
+                "groups",
+                "start",
+                "frames",
+            ]],
+        )?;
+        let groups = self.all(&fields, "groups", |path, value| {
+            let group = Fields::read_required(
+                &path.to_string(),
+                value,
+                &[&["layerHeaders", "instructionSets"]],
+            )?;
+            Ok((
+                self.some(&group, "layerHeaders", |path, value| {
+                    self.layer_header_at(path, value)
+                })?,
+                self.some(&group, "instructionSets", |path, value| {
+                    self.instruction_set(path, value)
+                })?,
+            ))
+        })?;
+        let mut extension = JpxLayerExtension::new(
+            fields.required("repetitions")?,
+            self.some(&fields, "codestreamHeaders", |path, value| {
+                self.codestream_header_at(path, value)
+            })?,
+            groups,
+        );
+        if let Some(start) = fields.integer("start")? {
+            extension.start = Some(start);
+        }
+        extension.frames = fields.integer("frames")?;
+        Ok(extension)
+    }
+
+    fn metadata(
+        &self,
+        path: &dyn Display,
+        value: &JsValue,
+    ) -> Result<JpxMetadataBox<'static>, JsValue> {
+        const COMMON: [&str; 4] = ["place", "parent", "type", "kind"];
+        let path = path.to_string();
+        let of = |names: &[&str]| Fields::read_required(&path, value, &[&COMMON, names]);
+        let fields = of(&["numbers", "text", "id", "data"])?;
+        let (kind, usual) = fields.required_choice(
+            "kind",
+            &[
+                ("association", (0, Some(*b"asoc"))),
+                ("group", (1, Some(*b"grp "))),
+                ("number_list", (2, Some(*b"nlst"))),
+                ("label", (3, Some(*b"lbl "))),
+                ("identified", (4, Some(*b"uuid"))),
+                ("contents", (5, None)),
+            ],
+        )?;
+        let contents = match kind {
+            0 | 1 => {
+                of(&[])?;
+                if kind == 0 {
+                    JpxMetadata::Association
+                } else {
+                    JpxMetadata::Group
+                }
+            }
+            2 => JpxMetadata::NumberList(self.all(&of(&["numbers"])?, "numbers", entity)?),
+            3 => JpxMetadata::Label(text(&of(&["text"])?, "text")?),
+            4 => {
+                let fields = of(&["id", "data"])?;
+                JpxMetadata::Identified {
+                    id: id(&fields)?,
+                    data: bytes(&fields, "data")?.into(),
+                }
+            }
+            _ => JpxMetadata::Contents(bytes(&of(&["data"])?, "data")?.into()),
+        };
+        let box_type = match (fields.get("type")?, usual) {
+            (None, Some(usual)) => usual,
+            _ => code(&fields, "type")?,
+        };
+        let place = match fields.get("place")? {
+            Some(value) => place(&fields.path("place"), &value)?,
+            None => JpxMetadataPlace::File,
+        };
+        let one = JpxMetadataBox::new(place, box_type, contents);
+        Ok(match fields.integer("parent")? {
+            Some(parent) => one.with_parent(parent),
+            None => one,
+        })
+    }
 }
 
 fn required_pair<T: TryFrom<u64>>(
@@ -149,92 +526,9 @@ fn id(fields: &Fields) -> Result<[u8; 16], JsValue> {
     uuid(&fields.path("id"), &fields.get_required("id")?)
 }
 
-fn source(path: &dyn Display, value: &JsValue) -> Result<JpxCodestreamSource<'static>, JsValue> {
-    let fields = Fields::read_required(&path.to_string(), value, &[&["data", "pieces"]])?;
-    let source = JpxCodestreamSource::new(bytes(&fields, "data")?);
-    Ok(
-        match fields.list("pieces", MOST, |path, value| narrow(path, value))? {
-            Some(pieces) => source.with_pieces(pieces),
-            None => source,
-        },
-    )
-}
-
-/// An array of codestreams and of further groups. The depth is bounded here,
-/// since an array can also hold itself.
-fn group(
-    path: &dyn Display,
-    value: &JsValue,
-    depth: usize,
-) -> Result<JpxCodestreamGroup<'static>, JsValue> {
-    if depth >= MAX_GROUP_DEPTH {
-        return Err(invalid(&format!(
-            "codestreamGroups must be at most {MAX_GROUP_DEPTH} groups in one another"
-        )));
-    }
-    let items = list(path, value, MOST, |path, item| {
-        Ok(if is_list(item)? {
-            JpxCodestreamItem::Group(group(path, item, depth + 1)?)
-        } else {
-            JpxCodestreamItem::Codestream(source(path, item)?)
-        })
-    })?;
-    Ok(JpxCodestreamGroup::new(items))
-}
-
-fn codestream_header_at(
-    path: &dyn Display,
-    value: &JsValue,
-) -> Result<JpxCodestreamHeader<'static>, JsValue> {
-    codestream_header(&Fields::read_required(
-        &path.to_string(),
-        value,
-        &[&HEADER_NAMES],
-    )?)
-}
-
 fn sample_format(path: &dyn Display, value: &JsValue) -> Result<JpxSampleFormat, JsValue> {
     let (precision, signed) = format(path, value)?;
     Ok(JpxSampleFormat::new(precision, signed))
-}
-
-fn codestream_header(fields: &Fields) -> Result<JpxCodestreamHeader<'static>, JsValue> {
-    let mut header = JpxCodestreamHeader::default();
-    header.image = fields
-        .object(
-            "imageHeader",
-            &[
-                "width",
-                "height",
-                "components",
-                "sampleFormat",
-                "compressionType",
-                "unknownColorSpace",
-                "intellectualProperty",
-            ],
-        )?
-        .map(|image| image_header(&image))
-        .transpose()?;
-    header.component_formats = fields.list("componentFormats", MOST, sample_format)?;
-    header.palette = fields
-        .object("palette", &["entries", "columns", "values"])?
-        .map(|palette| {
-            Ok::<_, JsValue>(JpxPalette::new(
-                palette.required("entries")?,
-                all(&palette, "columns", sample_format)?,
-                bytes(&palette, "values")?,
-            ))
-        })
-        .transpose()?;
-    header.component_mapping = fields.list("componentMapping", MOST, |path, value| {
-        let source = Fields::read_required(&path.to_string(), value, &[&["component", "column"]])?;
-        let component = source.required("component")?;
-        Ok(match source.integer("column")? {
-            None => JpxChannelSource::Component(component),
-            Some(column) => JpxChannelSource::Palette { component, column },
-        })
-    })?;
-    Ok(header)
 }
 
 fn image_header(fields: &Fields) -> Result<JpxImageHeader, JsValue> {
@@ -253,55 +547,6 @@ fn image_header(fields: &Fields) -> Result<JpxImageHeader, JsValue> {
     if let Some(compression) = fields.integer("compressionType")? {
         header.compression_type = compression;
     }
-    Ok(header)
-}
-
-fn layer_header_at(
-    path: &dyn Display,
-    value: &JsValue,
-) -> Result<JpxLayerHeader<'static>, JsValue> {
-    layer_header(&Fields::read_required(
-        &path.to_string(),
-        value,
-        &[&LAYER_NAMES],
-    )?)
-}
-
-fn layer_header(fields: &Fields) -> Result<JpxLayerHeader<'static>, JsValue> {
-    let mut header = JpxLayerHeader::default();
-    header.color_specifications = fields.list("colorSpecifications", MOST, |path, value| {
-        color(&path.to_string(), value)
-    })?;
-    header.channel_definitions = fields.list("channelDefinitions", MOST, |path, value| {
-        let one = Fields::read_required(
-            &path.to_string(),
-            value,
-            &[&["channel", "kind", "association"]],
-        )?;
-        Ok(JpxChannelDefinition::new(
-            one.required("channel")?,
-            one.required("kind")?,
-            one.required("association")?,
-        ))
-    })?;
-    header.opacity = fields
-        .get("opacity")?
-        .map(|value| opacity(&fields.path("opacity"), &value))
-        .transpose()?;
-    header.registration = fields
-        .object("registration", &["grid", "codestreams"])?
-        .map(|one| registration(&one))
-        .transpose()?;
-    header.resolution = fields
-        .object("resolution", &["capture", "defaultDisplay"])?
-        .map(|one| {
-            Ok::<_, JsValue>(JpxResolution {
-                capture: grid(&one, "capture")?,
-                default_display: grid(&one, "defaultDisplay")?,
-            })
-        })
-        .transpose()?;
-    header.pixel_formats = fields.list("pixelFormats", MOST, pixel_format)?;
     Ok(header)
 }
 
@@ -401,24 +646,6 @@ fn opacity(path: &str, value: &JsValue) -> Result<JpxOpacity<'static>, JsValue> 
     })
 }
 
-fn registration(fields: &Fields) -> Result<JpxRegistration, JsValue> {
-    const POINT: [&str; 2] = ["x", "y"];
-    let grid = required_pair(fields, "grid", POINT)?;
-    let codestreams = all(fields, "codestreams", |path, value| {
-        let one = Fields::read_required(
-            &path.to_string(),
-            value,
-            &[&["codestream", "resolution", "offset"]],
-        )?;
-        Ok(JpxRegisteredCodestream::new(
-            one.required("codestream")?,
-            required_pair(&one, "resolution", POINT)?,
-            required_pair(&one, "offset", POINT)?,
-        ))
-    })?;
-    Ok(JpxRegistration::new(grid, codestreams))
-}
-
 fn grid(fields: &Fields, name: &str) -> Result<Option<JpxGridResolution>, JsValue> {
     Ok(resolution(fields, name)?.map(|grid| JpxGridResolution {
         vertical_numerator: grid.vertical_numerator,
@@ -467,42 +694,6 @@ fn pixel_format(path: &dyn Display, value: &JsValue) -> Result<JpxPixelFormat, J
     Ok(JpxPixelFormat::new(fields.required("channel")?, format))
 }
 
-fn composition(fields: &Fields) -> Result<JpxComposition<'static>, JsValue> {
-    let composition = JpxComposition::new(
-        fields.required("width")?,
-        fields.required("height")?,
-        all(fields, "instructionSets", instruction_set)?,
-    );
-    let repeats = fields.integer_or_none("repeats", composition.repeats)?;
-    Ok(composition.with_repeats(repeats))
-}
-
-fn instruction_set(
-    path: &dyn Display,
-    value: &JsValue,
-) -> Result<JpxInstructionSet<'static>, JsValue> {
-    let fields = Fields::read_required(
-        &path.to_string(),
-        value,
-        &[&["instructions", "repeats", "tick"]],
-    )?;
-    let instructions = all(&fields, "instructions", instruction)?;
-    let set = guard::run(|| Ok(JpxInstructionSet::new(&instructions)))?;
-    let mut set = set.ok_or_else(|| {
-        invalid(&format!(
-            "{} must be one instruction or more, of which all or none have a size and all or \
-             none a crop, neither of them empty, with life below 2^31 - 1, nextUse at most that \
-             and at most 3 quarterTurns",
-            fields.path("instructions")
-        ))
-    })?;
-    if let Some(tick) = fields.integer("tick")? {
-        set = set.with_tick(tick);
-    }
-    let repeats = fields.integer_or_none("repeats", set.repeats)?;
-    Ok(set.with_repeats(repeats))
-}
-
 fn instruction(path: &dyn Display, value: &JsValue) -> Result<JpxInstruction, JsValue> {
     let fields = Fields::read_required(
         &path.to_string(),
@@ -543,92 +734,6 @@ fn instruction(path: &dyn Display, value: &JsValue) -> Result<JpxInstruction, Js
     }
     let turns = fields.integer("quarterTurns")?.unwrap_or(0);
     Ok(one.with_rotation(JpxRotation::new(turns, fields.flag("flipped")?)))
-}
-
-fn extension(path: &dyn Display, value: &JsValue) -> Result<JpxLayerExtension<'static>, JsValue> {
-    let fields = Fields::read_required(
-        &path.to_string(),
-        value,
-        &[&[
-            "repetitions",
-            "codestreamHeaders",
-            "groups",
-            "start",
-            "frames",
-        ]],
-    )?;
-    let groups = all(&fields, "groups", |path, value| {
-        let group = Fields::read_required(
-            &path.to_string(),
-            value,
-            &[&["layerHeaders", "instructionSets"]],
-        )?;
-        Ok((
-            some(&group, "layerHeaders", layer_header_at)?,
-            some(&group, "instructionSets", instruction_set)?,
-        ))
-    })?;
-    let mut extension = JpxLayerExtension::new(
-        fields.required("repetitions")?,
-        some(&fields, "codestreamHeaders", codestream_header_at)?,
-        groups,
-    );
-    if let Some(start) = fields.integer("start")? {
-        extension.start = Some(start);
-    }
-    extension.frames = fields.integer("frames")?;
-    Ok(extension)
-}
-
-fn metadata(path: &dyn Display, value: &JsValue) -> Result<JpxMetadataBox<'static>, JsValue> {
-    const COMMON: [&str; 4] = ["place", "parent", "type", "kind"];
-    let path = path.to_string();
-    let of = |names: &[&str]| Fields::read_required(&path, value, &[&COMMON, names]);
-    let fields = of(&["numbers", "text", "id", "data"])?;
-    let (kind, usual) = fields.required_choice(
-        "kind",
-        &[
-            ("association", (0, Some(*b"asoc"))),
-            ("group", (1, Some(*b"grp "))),
-            ("number_list", (2, Some(*b"nlst"))),
-            ("label", (3, Some(*b"lbl "))),
-            ("identified", (4, Some(*b"uuid"))),
-            ("contents", (5, None)),
-        ],
-    )?;
-    let contents = match kind {
-        0 | 1 => {
-            of(&[])?;
-            if kind == 0 {
-                JpxMetadata::Association
-            } else {
-                JpxMetadata::Group
-            }
-        }
-        2 => JpxMetadata::NumberList(all(&of(&["numbers"])?, "numbers", entity)?),
-        3 => JpxMetadata::Label(text(&of(&["text"])?, "text")?),
-        4 => {
-            let fields = of(&["id", "data"])?;
-            JpxMetadata::Identified {
-                id: id(&fields)?,
-                data: bytes(&fields, "data")?.into(),
-            }
-        }
-        _ => JpxMetadata::Contents(bytes(&of(&["data"])?, "data")?.into()),
-    };
-    let box_type = match (fields.get("type")?, usual) {
-        (None, Some(usual)) => usual,
-        _ => code(&fields, "type")?,
-    };
-    let place = match fields.get("place")? {
-        Some(value) => place(&fields.path("place"), &value)?,
-        None => JpxMetadataPlace::File,
-    };
-    let one = JpxMetadataBox::new(place, box_type, contents);
-    Ok(match fields.integer("parent")? {
-        Some(parent) => one.with_parent(parent),
-        None => one,
-    })
 }
 
 /// The four bytes of a type, a character each.

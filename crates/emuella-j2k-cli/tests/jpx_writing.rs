@@ -581,6 +581,35 @@ fn what_makes_no_file_is_refused_and_leaves_none() {
     assert!(!old());
 }
 
+/// What is said of every layer counts for each of them.
+#[test]
+fn a_file_has_a_bounded_number_of_entries() {
+    let folder = with_pictures("jpx-write-entries");
+    let before = names(&folder);
+    let layers = |count: usize, codestreams: &str| {
+        let layers = (1..=count).map(|n| format!(" --layer {n} --codestreams {codestreams}"));
+        layers.collect::<String>()
+    };
+    let entries = "at most 1048576 entries together";
+    // 256 channels and 5 entries of its own for each layer.
+    let channels = (0..256).map(|channel| format!("{channel}=color:{}", channel + 1));
+    let channels = channels.collect::<Vec<_>>().join(",");
+    let line = |count| {
+        let layers = layers(count, "0");
+        format!("encode --channels {channels} --layer 0 --codestreams 0{layers} grey.pgm a.jpx")
+    };
+    let error = fail(&folder, &line(4100));
+    assert!(error.contains(entries), "{error}");
+    let error = fail(&folder, &line(4000));
+    assert!(!error.contains(entries), "{error}");
+    // 1000 channels of a layer, defined since the first layer's are.
+    let layers = layers(530, &["0"; 1000].join(","));
+    let first = "--layer 0 --codestreams 0 --channels 0=opacity";
+    let error = fail(&folder, &format!("encode {first}{layers} grey.pgm a.jpx"));
+    assert!(error.contains(entries), "{error}");
+    assert_eq!(names(&folder), before);
+}
+
 /// `decode` names its options for JPX files only where they are of use.
 #[test]
 fn advice_on_jpx_files_is_given_where_it_helps() {

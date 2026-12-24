@@ -20,6 +20,23 @@ use emuella_j2k_core::{
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// Most entries of all lists of a file to write, as in the other adapters.
+/// What is said of every layer counts for each: a short command line can say
+/// much of many layers.
+const MAX_ENTRIES: usize = 1 << 20;
+
+/// How many entries the lists of a file may still have.
+struct Entries(usize);
+
+impl Entries {
+    fn take(&mut self, count: usize) -> Result<(), String> {
+        self.0 = self.0.checked_sub(count).ok_or_else(|| {
+            format!("the lists of a file have at most {MAX_ENTRIES} entries together")
+        })?;
+        Ok(())
+    }
+}
+
 /// The options that only a JPX file has.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct JpxOptions {
@@ -310,9 +327,19 @@ impl JpxOptions {
         files: &BTreeMap<PathBuf, Vec<u8>>,
     ) -> Result<Vec<u8>, String> {
         let codestreams = self.codestreams(inputs.len())?;
-        let own: Vec<_> = (0..codestreams.len())
-            .map(|index| self.file(index, every))
-            .collect();
+        let mut entries = Entries(MAX_ENTRIES);
+        // Each codestream, with its header and the columns of a palette.
+        for input in inputs {
+            let palette = input.source.palette.as_ref();
+            entries.take(2 + palette.map_or(0, |palette| 2 * palette.columns.len()))?;
+        }
+        let own = codestreams.iter().enumerate().map(|(index, numbers)| {
+            let file = self.file(index, every);
+            // A header with a colour, and an instruction in a set.
+            entries.take(4 + numbers.len() + file.channel_count())?;
+            Ok(file)
+        });
+        let own = own.collect::<Result<Vec<_>, String>>()?;
         let mut described = Vec::with_capacity(own.len());
         for (index, (file, numbers)) in own.iter().zip(&codestreams).enumerate() {
             let first = &inputs[usize::from(numbers[0])];
@@ -370,13 +397,16 @@ impl JpxOptions {
             if layer.channels != first.channels {
                 // Nothing takes away the definitions of the JP2 Header box, so
                 // a layer of colours alone says so.
-                let colors = || {
-                    (0..layer.count)
-                        .map_while(|channel| u16::try_from(channel).ok())
-                        .map(|channel| JpxChannelDefinition::new(channel, 0, channel + 1))
-                        .collect()
-                };
-                header.channel_definitions = Some(layer.channels.clone().unwrap_or_else(colors));
+                header.channel_definitions = Some(match &layer.channels {
+                    Some(channels) => channels.clone(),
+                    None => {
+                        let count = layer.count.min(u16::MAX.into());
+                        entries.take(count)?;
+                        (0..count as u16)
+                            .map(|channel| JpxChannelDefinition::new(channel, 0, channel + 1))
+                            .collect()
+                    }
+                });
             }
             if layer.resolution != common {
                 header.resolution = layer.resolution;
@@ -386,11 +416,12 @@ impl JpxOptions {
                 let all = all.map(|one| JpxRegisteredCodestream::new(*one, (1, 1), (0, 0)));
                 header.registration = Some(JpxRegistration::new((1, 1), all.collect()));
             }
-            header
+            Ok(header)
         });
-        let headers: Vec<_> = headers.collect();
+        let headers = headers.collect::<Result<Vec<_>, String>>()?;
 
         self.describe(every, files, &mut contents)?;
+        entries.take(contents.metadata.len())?;
         let in_header =
             |place: &JpxMetadataBox<'_>| matches!(place.place, JpxMetadataPlace::LayerHeader(_));
         if headers.iter().any(|one| *one != JpxLayerHeader::default())

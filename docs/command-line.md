@@ -446,11 +446,15 @@ any of them the file has layers and no such pictures.
 `--canvas` and `--repeat` are of the file.
 
 The library's [rules](jpx.md#writing-a-file) hold, and it adds what the file
-needs, such as the list of the features that a reader must know. Other parts of a
-JPX file are for a [program](adapters.md#writing-jpx-files) to write: layer
-extensions, codestreams in pieces or in groups, opacity by a chroma key, samples
-that are fractions, codestreams on a finer or coarser grid, a layer that comes
-again without a second copy, and metadata of single codestreams.
+needs, such as the list of the features that a reader must know. Each colour is
+written with a precedence of 0 and as exact, which is an approximation of 1. The
+lists of a file have at most 1,048,576 entries together, such as codestreams,
+layers, those that a layer is of, and channels: what is said of every layer
+counts for each. Other parts of a JPX file are for a
+[program](adapters.md#writing-jpx-files) to write: layer extensions, codestreams
+in pieces or in groups, opacity by a chroma key, samples that are fractions,
+codestreams on a finer or coarser grid, a layer that comes again without a second
+copy, and metadata of single codestreams.
 
 ### Limits
 
