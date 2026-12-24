@@ -27,6 +27,7 @@ use core::sync::atomic::AtomicBool;
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_container as container;
 mod coding_info;
+mod data_bins;
 mod file_writer;
 mod general_encode;
 mod general_presentation;
@@ -47,6 +48,11 @@ mod source_file;
 pub use coding_info::{
     CodingInfo, ComponentCodingInfo, FileColorInfo, inspect_coding, inspect_color_code_points,
     inspect_file_color,
+};
+pub use data_bins::{
+    DataBin, DataBinAmount, DataBinBoxAmount, DataBinBoxes, DataBinForm, DataBinIndex,
+    DataBinRebuild, DataBinRebuildLimits, DataBinStep, DataBinTiles, DataBinWindow, HeldDataBin,
+    PrecinctPlace, RebuiltImage, TileBins, WindowPlan, rebuild_codestream, rebuild_file,
 };
 pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_container::jpx::write::{
@@ -92,8 +98,8 @@ pub use general_encode::{
 pub use h273::ColorCodePoints;
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};
 pub use jpx::{
-    JpxFrame, JpxFrameLimits, JpxFrames, compose_jpx, compose_jpx_thread, decode_jpx_layer,
-    read_jpx, read_jpx_codestream, write_jpx, write_jpx_into,
+    JpxFrame, JpxFrameLimits, JpxFrames, JpxPausedFrames, compose_jpx, compose_jpx_thread,
+    decode_jpx_layer, read_jpx, read_jpx_codestream, write_jpx, write_jpx_into,
 };
 pub use mj2::{
     Mj2AudioDescription, Mj2AudioEncoding, Mj2AudioOptions, Mj2CleanAperture, Mj2Codestream,
@@ -16084,8 +16090,8 @@ pub enum J2kError {
     },
     /// The request exceeds a caller-selected budget: of [`DecodeLimits`],
     /// reported before decode work or output allocation begins, or of
-    /// [`GeneralEncodeControl`], [`FileMetadataLimits`], [`JpxLimits`] or
-    /// [`JpxFrameLimits`]. The general encoder also reports the counts above its
+    /// [`GeneralEncodeControl`], [`FileMetadataLimits`], [`JpxLimits`],
+    /// [`JpxFrameLimits`] or [`DataBinRebuildLimits`]. The general encoder also reports the counts above its
     /// own bounds, such as those of tiles, in this way, and a finished
     /// codestream above the bytes that a cinema [`GeneralEncodeProfile`] lets a
     /// frame or one component have.
@@ -16454,6 +16460,8 @@ fn validate_jph_codestreams(
     container: &container::Container,
 ) -> Result<Option<codestream::Codestream>> {
     let mut first = None;
+    #[cfg(feature = "std")]
+    let mut signalling = codestream::Part15PacketSignalling::new();
     for (index, record) in container.codestreams.iter().enumerate() {
         let end = record
             .data_offset
@@ -16489,7 +16497,8 @@ fn validate_jph_codestreams(
             });
         }
         #[cfg(feature = "std")]
-        codestream::validate_part15_packet_signalling(bytes, &parsed)
+        signalling
+            .validate(bytes, &parsed)
             .map_err(|error| map_codestream_error_at(error, record.data_offset))?;
         if first.is_none() {
             first = Some(parsed);

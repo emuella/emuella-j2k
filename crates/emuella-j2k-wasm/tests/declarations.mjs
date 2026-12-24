@@ -1,0 +1,161 @@
+// The package's TypeScript declarations agree with the module. A TypeScript
+// compiler, where the machine has one, checks them as a caller uses them. This
+// script needs none for its other checks.
+//
+// EMUELLA_TSC names a compiler: a `tsc` command, or its JavaScript file.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  declarations,
+  fixture,
+  load,
+  moduleDirectory,
+  optionNames,
+  run,
+  SKIPPED,
+} from "./support.mjs";
+
+const codec = await load();
+
+const TSC_OPTIONS = [
+  ...["--noEmit", "--allowJs", "--checkJs", "--strict", "--pretty", "false"],
+  ...["--target", "esnext", "--module", "esnext", "--moduleResolution", "bundler"],
+  ...["--lib", "esnext,dom"],
+];
+
+/** The first compiler here that runs, as a command and its arguments. */
+function compiler() {
+  const given = process.env.EMUELLA_TSC;
+  const commands = given
+    ? [/\.[cm]?js$/.test(given) ? [process.execPath, given] : [given]]
+    : [["tsc"], ["deno"]];
+  const found = commands.find(
+    ([command, ...rest]) => spawnSync(command, [...rest, "--version"]).status === 0,
+  );
+  assert.ok(found || !given, `${given} does not run`);
+  return found && (found[0] === "deno" ? [...found, "check"] : [...found, ...TSC_OPTIONS]);
+}
+
+/** Every property of an interface or option as `null`, but for those `given`. */
+const nothing = (name, given) => ({
+  ...Object.fromEntries(optionNames(name).map((property) => [property, null])),
+  ...given,
+});
+
+/** The same of an interface and of those that it extends. */
+const inherited = (...names) => Object.assign({}, ...names.map((name) => nothing(name)));
+
+await run({
+  "the declarations export what the module does"() {
+    const declared = declarations.matchAll(/^export (?:default )?(?:function|class) (\w+)/gm);
+    const names = [...declared].map(([, name]) => name).filter((name) => name !== "__wbg_init");
+    const actual = Object.keys(codec).filter((name) => !["memory", "default"].includes(name));
+    assert.deepEqual(new Set(names), new Set(actual));
+  },
+
+  "the module takes every property that the declarations offer"() {
+    const samples = new Uint8Array(64);
+    const size = { width: 8, height: 8 };
+    const block = nothing("BlockSize", size);
+    const range = { first: 0, end: 1 };
+    const format = nothing("SampleFormat", { precision: 8 });
+    const volume = nothing("ProgressionVolume", { progression: "LRCP" });
+    const step = nothing("QuantizationStep", { exponent: 9, mantissa: 0 });
+    codec.encodeFile(
+      nothing("EncodeImageArea", {
+        ...nothing("EncodeImageComponents"),
+        ...size,
+        components: [nothing("EncodeComponent", { samples })],
+      }),
+      nothing("FileOptions", {
+        color: "grayscale",
+        palette: nothing("Palette", {
+          columns: [format],
+          entries: [[1]],
+          mapping: [{ component: 0, column: 0 }],
+        }),
+      }),
+      nothing("EncodeOptions", { coding: nothing("Coding", { codeBlockSize: block }) }),
+    );
+    const image = nothing("EncodeImageArea", {
+      ...nothing("EncodeImageData"),
+      ...size,
+      data: samples,
+    });
+    codec.encodeRequirements(image, { quantization: step });
+    codec.encodeFile({ ...image, height: 4 }, {
+      color: "grayscale",
+      channels: [
+        nothing("ChannelDefinition", { channel: 0, kind: "color", association: 1 }),
+        nothing("ChannelDefinition", { channel: 1, kind: "opacity", association: "image" }),
+      ],
+    });
+    codec.encodeRequirements(image, {
+      progressionVolumes: [{ ...volume, resolutions: { ...range, end: 6 }, components: range }],
+    });
+    const profile = { name: "cinema_2k", frameRate: { frames: 24, seconds: 1 } };
+    const limits = codec.profileLimits(nothing("CinemaProfile", profile));
+    assert.deepEqual(Object.keys(limits), optionNames("ProfileLimits"));
+    assert.deepEqual(
+      Object.keys(codec.encodeRequirements(image)),
+      optionNames("EncodeRequirements"),
+    );
+    const opened = new codec.JpxFile(fixture("presented.jpx"), nothing("JpxFileOptions"));
+    opened.instructions(0, nothing("JpxInstructionOptions"));
+    opened.decodeLayer(0, inherited("JpxLayerOptions", "IccOptions"));
+    const frames = opened.compose(
+      0,
+      inherited("JpxFrameOptions", "JpxLayerOptions", "IccOptions"),
+    );
+    // What the package gives has the properties that they say, and no others.
+    for (const [name, value] of [
+      ["JpxFileInfo", opened.info],
+      ["JpxInstructionSet", opened.info.composition.instructionSets[0]],
+      ["JpxLayerExtension", opened.info.extensions[0]],
+      ["JpxInstruction", opened.instructions(0)[0]],
+      ["JpxCodestreamInfo", opened.codestream(0)],
+      ["JpxSampleFormat", opened.codestream(0).componentFormats[0]],
+      ["JpxLayerInfo", opened.layer(0)],
+      ["JpxFrame<Image>", frames.next().value],
+      ["JpxDeparture", new codec.JpxFile(fixture("minor_version.jpx")).departures[0]],
+    ]) {
+      assert.deepEqual(new Set(Object.keys(value)), new Set(optionNames(name)), name);
+    }
+  },
+
+  "a TypeScript compiler agrees with the declarations' use"() {
+    const command = compiler();
+    if (!command) {
+      console.log("     NOT CHECKED: there is no TypeScript compiler here, as tsc or deno");
+      return SKIPPED;
+    }
+    const directory = mkdtempSync(join(tmpdir(), "emuella-j2k-wasm-types."));
+    try {
+      const at = (...names) => join(directory, ...names);
+      const source = (...names) => join(import.meta.dirname, "..", ...names);
+      cpSync(moduleDirectory, at("package"), { recursive: true });
+      for (const name of ["example", "tests"]) {
+        mkdirSync(at(name));
+      }
+      const files = [["tests", "types.mjs"], ["example", "worker.mjs"], ["example", "page.mjs"]];
+      for (const names of files) {
+        copyFileSync(source(...names), at(...names));
+      }
+      const [program, ...rest] = command;
+      const { status, stdout, stderr } = spawnSync(
+        program,
+        [...rest, ...files.map((names) => at(...names))],
+        { cwd: directory, encoding: "utf8" },
+      );
+      assert.equal(status, 0, `${stdout}${stderr}`);
+      console.log(`     checked by ${command.slice(0, 2).join(" ")}`);
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  },
+});

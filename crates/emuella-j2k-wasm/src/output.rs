@@ -1,4 +1,4 @@
-//! Decoded images as arrays that JavaScript owns.
+//! Decoded images and encoded bytes as arrays that JavaScript owns.
 
 use emuella_j2k::{ColorModel, ComponentInfo, Image, ImageData, ImageInfo, UnsupportedFeature};
 use js_sys::{
@@ -35,6 +35,13 @@ fn buffer(count: usize, size: usize) -> Result<(JsValue, Uint8Array), JsValue> {
     let buffer: JsValue = Buffer::new(length).map_err(|_| refused())?.into();
     let bytes = Uint8Array::new(&buffer);
     Ok((buffer, bytes))
+}
+
+/// Copy bytes to an array of their own.
+pub(crate) fn bytes(source: &[u8]) -> Result<JsValue, JsValue> {
+    let (_, target) = buffer(source.len(), 1)?;
+    target.copy_from(source);
+    Ok(target.into())
 }
 
 /// Writes bytes in chunks to the start of an array and onwards.

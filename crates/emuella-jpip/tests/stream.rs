@@ -250,6 +250,34 @@ fn a_cache_takes_the_bins_of_its_form() {
     assert_eq!(jpt.model().get(&BinKey::tile(0)), Some(&Known::Complete));
 }
 
+/// A client may lend what it holds, up to the first byte that it lacks.
+#[test]
+fn a_cache_lends_the_start_of_a_bin() {
+    let mut cache = cache(StreamKind::Jpp);
+    let put = |cache: &mut Cache, id, offset, bytes: &[u8], final_bin| {
+        cache
+            .insert(DataMessage {
+                key: key(0, id),
+                offset,
+                final_bin,
+                auxiliary: None,
+                bytes,
+            })
+            .unwrap();
+    };
+    assert_eq!(cache.held(key(0, 5)), None);
+    put(&mut cache, 5, 6, &[16, 17], true);
+    assert_eq!(cache.held(key(0, 5)), Some((&[][..], false)));
+    put(&mut cache, 5, 0, &[10, 11, 12], false);
+    assert_eq!(cache.held(key(0, 5)), Some((&[10, 11, 12][..], false)));
+    put(&mut cache, 5, 3, &[13, 14, 15], false);
+    let whole = [10, 11, 12, 13, 14, 15, 16, 17];
+    assert_eq!(cache.held(key(0, 5)), Some((&whole[..], true)));
+    // A bin may be empty, which is not the same as unknown.
+    put(&mut cache, 9, 0, &[], true);
+    assert_eq!(cache.held(key(0, 9)), Some((&[][..], true)));
+}
+
 #[test]
 fn reasons_have_the_codes_of_the_text() {
     for code in 0..=255 {
@@ -553,4 +581,57 @@ fn a_session_with_losses_still_delivers() {
             }
         }
     }
+}
+
+/// A plan handed over in parts gives the response of the whole one.
+#[test]
+fn a_plan_can_come_in_parts() {
+    let steps: Vec<_> = (0..4).map(|id| step(0, id, WHOLE)).collect();
+    let limits = ResponseLimits {
+        message_bytes: 5,
+        messages: 1000,
+        bytes: 1 << 20,
+        steps: 1000,
+        len: None,
+    };
+    let whole = |limits| {
+        let mut responder = Responder::new(steps.iter().copied(), limits, EndReason::WindowDone);
+        respond(&mut responder, &mut ServerModel::new(10))
+    };
+    let parts = |limits, size| {
+        let mut model = ServerModel::new(10);
+        let mut out = vec![];
+        let none = steps[..0].iter().copied();
+        let mut responder = Responder::new(none, limits, EndReason::WindowDone);
+        let mut reasons = vec![];
+        for part in steps.chunks(size) {
+            *responder.resume() = part.iter().copied();
+            loop {
+                match responder.next(&Toy, &mut model).unwrap() {
+                    Next::Message(piece) => {
+                        out.extend(piece.header);
+                        let bytes = Toy::bytes(piece.key);
+                        out.extend(&bytes[piece.start as usize..piece.end as usize]);
+                    }
+                    Next::End(reason) => break reasons.push(reason),
+                }
+            }
+        }
+        (out, *reasons.last().unwrap())
+    };
+    for size in 1..5 {
+        assert_eq!(parts(limits, size), whole(limits));
+        for bytes in 0..60 {
+            let limits = ResponseLimits { bytes, ..limits };
+            assert_eq!(parts(limits, size), whole(limits), "{size} {bytes}");
+        }
+        let limits = ResponseLimits { steps: 3, ..limits };
+        assert_eq!(parts(limits, size).1, EndReason::ResponseLimit);
+    }
+    // One that the caller stopped stays so.
+    let mut responder = Responder::new(steps.iter().copied(), limits, EndReason::WindowDone);
+    responder.stop(EndReason::WindowChange);
+    responder.resume();
+    let (out, reason) = respond(&mut responder, &mut ServerModel::new(10));
+    assert_eq!((out, reason), (vec![], EndReason::WindowChange));
 }

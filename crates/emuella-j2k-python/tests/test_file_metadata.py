@@ -177,6 +177,13 @@ class SourceMetadata(unittest.TestCase):
                     read(source, **limits)
                 # No contents are read.
                 self.assertLess(source.total, 32)
+        # The boxes in the header and the brands count too, returned or not.
+        brands = data[:12] + box(b"ftyp", b"jp2 \0\0\0\0" + b"jp2 " * 65_536) + data[32:]
+        for many in (in_header(data, box(b"free", b"") * 65_536), brands):
+            emuella_j2k.read_file_metadata(many)
+            for reader in (read, emuella_j2k.SourceFileDecoder):
+                with self.assertRaises(emuella_j2k.ResourceLimitError):
+                    reader(io.BytesIO(many))
         with self.assertRaises(emuella_j2k.SourceError) as raised:
             read("/nonexistent/image.jp2")
         self.assertIsInstance(raised.exception.__cause__, FileNotFoundError)

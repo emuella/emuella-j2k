@@ -178,10 +178,10 @@ impl GeneralEncodeStep {
     /// that is nearest to `size`, in sample values, for a component of
     /// `bits_per_sample` and `decomposition_levels`.
     ///
-    /// `bits_per_sample` is the depth that is coded. A point transform may
-    /// change it, and component stages give the components of the codestream
-    /// depths of their own, which [`component_depths`] tells. `size` then is
-    /// in the values of those.
+    /// `bits_per_sample` is the coded depth: that of the caller's samples, or
+    /// what a point transform makes of it, or with component stages the depth
+    /// that [`component_depths`] gives for the component.
+    /// (`general_encode_component_depths` is its name in `emuella-j2k`.)
     ///
     /// `size` is that of the finest level before the gain of its sub-bands,
     /// which multiplies it by 2 or 4. Each coarser level has half the size of
@@ -1044,8 +1044,10 @@ pub fn encode(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) ->
 /// # Errors
 /// As [`encode`], and refuses markers outside [`GeneralEncodeMarkers`]'s
 /// documented ranges and volumes that leave out a packet, before allocating
-/// working storage. The room in TLM, PPM and PPT marker segments depends on
-/// the coded data, so a codestream that needs more is refused as
+/// working storage, but for what these checks need: the matrices of component
+/// stages, and the sub-bands and weights of decompositions and kernels. The
+/// room in TLM, PPM and PPT marker segments depends on the coded data, so a
+/// codestream that needs more is refused as
 /// [`GeneralEncodeError::LimitExceeded`] once that is known.
 pub fn encode_with_markers(
     image: &GeneralEncodeImage<'_>,
@@ -1061,9 +1063,14 @@ pub fn encode_with_markers(
 ///
 /// # Errors
 /// As [`encode_with_markers`], and [`GeneralEncodeError::Cancelled`] when
-/// stopped. Refuses an image whose [`requirements`] exceed the working bytes
-/// before allocating any, and one whose coded data exceeds those or the
-/// output bytes once that is known, as [`GeneralEncodeError::LimitExceeded`].
+/// stopped. As [`GeneralEncodeError::LimitExceeded`], refuses an image whose
+/// [`requirements`] exceed the working bytes, before allocating any but the
+/// matrices of component stages and what decompositions and kernels come to.
+/// The requirements include those, and they are reserved within the same
+/// limit. Comments that alone exceed the output bytes are refused before any
+/// is copied. An image whose main header, without its comments, or coded data
+/// exceeds what is left of the working bytes, or whose codestream exceeds the
+/// output bytes, is refused once that is known.
 pub fn encode_with_control(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
@@ -1113,6 +1120,9 @@ fn encode_layers_into(
     let shapes = &Shapes::new(image, options, &markers.part2, &execution)?;
     let options = &Settings { options, shapes };
     let grid = check_image(image, options, markers)?;
+    // Many comments can borrow the same bytes, so what they come to is not
+    // bounded by what the caller holds.
+    execution.check_output(markers::comment_bytes(markers.comments))?;
     let layers = &layers?;
     check_samples(image, arrays, &grid)?;
     let demand = Demand::new(image, options, markers, arrays, layers, &grid, &execution)?;
@@ -1159,7 +1169,9 @@ pub struct GeneralEncodeRequirements {
     /// The working bytes, on one thread, of planes, transforms, block coding,
     /// packet order and the search for quality layers of a target size or
     /// quality. The coded data of one tile adds to them, or that of all tiles
-    /// where the layers have targets, so an encode needs a larger
+    /// where the layers have targets, and so do the marker segments of the
+    /// main header, with any tables of point transforms and arrays of
+    /// component stages. So an encode needs a larger
     /// [`max_working_bytes`](GeneralEncodeControl::max_working_bytes) than
     /// this.
     pub working_bytes: u64,
@@ -3497,8 +3509,9 @@ struct Encoder<'e> {
 
 impl<'e> Encoder<'e> {
     /// Make the checks that need all tiles' packets, and those of the quality
-    /// layers' targets. Returns the main header, less what depends on the
-    /// coded data, and the sizes of layers that have target sizes.
+    /// layers' targets. Returns the main header and the sizes of layers that
+    /// have target sizes. The header lacks what depends on the coded data, and
+    /// the comments, which can be long.
     fn plan(self, demand: &Demand) -> Result<(Schedules<'e>, Store<'e, u8>, Option<Sizes>)> {
         let Self {
             image,
@@ -3525,7 +3538,11 @@ impl<'e> Encoder<'e> {
             let styles = tile_style_bytes(image, options)
                 .checked_mul(to_usize(grid.count())?)
                 .ok_or(GeneralEncodeError::SizeOverflow)?;
-            let fixed = header.len() + progressions + styles + EOC.to_be_bytes().len();
+            let comments = to_usize(markers::comment_bytes(markers.comments))?;
+            let fixed = (header.len() + progressions + EOC.to_be_bytes().len())
+                .checked_add(styles)
+                .and_then(|fixed| fixed.checked_add(comments))
+                .ok_or(GeneralEncodeError::SizeOverflow)?;
             let limit = options.profile.max_frame_bytes();
             sizes.set_targets(layers, demand.samples, fixed, limit)?;
         }
@@ -3568,6 +3585,7 @@ impl<'e> Encoder<'e> {
         } = self;
         let start = output.len();
         output.append(header)?;
+        put_comments(output, markers.comments)?;
         let main_header_end = output.len();
         let mut index = PacketIndex::new(execution);
         self.write_tiles(demand, schedules, &mut index, output)?;
@@ -4123,8 +4141,8 @@ fn put_u32(output: &mut Vec<u8>, value: u32) {
 /// Write SOC, SIZ (A.5.1), COD (A.6.1) for component 0 and QCD (A.6.4) for the
 /// first component with as many steps as that needs, COC (A.6.2) and QCC
 /// (A.6.5) for each component that differs from them, RGN (A.6.3) for each that
-/// has a region of interest, those of Part 2, and any POC and COM. TLM and PPM
-/// follow once the tile-parts are written.
+/// has a region of interest, those of Part 2, and any POC. Any COM, TLM and PPM
+/// follow.
 fn write_main_header(
     output: &mut Store<'_, u8>,
     image: &GeneralEncodeImage<'_>,
@@ -4302,8 +4320,7 @@ fn write_main_header(
         Some(plan) => plan.put_segments(output),
         None => markers.part2.put_segments(output, image),
     }
-    put_progression_changes(output, markers.progression_volumes, components, layers)?;
-    put_comments(output, markers.comments)
+    put_progression_changes(output, markers.progression_volumes, components, layers)
 }
 
 /// Ccap15 of Part 15 A.3 (PDF pages 35 to 37) for a codestream that may have

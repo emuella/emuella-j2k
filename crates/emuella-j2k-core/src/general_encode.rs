@@ -90,9 +90,10 @@ pub fn encode_general(
 /// As [`encode_general`], and [`J2kError::Cancelled`] when stopped. An image
 /// that needs more than a limit of `control` is refused as
 /// [`J2kError::LimitExceeded`] with that field's name: before any working
-/// storage is reserved when [`general_encode_requirements`] already exceed it,
-/// and otherwise when its coded data reach it. A quality layer that cannot meet
-/// its target is [`J2kError::LayerTargetTooSmall`] or
+/// storage but the matrices of component stages and what decompositions and
+/// kernels come to is reserved when [`general_encode_requirements`] already
+/// exceed it, and otherwise when its main header or coded data reach it. A
+/// quality layer that cannot meet its target is [`J2kError::LayerTargetTooSmall`] or
 /// [`J2kError::LayerTargetTooHigh`].
 pub fn encode_general_with(
     image: &GeneralEncodeImage<'_>,

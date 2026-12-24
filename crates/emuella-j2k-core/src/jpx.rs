@@ -8,7 +8,9 @@ mod composition;
 mod layer;
 mod write;
 
-pub use composition::{JpxFrame, JpxFrameLimits, JpxFrames, compose_jpx, compose_jpx_thread};
+pub use composition::{
+    JpxFrame, JpxFrameLimits, JpxFrames, JpxPausedFrames, compose_jpx, compose_jpx_thread,
+};
 pub use layer::decode_jpx_layer;
 pub use write::{write_jpx, write_jpx_into};
 

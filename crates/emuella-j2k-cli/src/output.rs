@@ -2,6 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, ErrorKind, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// The lower-case extension of `path`.
@@ -10,8 +11,8 @@ pub(crate) fn extension(path: &Path) -> Option<String> {
 }
 
 /// One file being written.
-struct Target<'a> {
-    path: &'a Path,
+struct Target {
+    path: PathBuf,
     /// The file that holds the contents until `path` is replaced.
     temporary: Option<PathBuf>,
     /// Whether this program made the file that it writes, and so may remove it.
@@ -30,13 +31,71 @@ pub(crate) fn check(path: &Path, inputs: &[&Path], force: bool) -> Result<(), St
     Ok(())
 }
 
-/// Write every file, or none: the files that this call made are removed when
-/// one fails, and a file that `force` replaces stays whole until every one is
-/// written beside it. The files are then replaced one by one, so a failure
-/// there leaves those before it replaced.
-///
-/// `write` puts the contents of one file in an open one. No file may be one of
-/// `inputs`.
+/// Files that are written one after another, and all kept or none: those that
+/// this made are removed when it is dropped before [`Self::finish`], and a file
+/// that `force` replaces stays whole until then.
+pub(crate) struct Files<'a> {
+    inputs: &'a [&'a Path],
+    force: bool,
+    targets: Vec<Target>,
+    /// The numbers of temporary files that have not been tried.
+    temporary_names: Range<u32>,
+}
+
+impl<'a> Files<'a> {
+    /// No file may be one of `inputs`.
+    pub(crate) fn new(inputs: &'a [&'a Path], force: bool) -> Self {
+        Self {
+            inputs,
+            force,
+            targets: Vec::new(),
+            temporary_names: 0..1 << 20,
+        }
+    }
+
+    /// Write one file. `write` puts the contents in it.
+    pub(crate) fn add(
+        &mut self,
+        path: &Path,
+        write: impl FnOnce(&mut dyn Write) -> Result<(), String>,
+    ) -> Result<(), String> {
+        check(path, self.inputs, self.force)?;
+        let (file, target) = open(path, self.force, &mut self.temporary_names)?;
+        self.targets.push(target);
+        let mut out = BufWriter::new(file);
+        write(&mut out).map_err(|error| cannot_write(path, error))?;
+        out.flush().map_err(|error| cannot_write(path, error))
+    }
+
+    /// Give every file its name. They are replaced one by one, so a failure
+    /// leaves those before it replaced.
+    pub(crate) fn finish(mut self) -> Result<(), String> {
+        for target in &mut self.targets {
+            if let Some(temporary) = &target.temporary {
+                // Renaming replaces the name. What another name of the old
+                // file holds, or a link led to, stays as it is.
+                fs::rename(temporary, &target.path)
+                    .map_err(|error| cannot_write(&target.path, error))?;
+                target.temporary = None;
+                target.made = false;
+            }
+        }
+        self.targets.clear();
+        Ok(())
+    }
+}
+
+impl Drop for Files<'_> {
+    fn drop(&mut self) {
+        for target in self.targets.iter().filter(|target| target.made) {
+            // The error that brought this about is the one to report.
+            let _ = fs::remove_file(target.temporary.as_deref().unwrap_or(&target.path));
+        }
+    }
+}
+
+/// Write every file, or none, as [`Files`] does. When one cannot be written for
+/// its name alone, no other is opened.
 pub(crate) fn write<T>(
     files: &[(PathBuf, T)],
     inputs: &[&Path],
@@ -46,45 +105,21 @@ pub(crate) fn write<T>(
     for (path, _) in files {
         check(path, inputs, force)?;
     }
-    let mut targets = Vec::new();
-    let mut temporary_names = 0..=u32::from(u16::MAX);
-    let mut result = files.iter().try_for_each(|(path, contents)| {
-        let (file, target) = open(path, force, &mut temporary_names)?;
-        targets.push(target);
-        let mut out = BufWriter::new(file);
-        write(contents, &mut out).map_err(|error| cannot_write(path, error))?;
-        out.flush().map_err(|error| cannot_write(path, error))
-    });
-    if result.is_ok() {
-        result = targets.iter_mut().try_for_each(|target| {
-            if let Some(temporary) = &target.temporary {
-                // Renaming replaces the name. What another name of the old
-                // file holds, or a link led to, stays as it is.
-                fs::rename(temporary, target.path)
-                    .map_err(|error| cannot_write(target.path, error))?;
-                target.temporary = None;
-                target.made = false;
-            }
-            Ok(())
-        });
+    let mut written = Files::new(inputs, force);
+    for (path, contents) in files {
+        written.add(path, |out| write(contents, out))?;
     }
-    if result.is_err() {
-        for target in targets.iter().filter(|target| target.made) {
-            // The first error is the one to report.
-            let _ = fs::remove_file(target.temporary.as_deref().unwrap_or(target.path));
-        }
-    }
-    result
+    written.finish()
 }
 
 /// Open a file for what `path` is to hold, never one that exists
 /// unless it is a device, a pipe or a standard stream. `temporary_names` has the
 /// numbers of temporary files that this call has not tried.
-fn open<'a>(
-    path: &'a Path,
+fn open(
+    path: &Path,
     force: bool,
     temporary_names: &mut impl Iterator<Item = u32>,
-) -> Result<(File, Target<'a>), String> {
+) -> Result<(File, Target), String> {
     let mut options = OpenOptions::new();
     options.write(true);
     let existing = if force { fs::metadata(path).ok() } else { None };
@@ -98,7 +133,7 @@ fn open<'a>(
     if let Some(file) = direct {
         let file = file.map_err(|error| cannot_write(path, error))?;
         let target = Target {
-            path,
+            path: path.to_owned(),
             temporary: None,
             made: false,
         };
@@ -115,7 +150,7 @@ fn open<'a>(
             }
         })?;
         let target = Target {
-            path,
+            path: path.to_owned(),
             temporary: None,
             made: true,
         };
@@ -140,7 +175,7 @@ fn open<'a>(
             return Err(cannot_write(path, error));
         }
         let target = Target {
-            path,
+            path: path.to_owned(),
             temporary: Some(temporary),
             made: true,
         };

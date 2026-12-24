@@ -218,6 +218,60 @@ pub fn compose_jpx_thread<'f, 'a>(
     options: &DecodeOptions,
     limits: &JpxFrameLimits,
 ) -> Result<JpxFrames<'f, 'a>> {
+    let Admitted {
+        composition,
+        stages,
+        samples,
+        format,
+        restores,
+    } = admit(file, thread, options)?;
+    // The last stage can have the canvas itself.
+    let shared = stages.len() > 2;
+    let state = State {
+        thread,
+        options: options.clone(),
+        limits: *limits,
+        format,
+        stage: 0,
+        finished: false,
+        now: Some(0),
+        made: 0,
+        canvas: transparent(samples)?,
+        background: restores.then(|| transparent(samples)).transpose()?,
+        primary: shared.then(|| transparent(samples)).transpose()?,
+        drawn: false,
+        restore: false,
+        walk: Walk::default(),
+        held: BTreeMap::new(),
+        held_samples: 0,
+        ended: false,
+    };
+    Ok(JpxFrames {
+        file,
+        composition,
+        stages,
+        state,
+    })
+}
+
+/// What a file has for the pictures of one of its threads, once they are not
+/// refused.
+struct Admitted<'f, 'a> {
+    composition: &'f JpxComposition<'a>,
+    stages: Vec<Stage<'f, 'a>>,
+    /// Of a picture.
+    samples: usize,
+    format: SampleFormat,
+    /// Whether any picture leaves the background as it was. Only then is a copy
+    /// of it needed.
+    restores: bool,
+}
+
+fn admit<'f, 'a>(
+    file: &'f JpxFile<'a>,
+    thread: usize,
+    options: &DecodeOptions,
+) -> Result<Admitted<'f, 'a>> {
     let Some(composition) = &file.composition else {
         return Err(J2kError::InvalidParameter {
             parameter: "file",
@@ -241,33 +295,16 @@ pub fn compose_jpx_thread<'f, 'a>(
         .saturating_mul(CHANNELS as u64);
     check_output_sample_limit(Some(samples), admit_options(options)?)?;
     let samples = usize::try_from(samples).map_err(|_| sample_size_overflow())?;
-    // Only a picture that leaves the background as it was needs a copy of it.
     let restores = sets.any(|set| {
         let mut instructions = set.instructions();
         instructions.any(|one| !one.persist && one.life != Some(0))
     });
-    // The last stage can have the canvas itself.
-    let shared = stages.len() > 2;
-    Ok(JpxFrames {
-        file,
+    Ok(Admitted {
         composition,
-        options: options.clone(),
-        limits: *limits,
-        format: canvas_format(file, thread),
         stages,
-        stage: 0,
-        finished: false,
-        now: Some(0),
-        made: 0,
-        canvas: transparent(samples)?,
-        background: restores.then(|| transparent(samples)).transpose()?,
-        primary: shared.then(|| transparent(samples)).transpose()?,
-        drawn: false,
-        restore: false,
-        walk: Walk::default(),
-        held: BTreeMap::new(),
-        held_samples: 0,
-        ended: false,
+        samples,
+        format: canvas_format(file, thread),
+        restores,
     })
 }
 
@@ -449,11 +486,17 @@ fn canvas_format(file: &JpxFile<'_>, thread: usize) -> SampleFormat {
 pub struct JpxFrames<'f, 'a> {
     file: &'f JpxFile<'a>,
     composition: &'f JpxComposition<'a>,
+    /// The Composition box first.
+    stages: Vec<Stage<'f, 'a>>,
+    state: State,
+}
+
+/// How far the pictures are, without what is borrowed from the file.
+struct State {
+    thread: usize,
     options: DecodeOptions,
     limits: JpxFrameLimits,
     format: SampleFormat,
-    /// The Composition box first.
-    stages: Vec<Stage<'f, 'a>>,
     stage: usize,
     /// Whether the stage has no more instructions.
     finished: bool,
@@ -483,9 +526,129 @@ impl core::fmt::Debug for JpxFrames<'_, '_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("JpxFrames")
             .field("composition", self.composition)
-            .field("executed", &self.walk.executed)
-            .field("ended", &self.ended)
+            .field("executed", &self.state.walk.executed)
+            .field("ended", &self.state.ended)
             .finish_non_exhaustive()
+    }
+}
+
+/// The pictures of a composition between two of them, without the file.
+///
+/// [`JpxFrames`] borrows the [`JpxFile`], which borrows the bytes of the file. A
+/// caller that cannot keep a borrow, such as one in another language, keeps this
+/// and the bytes. It has the picture so far and the layers that are to be used
+/// again, and so as much memory as the iterator has.
+///
+/// ```
+/// # use emuella_j2k_core::{
+/// #     DecodeOptions, GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeOptions,
+/// #     JpxFrameLimits, JpxLimits, compose_jpx, encode_general, read_jpx,
+/// # };
+/// # let boxed = |kind: &[u8; 4], contents: &[u8]| {
+/// #     [&(contents.len() as u32 + 8).to_be_bytes()[..], kind, contents].concat()
+/// # };
+/// # let component = GeneralEncodeComponent::new(8, false, &[7], 1);
+/// # let image = GeneralEncodeImage::new(1, 1, core::slice::from_ref(&component));
+/// # let grey = encode_general(&image, &GeneralEncodeOptions::default()).unwrap();
+/// # let header = [
+/// #     boxed(b"ihdr", &[0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 7, 7, 0, 0]),
+/// #     boxed(b"colr", &[1, 0, 1, 0, 0, 0, 17]),
+/// # ];
+/// # let composition = [
+/// #     boxed(b"copt", &[0, 0, 0, 1, 0, 0, 0, 2, 0]),
+/// #     boxed(b"inst", &[&[0, 9, 0, 0, 0, 0, 0, 10][..],
+/// #         &[0; 8], &[0x80, 0, 0, 5, 0, 0, 0, 0],
+/// #         &[0, 0, 0, 1, 0, 0, 0, 0], &[0x80, 0, 0, 2, 0, 0, 0, 0]].concat()),
+/// # ];
+/// # let file = [
+/// #     boxed(b"jP  ", &[13, 10, 0x87, 10]),
+/// #     boxed(b"ftyp", b"jpx \0\0\0\x01jpx "),
+/// #     boxed(b"rreq", &[1, 0, 0, 0, 0, 0, 0]),
+/// #     boxed(b"jp2h", &header.concat()),
+/// #     boxed(b"comp", &composition.concat()),
+/// #     boxed(b"jp2c", &grey),
+/// #     boxed(b"jp2c", &grey),
+/// # ]
+/// # .concat();
+/// // `file` shows two pictures, for 50 ms and for 20 ms.
+/// let jpx = read_jpx(&file, &JpxLimits::default())?;
+/// let frames = compose_jpx(&jpx, &DecodeOptions::default(), &JpxFrameLimits::default())?;
+/// let mut paused = frames.pause();
+///
+/// let mut durations = vec![];
+/// loop {
+///     let jpx = read_jpx(&file, &JpxLimits::default())?;
+///     let mut frames = paused.resume(&jpx)?;
+///     let Some(frame) = frames.next() else { break };
+///     durations.push(frame?.duration);
+///     paused = frames.pause();
+/// }
+/// assert_eq!(durations, [Some(50), Some(20)]);
+/// # Ok::<(), emuella_j2k_core::J2kError>(())
+/// ```
+pub struct JpxPausedFrames {
+    /// Of a picture.
+    size: (u32, u32),
+    stages: usize,
+    /// Of the file.
+    codestreams: usize,
+    state: State,
+}
+
+impl core::fmt::Debug for JpxPausedFrames {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("JpxPausedFrames")
+            .field("size", &self.size)
+            .field("executed", &self.state.walk.executed)
+            .field("ended", &self.state.ended)
+            .finish_non_exhaustive()
+    }
+}
+
+impl JpxPausedFrames {
+    /// Go on with the pictures. The next one is that which the iterator would
+    /// have given, and an iterator that had ended still has.
+    ///
+    /// `file` is to be read again from the bytes that it was read from before. The
+    /// instructions are looked through again, and nothing is decoded.
+    ///
+    /// # Errors
+    /// Those of [`compose_jpx_thread`] for the file, and
+    /// [`J2kError::InvalidParameter`] when its pictures are not of the size,
+    /// precision and number of parts of those that were paused. That does not tell
+    /// every other file: the pictures of one that is as alike are those of neither.
+    pub fn resume<'f, 'a>(self, file: &'f JpxFile<'a>) -> Result<JpxFrames<'f, 'a>> {
+        let Self {
+            size,
+            stages: count,
+            codestreams,
+            state,
+        } = self;
+        let Admitted {
+            composition,
+            stages,
+            samples,
+            format,
+            restores,
+        } = admit(file, state.thread, &state.options)?;
+        let same = size == (composition.width, composition.height)
+            && samples == state.canvas.len()
+            && count == stages.len()
+            && codestreams == file.codestreams.len()
+            && format == state.format
+            && restores == state.background.is_some();
+        if !same {
+            return Err(J2kError::InvalidParameter {
+                parameter: "file",
+                message: "the file is not the one whose pictures were paused",
+            });
+        }
+        Ok(JpxFrames {
+            file,
+            composition,
+            stages,
+            state,
+        })
     }
 }
 
@@ -509,7 +672,7 @@ impl Place {
             }
             let again = match set.repeats {
                 _ if set.is_empty() => false,
-                Some(repeats) if self.repetitions == repeats => false,
+                Some(repeats) if self.repetitions >= repeats => false,
                 // The count is only for a set that ends.
                 Some(_) => {
                     self.repetitions += 1;
@@ -604,12 +767,12 @@ impl Iterator for JpxFrames<'_, '_> {
     type Item = Result<JpxFrame>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.ended {
+        if self.state.ended {
             return None;
         }
         let frame = self.frame().transpose();
         if !matches!(frame, Some(Ok(_))) {
-            self.ended = true;
+            self.state.ended = true;
         }
         frame
     }
@@ -618,11 +781,23 @@ impl Iterator for JpxFrames<'_, '_> {
 impl core::iter::FusedIterator for JpxFrames<'_, '_> {}
 
 impl JpxFrames<'_, '_> {
+    /// Stop here, and let go of the file. [`JpxPausedFrames::resume`] goes on
+    /// from the next picture.
+    #[must_use]
+    pub fn pause(self) -> JpxPausedFrames {
+        JpxPausedFrames {
+            size: (self.composition.width, self.composition.height),
+            stages: self.stages.len(),
+            codestreams: self.file.codestreams.len(),
+            state: self.state,
+        }
+    }
+
     /// The next picture that is shown.
     fn frame(&mut self) -> Result<Option<JpxFrame>> {
         let mut work = Work::default();
         loop {
-            let stage = &self.stages[self.stage];
+            let stage = &self.stages[self.state.stage];
             let over = |now: Option<u64>| {
                 stage
                     .end
@@ -630,19 +805,19 @@ impl JpxFrames<'_, '_> {
             };
             // Later stages start from what the first one leaves, and so it is
             // executed to its end. No other is.
-            if self.finished || self.stage != 0 && over(self.now) {
+            if self.state.finished || self.state.stage != 0 && over(self.state.now) {
                 if !self.next_stage() {
-                    self.ended = true;
+                    self.state.ended = true;
                     return Ok(None);
                 }
                 continue;
             }
             let (end, frames) = (stage.end, stage.frames);
             let made = self.execute(&mut work)?;
-            self.made = self.made.saturating_add(made.is_some().into());
-            if frames
-                .is_some_and(|frames| self.made > frames || self.finished && self.made != frames)
-            {
+            self.state.made = self.state.made.saturating_add(made.is_some().into());
+            if frames.is_some_and(|frames| {
+                self.state.made > frames || self.state.finished && self.state.made != frames
+            }) {
                 return Err(J2kError::InvalidInput {
                     offset: None,
                     message: "a compositing group does not make as many pictures as its \
@@ -653,8 +828,8 @@ impl JpxFrames<'_, '_> {
             let Some(duration) = made else {
                 continue;
             };
-            let start = self.now;
-            self.now = start
+            let start = self.state.now;
+            self.state.now = start
                 .zip(duration)
                 .map(|(start, duration)| start.saturating_add(duration));
             // A picture ends when a later stage starts.
@@ -664,7 +839,7 @@ impl JpxFrames<'_, '_> {
                     Some(duration.map_or(end - start, |duration| duration.min(end - start)))
                 }
                 _ => {
-                    work.charge(self.canvas.len() as u64, &self.limits)?;
+                    work.charge(self.state.canvas.len() as u64, &self.state.limits)?;
                     continue;
                 }
             };
@@ -674,54 +849,58 @@ impl JpxFrames<'_, '_> {
 
     /// Go on to the next stage, when there is one.
     fn next_stage(&mut self) -> bool {
-        let Some(next) = self.stages.get(self.stage + 1) else {
+        let Some(next) = self.stages.get(self.state.stage + 1) else {
             return false;
         };
-        self.now = Some(next.start);
-        if self.stage == 0 {
+        self.state.now = Some(next.start);
+        if self.state.stage == 0 {
             self.settle();
-            if let Some(primary) = &mut self.primary {
-                primary.copy_from_slice(&self.canvas);
+            if let Some(primary) = &mut self.state.primary {
+                primary.copy_from_slice(&self.state.canvas);
             }
-        } else if self.made != 0
-            && let Some(primary) = &self.primary
+        } else if self.state.made != 0
+            && let Some(primary) = &self.state.primary
         {
-            self.canvas.copy_from_slice(primary);
-            if let Some(background) = &mut self.background {
+            self.state.canvas.copy_from_slice(primary);
+            if let Some(background) = &mut self.state.background {
                 background.copy_from_slice(primary);
             }
-            (self.drawn, self.restore) = (false, false);
+            (self.state.drawn, self.state.restore) = (false, false);
         }
-        self.stage += 1;
-        self.finished = false;
-        self.made = 0;
-        self.walk = Walk::default();
-        self.held.clear();
-        self.held_samples = 0;
+        self.state.stage += 1;
+        self.state.finished = false;
+        self.state.made = 0;
+        self.state.walk = Walk::default();
+        self.state.held.clear();
+        self.state.held_samples = 0;
         true
     }
 
     /// Make the canvas the background of the next picture.
     fn settle(&mut self) {
-        if let Some(background) = self.background.as_mut().filter(|_| self.drawn) {
-            if self.restore {
-                self.canvas.copy_from_slice(background);
+        if let Some(background) = self.state.background.as_mut().filter(|_| self.state.drawn) {
+            if self.state.restore {
+                self.state.canvas.copy_from_slice(background);
             } else {
-                background.copy_from_slice(&self.canvas);
+                background.copy_from_slice(&self.state.canvas);
             }
         }
-        (self.drawn, self.restore) = (false, false);
+        (self.state.drawn, self.state.restore) = (false, false);
     }
 
     /// Execute instructions of the stage until one has a life, which is given,
     /// or the end (M.5.3.2, pages 166 and 167).
     fn execute(&mut self, work: &mut Work) -> Result<Option<Option<u64>>> {
         self.settle();
-        let maximum = self.limits.max_frame_instructions;
-        while let Some(step) = self.walk.next(&self.stages[self.stage], &mut || {
-            work.instructions += 1;
-            within("max_frame_instructions", work.instructions, maximum)
-        })? {
+        let maximum = self.state.limits.max_frame_instructions;
+        while let Some(step) = self
+            .state
+            .walk
+            .next(&self.stages[self.state.stage], &mut || {
+                work.instructions += 1;
+                within("max_frame_instructions", work.instructions, maximum)
+            })?
+        {
             let Step {
                 instruction,
                 tick,
@@ -729,17 +908,17 @@ impl JpxFrames<'_, '_> {
             } = step;
             if instruction.life == Some(0) && !instruction.persist {
                 if instruction.next_use == 0 {
-                    let held = self.held.remove(&layer);
-                    self.held_samples -= held.as_ref().map_or(0, sample_count);
+                    let held = self.state.held.remove(&layer);
+                    self.state.held_samples -= held.as_ref().map_or(0, sample_count);
                 }
                 continue;
             }
             self.show(layer, &instruction, work)?;
-            self.drawn = true;
+            self.state.drawn = true;
             if instruction.life == Some(0) {
                 continue;
             }
-            self.restore = !instruction.persist;
+            self.state.restore = !instruction.persist;
             return Ok(Some(
                 instruction
                     .life
@@ -747,21 +926,21 @@ impl JpxFrames<'_, '_> {
             ));
         }
         // The end closes what no instruction has closed.
-        self.finished = true;
-        Ok(self.drawn.then_some(Some(0)))
+        self.state.finished = true;
+        Ok(self.state.drawn.then_some(Some(0)))
     }
 
     /// Draw `layer` as `instruction` says.
     fn show(&mut self, layer: usize, instruction: &JpxInstruction, work: &mut Work) -> Result<()> {
-        let mut charge = |more: u64| work.charge(more, &self.limits);
-        let held = self.held.remove(&layer);
-        self.held_samples -= held.as_ref().map_or(0, sample_count);
+        let mut charge = |more: u64| work.charge(more, &self.state.limits);
+        let held = self.state.held.remove(&layer);
+        self.state.held_samples -= held.as_ref().map_or(0, sample_count);
         let image = match held {
             Some(image) => image,
             None => {
                 let options = DecodeOptions {
                     target_layout: ComponentLayout::Planar,
-                    ..self.options.clone()
+                    ..self.state.options.clone()
                 };
                 render_layer(self.file, layer, &options, &mut charge)?
             }
@@ -771,33 +950,33 @@ impl JpxFrames<'_, '_> {
             instruction,
             self.composition,
             layer,
-            maximum(self.format),
+            maximum(self.state.format),
             &mut charge,
         )?;
         if let Some(drawing) = drawing {
-            drawing.draw(&mut self.canvas, self.composition.width as usize);
+            drawing.draw(&mut self.state.canvas, self.composition.width as usize);
         }
         if instruction.next_use != 0 {
-            self.held_samples += sample_count(&image);
+            self.state.held_samples += sample_count(&image);
             within(
                 "max_held_samples",
-                self.held_samples,
-                self.limits.max_held_samples,
+                self.state.held_samples,
+                self.state.limits.max_held_samples,
             )?;
-            self.held.insert(layer, image);
+            self.state.held.insert(layer, image);
         }
         Ok(())
     }
 
     /// The canvas as an image.
     fn picture(&self, start: Option<u64>, duration: Option<u64>) -> Result<JpxFrame> {
-        let bytes = self.format.bytes_per_sample();
-        let layout = self.options.target_layout;
+        let bytes = self.state.format.bytes_per_sample();
+        let layout = self.state.options.target_layout;
         let info = ImageInfo::new(
             self.composition.width,
             self.composition.height,
             CHANNELS as u16,
-            self.format,
+            self.state.format,
             ColorModel::Rgba,
             layout,
         )?;
@@ -813,11 +992,13 @@ impl JpxFrames<'_, '_> {
         };
         let data = match layout {
             ComponentLayout::Interleaved => {
-                ImageData::Interleaved(stored(&mut self.canvas.iter())?)
+                ImageData::Interleaved(stored(&mut self.state.canvas.iter())?)
             }
             ComponentLayout::Planar => ImageData::Planes(
                 (0..CHANNELS)
-                    .map(|channel| stored(&mut self.canvas.iter().skip(channel).step_by(CHANNELS)))
+                    .map(|channel| {
+                        stored(&mut self.state.canvas.iter().skip(channel).step_by(CHANNELS))
+                    })
                     .collect::<Result<_>>()?,
             ),
         };

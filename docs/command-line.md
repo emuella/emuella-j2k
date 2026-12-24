@@ -21,14 +21,17 @@ cargo run --release -p emuella-j2k-cli -- decode image.jp2 image.png
 need the [profiles](supported-profiles.md) that the library decodes. No command
 reads a file of more than 4 GiB.
 
+They also read [JPX files](#jpx-files), when an option asks for that.
+
 `--help` lists the options of a command. An option takes its value as the next
 argument or after `=`, and may come before or after the paths. It is given once,
 unless its description says that it may be repeated. `--` ends the options, so
 that a name may start with a hyphen.
 
-`decode` and `encode` print nothing when they succeed. A command that fails
-writes one message to standard error, writes nothing to standard output, and
-exits with status 2.
+`decode` and `encode` print nothing when they succeed, except the
+[warnings](#broken-rules) of a JPX file that breaks rules. A command that fails
+writes one message to standard error, after any warnings, writes nothing to
+standard output, and exits with status 2.
 
 The other commands, `inspect`, `compare-pgx`, `measure-pgx`, `measure-jpx`,
 `compare-rendered-tiff-rgb` and `compare-component-pgm`, serve the project's own
@@ -39,6 +42,7 @@ change, so a script should not use them.
 
 ```text
 emuella-j2k info [--json] INPUT
+emuella-j2k info --jpx [--json] [--max-boxes N] INPUT
 ```
 
 `info` reads headers and boxes, and never decodes a sample. It tells the size,
@@ -50,8 +54,10 @@ which a tile may override for itself.
 Control characters in text that comes from the file are escaped, so a file
 cannot drive the terminal.
 
-`--json` writes one JSON object, with the same members for every input. A member
-that does not apply is `null`, or an empty array. Members may be added in later
+`--jpx` describes a [JPX file](#jpx-files) instead, with members of its own.
+
+`--json` writes one JSON object, with the same members for every other input. A
+member that does not apply is `null`, or an empty array. Members may be added in later
 versions, so a reader should pass over those it does not know.
 
 | Member | Value |
@@ -79,7 +85,9 @@ to, and none when this version does not decode it.
 emuella-j2k decode [options] INPUT OUTPUT
 ```
 
-`decode` writes one picture, or for PGX one file for each component.
+`decode` writes one picture, or for PGX one file for each component. It takes a
+codestream, a layer or pictures of a [JPX file](#jpx-files) with `--codestream`,
+`--layer` or `--frame`.
 
 ### Rendering
 
@@ -148,6 +156,91 @@ A picture that a format cannot hold is refused before any file is opened.
 taken, and is worth setting for files that others supply. Without it, the limit
 is 268,435,456 samples. `--max-threads N` bounds the threads of a program that
 was built with the `parallel` feature.
+
+## JPX files
+
+A [JPX file](jpx.md) can hold several codestreams, compositing layers that show
+them, and pictures that the layers make together, one after another.
+
+```sh
+emuella-j2k info --jpx slides.jpx
+emuella-j2k decode --layer 2 slides.jpx layer.png
+emuella-j2k decode --frame 0 slides.jpx first.png
+emuella-j2k decode --frame all slides.jpx picture.png  # picture_0.png and so on
+```
+
+A JPX file can be a JP2 file too. Without one of these options it is read as that
+JP2 file: `info` and `decode` give its first image, and do not say which rules of
+JPX it breaks. Ask for the JPX file to be told. A file that is a JPX file alone is
+refused without them.
+
+### Broken rules
+
+A file can [break some rules](jpx.md#departures) and still be read. `info --jpx`
+and `decode` write a line to standard error for each rule that it breaks, and exit
+with status 0 when nothing else is wrong:
+
+```text
+emuella-j2k: warning: slides.jpx breaks M.8 of ISO/IEC 15444-2: the minor version of the File Type box is not 1, at byte 12
+```
+
+A line that ends in `leaves its pictures in doubt, so none is given` tells of a
+break after which nobody can say what the pictures are. `info` still describes
+such a file, and `decode` refuses it.
+
+### What `info --jpx` tells
+
+It describes the file, every codestream and every layer, as they are after the
+defaults of the file are filled in, and the composition, the layer extensions and
+the metadata. It decodes nothing.
+
+| Member of `--json` | Value |
+|---|---|
+| `format`, `bytes` | `jpx` and the size of the input |
+| `brand`, `minor_version`, `compatible_brands` | Those of the File Type box |
+| `departures` | For each rule that the file breaks: `rule`, `clause`, `message`, `offset`, and in `doubt` where the first box is that leaves a picture in doubt |
+| `requirements` | `fully_understand`, `display`, and the `standard` and `vendor` features with their masks |
+| `data_references` | The other files that fragments are in. None is ever opened |
+| `top_level_codestreams`, `layer_count`, `presentation_threads` | How many there are. The first is without the codestreams of extensions, and the second with their layers |
+| `codestreams` | For each: `index`, the `offset` and `length`, or `fragments`, the `image_header`, `component_formats`, `palette` and `component_mapping` |
+| `layers` | For each: `index`, `codestreams`, `color_specifications`, `channel_definitions`, `opacity`, `registration`, `resolution` and `pixel_formats` |
+| `composition` | `width`, `height`, `repeats` and `instruction_sets`, each with its `repeats`, `tick` in milliseconds and `instructions` |
+| `extensions` | For each layer extension: its `repetitions`, `groups`, `threads`, `frames` and `start`, and the codestreams and layers of its first repetition |
+| `metadata` | For each box: its `place`, its `parent` as an index of the list, its `type` and `kind`, and its `text`, `numbers`, `id` or size in `bytes` |
+
+A mask is a string such as `"0x8000"`, since JSON readers can round a number of 64
+bits. Of ICC profiles, parameters and other contents of boxes `info` gives only the
+size. The numbers in the metadata of an extension are as they are in the file, and
+hold for its first repetition. A file of a few bytes can describe millions of
+items, so `info` refuses one with more than 1,048,576 of them.
+
+### Decoding from one
+
+These options do not go together, and count from 0.
+
+- `--codestream N` takes one codestream, joined when it is in fragments, as if it
+  were a raw one in a file of its own. Every other option goes with it, such as
+  `--components` and `--region`. The palette, the channels and the colour of the
+  file are not applied.
+- `--layer N` renders one layer with its colours and opacity.
+- `--frame N` writes one picture. The pictures before it are made first, since it
+  can depend on them. `--frame all` writes each to a file of its own, `NAME_0.png`,
+  `NAME_1.png` and so on: all of them, or none when one fails. It refuses more
+  than 65,536, as a composition can go on without end.
+
+`--thread N`, with `--frame`, takes the pictures of a [presentation
+thread](jpx.md#presentation-threads), from 1, that layer extensions add. Thread 0,
+the composition of the file itself, is the default.
+
+A layer or a picture is always rendered whole, so `--components`, `--region`,
+`--tile`, `--reduce` and `--layers` do not go with `--layer` and `--frame`. The ICC
+options do. A picture has red, green, blue and opacity, which PNG holds, and PGX in
+four files; it is refused for PNM. How long each is shown is not written:
+`info --jpx` gives the instructions.
+
+`--max-output-samples` bounds each layer and each picture. `--max-boxes N`, which
+`info --jpx` takes as well, refuses a file of more boxes; without it, the limit is
+65,536. The other limits are the library's defaults.
 
 ## `encode`
 
@@ -302,13 +395,14 @@ the boxes are written in the order of the options.
 
 A codestream that exists already cannot be put into a file here, nor can a
 palette of other colours or an animation be made. The [library](file-writing.md)
-does more.
+does more. No option chooses an [extension of Part 2](part2-encoding.md) either.
 
 ### Limits
 
 `--max-input-samples N` refuses a picture of more samples before their storage is
 taken; without it, the limit is 268,435,456. `--max-working-bytes N` and
-`--max-output-bytes N` bound the storage and the codestream of the encoder.
+`--max-output-bytes N` bound the storage and the codestream of the encoder, its
+comments included.
 `--max-threads N` bounds the threads of a program that was built with the
 `parallel` feature, which otherwise uses as many as the machine runs at once. The
 result does not depend on it.

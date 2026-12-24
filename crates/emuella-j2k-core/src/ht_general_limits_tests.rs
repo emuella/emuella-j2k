@@ -647,3 +647,50 @@ fn packet_state_is_bounded_before_allocation() {
         );
     }
 }
+
+/// The codestreams of one file share the bound of [`inspect`] on packet state.
+/// Each of these declares 2.4 million code-blocks in few bytes, so that the
+/// packets of few are walked.
+#[test]
+fn the_codestreams_of_a_file_share_the_bound_on_packet_state() {
+    const LARGE: u32 = 3 * SIDE;
+    let codestream = declared((LARGE, LARGE), (LARGE, LARGE), 1, 2, |_| {
+        empty_packets(1, 2)
+    });
+    let boxed = |box_type: &[u8; 4], contents: &[u8]| {
+        let length = (contents.len() as u32 + 8).to_be_bytes();
+        [&length[..], box_type, contents].concat()
+    };
+    let header = [
+        &LARGE.to_be_bytes()[..],
+        &LARGE.to_be_bytes(),
+        &[0, 1, 7, 7, 0, 0],
+    ]
+    .concat();
+    let header = [
+        boxed(b"ihdr", &header),
+        boxed(b"colr", &[1, 0, 0, 0, 0, 0, 17]),
+    ];
+    let file = |codestreams| {
+        [
+            boxed(b"jP  ", b"\r\n\x87\n"),
+            boxed(b"ftyp", b"jph \0\0\0\0jph "),
+            boxed(b"jp2h", &header.concat()),
+            boxed(b"jp2c", &codestream).repeat(codestreams),
+        ]
+        .concat()
+    };
+    let support = |codestreams| {
+        inspect(&file(codestreams), &InspectOptions::default())
+            .unwrap()
+            .support
+    };
+    assert_eq!(support(1), SupportStatus::Supported);
+    assert!(matches!(
+        support(5000),
+        SupportStatus::Unsupported {
+            feature: UnsupportedFeature::ContainerBox,
+            ..
+        }
+    ));
+}
