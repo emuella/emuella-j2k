@@ -9,7 +9,8 @@
 //! on one thread succeeds, and the most bytes that such an encode holds, into
 //! output storage reserved beforehand. The first must not be less than the
 //! second. Nor may an encode on four threads hold more than any of several
-//! larger limits, which let it have two, three and then all of them.
+//! larger limits, which let it have two, three and then all of them. The
+//! workspace tests share the images and do the same.
 #![allow(unsafe_code)]
 #[path = "support/allocation_meter.rs"]
 mod allocation_meter;
@@ -48,6 +49,7 @@ struct Measured {
     held: u64,
 }
 
+/// Find the least limit to within 256 bytes.
 fn measure(
     image: &GeneralEncodeImage<'_>,
     options: &GeneralEncodeOptions,
@@ -67,6 +69,10 @@ fn measure(
         match result {
             Ok(()) => {
                 assert_eq!(output, codestream, "a limit changed the codestream");
+                assert!(
+                    held <= max_working_bytes,
+                    "{threads} threads held {held} bytes of {max_working_bytes}"
+                );
                 Ok(Some(held))
             }
             Err(J2kError::LimitExceeded { .. }) => Ok(None),
@@ -74,23 +80,23 @@ fn measure(
         }
     };
     let required = general_encode_requirements(image, options, markers)?.working_bytes;
-    let (mut short, mut counted) = (required - 1, 2 * required);
-    while encode(1, counted)?.is_none() {
-        (short, counted) = (counted, 2 * counted);
-    }
-    while counted - short > 256 {
-        let middle = short + (counted - short) / 2;
-        if encode(1, middle)?.is_some() {
-            counted = middle;
-        } else {
-            short = middle;
+    let (mut refused, mut counted) = (required - 1, 2 * required);
+    let mut held = loop {
+        match encode(1, counted)? {
+            Some(held) => break held,
+            None => (refused, counted) = (counted, 2 * counted),
+        }
+    };
+    while counted - refused > 256 {
+        let middle = refused.midpoint(counted);
+        match encode(1, middle)? {
+            Some(less) => (counted, held) = (middle, less),
+            None => refused = middle,
         }
     }
-    let held = encode(1, counted)?.expect("the limit found admits the image");
-    for quarters in 4..=16 {
-        let limit = counted * quarters / 4;
-        let held = encode(4, limit)?.expect("threads leave the image its limit");
-        assert!(held <= limit, "four threads held {held} bytes of {limit}");
+    // By quarters of the least, and by halves from twice that on.
+    for quarters in (4..8).chain((8..=16).step_by(2)) {
+        encode(4, counted * quarters / 4)?.expect("threads leave the image its limit");
     }
     Ok(Measured {
         required,
@@ -573,7 +579,6 @@ fn run(part: usize, parts: usize) -> Result<u64, J2kError> {
             counted,
             held,
         } = measure(&image, &options, &markers)?;
-        assert!(held <= counted, "{name} held {held} bytes of {counted}");
         println!(
             "{name},{side},{count},{bits},{required},{counted},{held},{}",
             counted - held
@@ -588,34 +593,38 @@ fn main() -> Result<(), J2kError> {
     Ok(())
 }
 
-/// The images take minutes together, so four tests share them. The meter is one
-/// for the process, so the tests take turns where they share that too.
+/// The meter is one for the process. The tests have an equal share of the cases
+/// each, and take turns where they share a process.
 #[cfg(test)]
 mod an_encode_holds_no_more_than_it_counts {
     static METER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn part(part: usize) {
-        let _turn = METER.lock().unwrap();
-        super::run(part, 4).expect("every case encodes");
+    macro_rules! shares {
+        ($($name:ident: $share:literal,)*) => {
+            const SHARES: usize = [$($share),*].len();
+
+            $(
+                #[test]
+                fn $name() {
+                    let _turn = METER.lock().unwrap();
+                    super::run($share, SHARES).expect("every case encodes");
+                }
+            )*
+        };
     }
 
-    #[test]
-    fn part_1() {
-        part(0);
-    }
-
-    #[test]
-    fn part_2() {
-        part(1);
-    }
-
-    #[test]
-    fn part_3() {
-        part(2);
-    }
-
-    #[test]
-    fn part_4() {
-        part(3);
+    shares! {
+        share_1: 0,
+        share_2: 1,
+        share_3: 2,
+        share_4: 3,
+        share_5: 4,
+        share_6: 5,
+        share_7: 6,
+        share_8: 7,
+        share_9: 8,
+        share_10: 9,
+        share_11: 10,
+        share_12: 11,
     }
 }

@@ -5,33 +5,10 @@ use libfuzzer_sys::fuzz_target;
 
 #[path = "support/jpip.rs"]
 mod jpip;
+use emuella_jpip_http::test_support::samples::{LINES, URLS};
 use jpip::*;
 
 const MOST_HEADERS: usize = 6;
-
-const LINES: &[&str] = &[
-    "GET /a?fsiz=1,1 HTTP/1.1",
-    "HEAD http://localhost:80/b%20c HTTP/1.0",
-    "POST /a HTTP/1.1",
-    "OPTIONS * HTTP/1.1",
-    "HTTP/1.1 200 OK",
-    "HTTP/1.0 404 ",
-    "Host: localhost",
-    "Host: [::1]:8080",
-    "Content-Length: 12",
-    "Content-Type: application/x-www-form-urlencoded",
-    "Transfer-Encoding: chunked",
-    "Expect: 100-continue",
-    "Connection: keep-alive, close",
-    "Accept: image/jpp-stream;q=0.5, */*",
-    "JPIP-tid: a.1",
-];
-
-const URLS: &[&str] = &[
-    "http://localhost/a",
-    "HTTP://[::1]:8080/b%20c",
-    "http://images.test:1",
-];
 
 // The readers of what comes before a body, and of a URL. No line break or
 // other control character gets through any of them.

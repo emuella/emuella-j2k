@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 mod jpip;
 #[path = "support/jpip_query.rs"]
 mod jpip_query;
+use emuella_jpip_http::test_support::samples::REPLY_HEADERS;
 use jpip::*;
 
 static SERVED: LazyLock<Vec<Served<'static>>> = LazyLock::new(|| {
@@ -103,7 +104,7 @@ fn request(input: &mut Input<'_>) {
 fn headers(input: &mut Input<'_>) {
     let mut text = Vec::new();
     for _ in 0..input.byte() % 8 {
-        text.extend(input.one_of(HEADERS).as_bytes());
+        text.extend(input.one_of(REPLY_HEADERS).as_bytes());
         text.push(b'\n');
     }
     if text.is_empty() {
@@ -120,29 +121,6 @@ fn headers(input: &mut Input<'_>) {
     let pairs = headers.iter().map(|(name, value)| (&name[..], &value[..]));
     assert_eq!(Reply::parse(pairs, 64), Ok(reply), "{headers:?}");
 }
-
-const HEADERS: &[&str] = &[
-    "JPIP-tid: a.1",
-    "JPIP-cnew: cid=k1,transport=http,path=a",
-    "JPIP-cnew: cid=k3,port=1,host=h",
-    "JPIP-qid: 3",
-    "JPIP-fsiz: 23,17",
-    "JPIP-rvsiz: 4,3",
-    "JPIP-roff: 0,9",
-    "JPIP-comps: 0-1",
-    "JPIP-stream: 0-0",
-    "JPIP-roi: roi=no-roi",
-    "JPIP-layers: 2",
-    "JPIP-metareq: [xml_]!!",
-    "JPIP-len: 40",
-    "JPIP-quality: -1",
-    "JPIP-type: jpp-stream",
-    "JPIP-mset: 0",
-    "JPIP-cap: vc.e:2",
-    "JPIP-pref: progressive/r",
-    "JPIP-align: yes",
-    "JPIP-handled: tid,cnew=http",
-];
 
 /// The interface for requests without a session.
 fn older(bytes: &[u8]) {

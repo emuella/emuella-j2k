@@ -617,14 +617,15 @@ fn with_segments(
     output
 }
 
-/// An ATK payload: kernel `index`, reversible with two lifting steps. The whole-sample
-/// symmetric one is the 5-3 filter of Part 1.
+/// An ATK payload: kernel `index`, reversible with two lifting steps of this
+/// project's own. The factors of the first add up to -1, which makes the gain of
+/// the low-pass filter 1.
 #[must_use]
 pub fn kernel(index: u8, whole_sample_symmetric: bool) -> Vec<u8> {
     if whole_sample_symmetric {
-        vec![0x58, index, 2, 1, 1, 1, 0xff, 2, 2, 1, 1]
+        vec![0x58, index, 2, 3, 4, 2, 0xfb, 1, 4, 5, 1, 3]
     } else {
-        vec![0x50, index, 2, 0, 2, 2, 2, 1, 1, 0xff, 1, 0, 2, 0xff, 0xff]
+        vec![0x50, index, 2, 0xff, 2, 1, 2, 0xfd, 0xff, 0, 3, 4, 2, 1, 2]
     }
 }
 

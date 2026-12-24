@@ -468,11 +468,11 @@ impl ComponentLimit {
         for component in 0..COMPONENTS {
             let own = self.blocks(search, component)?;
             let none = (Choice::NONE, 0);
-            let (choice, _) = search.best_choice(self.most, none, 0, |search, choice| {
-                search.choose_among(&own, choice)?;
-                search.set_whole_lengths()?;
+            let choose = |search: &mut Search<'_, '_>, choice| search.choose_among(&own, choice);
+            let found = search.best_choice(self.most, none, 0, choose, |search, _| {
                 Ok(search.measure(0, false)?.parts[component])
             })?;
+            let choice = found.choice;
             if choice == Choice::ALL {
                 continue;
             }

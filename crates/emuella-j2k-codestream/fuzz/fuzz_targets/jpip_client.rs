@@ -20,6 +20,7 @@ use std::{
 
 #[path = "support/jpip.rs"]
 mod jpip;
+use emuella_jpip_http::test_support::samples::CLIENT_HEADERS;
 use jpip::*;
 
 /// Bytes that answer one request, and whether the connection goes on.
@@ -74,19 +75,6 @@ fn messages(input: &mut Input<'_>, model: &mut ServerModel) -> Vec<u8> {
     }
 }
 
-const HEADERS: &[&str] = &[
-    "JPIP-tid: a.1",
-    "JPIP-tid: b.1",
-    "JPIP-cnew: cid=k1,transport=http,path=a",
-    "JPIP-cnew: cid=k3,port=1,host=h",
-    "JPIP-cnew: cid=k2",
-    "JPIP-fsiz: 23,17",
-    "JPIP-rsiz: 9,9",
-    "JPIP-qid: 1",
-    "Connection: close",
-    "Set-Cookie: a=b",
-];
-
 fn answer(input: &mut Input<'_>, model: &mut ServerModel) -> Answer {
     let status = *input.one_of(&["200 OK", "200 OK", "200 OK", "202 ", "404 ", "503 ", "100 "]);
     let mut framed = status != "100 ";
@@ -99,7 +87,7 @@ fn answer(input: &mut Input<'_>, model: &mut ServerModel) -> Answer {
         bytes.extend(b"JPIP-cnew: cid=k1,transport=http\r\n");
     }
     for _ in 0..input.byte() % 3 {
-        bytes.extend(input.one_of(HEADERS).as_bytes());
+        bytes.extend(input.one_of(CLIENT_HEADERS).as_bytes());
         bytes.extend(b"\r\n");
     }
     let body = messages(input, model);

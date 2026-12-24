@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-use super::layers::{Contribution, Layers};
+use super::layers::Layers;
 use super::{GeneralEncodeError, Result, Store, reserve};
 
 /// One coded code-block of a packet.
@@ -150,13 +150,13 @@ impl<'a> PrecinctHeaders<'a> {
     /// order, each once.
     pub(super) fn write(&mut self, layer: u16, output: &mut Store<'_, u8>) -> Result<()> {
         let (layers, segments) = (self.layers, self.segments);
-        let contribution = |block: &CodedBlock| layers.contribution(block, segments, layer);
+        let added = |block: &CodedBlock| layers.added(block, segments, layer);
         // Two bytes end any header.
         output.room(2)?;
         let mut bits = BitWriter::new(output);
         let mut blocks = self.bands.iter().flat_map(|band| band.blocks);
         if !blocks.try_fold(false, |any, block| {
-            Ok::<_, GeneralEncodeError>(any || !contribution(block)?.segments.is_empty())
+            Ok::<_, GeneralEncodeError>(any || !added(block)?.is_empty())
         })? {
             // B.10.3 (PDF page 92): a packet that contributes nothing is one
             // zero bit. It tells nothing else, so the inclusion tag trees go
@@ -171,7 +171,7 @@ impl<'a> PrecinctHeaders<'a> {
         self.told = layer + 1;
         for band in &mut self.bands {
             for (index, block) in band.blocks.iter().enumerate() {
-                let Contribution { segments, .. } = contribution(block)?;
+                let segments = added(block)?;
                 // Under 40 bytes hold a tag tree's nodes from the root to one
                 // block, the 31 zeros that its zero bit-planes may add, its
                 // passes and a length, and 5 each further length. The zeros of

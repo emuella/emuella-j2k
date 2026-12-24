@@ -876,6 +876,90 @@ fn frames_of_a_track_may_be_coded_differently() {
     }
 }
 
+/// HT frames in several quality layers, whole and as fields, decode as JPH files
+/// of their codestreams do: every layer to the picture that went in, and the first
+/// alone to less.
+#[test]
+fn ht_frames_have_quality_layers() {
+    let picture = Picture::new(40, 34, &ONE_GRID[..3], 256);
+    let refined = GeneralEncodeHtPasses::Refinement;
+    let codings = [
+        (
+            GeneralEncodeBlockCoder::HighThroughput(refined),
+            GeneralEncodeLayers::Passes(&[1, 2, 255]),
+        ),
+        (
+            GeneralEncodeBlockCoder::HighThroughput(refined),
+            GeneralEncodeLayers::Bytes(&[1500, 2500, u64::MAX]),
+        ),
+        (
+            GeneralEncodeBlockCoder::Mixed(refined),
+            GeneralEncodeLayers::MillibitsPerSample(&[2000, 4000, u32::MAX]),
+        ),
+    ];
+    let first_layer = components().with_max_quality_layers(Some(1));
+    let file_options = FileWriteOptions::new(FileFormat::Jph, FileColor::Srgb);
+    for fields in [Mj2FieldCoding::Whole, TOP_FIRST] {
+        let (mut file, mut writer) = start(&Mj2WriteOptions::new(600));
+        let video = Mj2VideoOptions::new(24_000, FileColor::Srgb).with_fields(fields);
+        writer.add_video_track(&video).unwrap();
+        for (coder, layers) in codings {
+            writer
+                .encode_frame(
+                    &mut file,
+                    1,
+                    &GeneralEncodeImage::new(picture.width, picture.height, &parts(&picture)),
+                    &encode_options().with_block_coder(coder),
+                    &GeneralEncodeMarkers::default().with_quality_layers(layers),
+                    &GeneralEncodeControl::default(),
+                    1001,
+                )
+                .unwrap();
+        }
+        writer.finish(&mut file).unwrap();
+
+        let movie = Mj2Movie::read(&file).unwrap();
+        for (index, (coder, layers)) in codings.iter().enumerate() {
+            let name = format!("{fields:?} {coder:?} {layers:?}");
+            let frame = movie.tracks[0].frame(index as u32).unwrap().unwrap();
+            let all = frame.decode(Mj2Picture::Frame, &components()).unwrap();
+            let expected = picture.planes.iter().map(|plane| &plane.2);
+            assert!(planes(&all).iter().eq(expected), "{name}");
+
+            // The same codestreams, each in a file of its own.
+            let pictures = if fields == Mj2FieldCoding::Whole {
+                vec![picture.clone()]
+            } else {
+                vec![picture.field(0), picture.field(1)]
+            };
+            let alone: Vec<_> = pictures
+                .iter()
+                .map(|picture| {
+                    let codestream = encode_general_with(
+                        &GeneralEncodeImage::new(picture.width, picture.height, &parts(picture)),
+                        &encode_options().with_block_coder(*coder),
+                        &GeneralEncodeMarkers::default().with_quality_layers(*layers),
+                        &GeneralEncodeControl::default(),
+                    )
+                    .unwrap();
+                    let still = wrap_codestream(&codestream, &file_options).unwrap();
+                    decode(&still, &first_layer).unwrap()
+                })
+                .collect();
+            let first = frame.decode(Mj2Picture::Frame, &first_layer).unwrap();
+            for (component, found) in planes(&first).iter().enumerate() {
+                let columns = picture.width as usize;
+                for (y, line) in found.chunks_exact(columns).enumerate() {
+                    let field = &planes(&alone[y % alone.len()])[component];
+                    let expected = field.chunks_exact(columns).nth(y / alone.len());
+                    assert_eq!(Some(line), expected, "{name} {component} {y}");
+                }
+            }
+            assert_ne!(planes(&first), planes(&all), "{name}");
+        }
+    }
+}
+
 /// A caller may take the bytes of each call away, and what the writer keeps
 /// grows by its tables alone.
 #[test]

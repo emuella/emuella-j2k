@@ -50,7 +50,7 @@ mod names;
 mod plan;
 mod server;
 mod store;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support;
 mod view;

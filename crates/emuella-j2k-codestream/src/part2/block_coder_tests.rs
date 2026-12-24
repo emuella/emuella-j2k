@@ -101,7 +101,8 @@ fn a_start_that_does_not_apply_changes_nothing() {
 }
 
 /// The COD segment of a tile gives the start for all its components, with or
-/// without SXcod, and a COC segment leaves it as it is.
+/// without SXcod, and a COC segment leaves it as it is, beside a COD segment of
+/// the tile or alone.
 #[test]
 fn the_cod_segment_of_a_tile_gives_its_start() {
     for (main, tile) in [
@@ -110,7 +111,7 @@ fn the_cod_segment_of_a_tile_gives_its_start() {
         (None, Some(1)),
         (Some(3), Some(0)),
     ] {
-        for coc in [false, true] {
+        for (cod, coc) in [(true, false), (false, true), (true, true)] {
             let (spec, components) = image((48, 40), 12, |spec| {
                 spec.tile_size = Some((24, 40));
                 spec.code_block_style = BYPASS;
@@ -119,17 +120,17 @@ fn the_cod_segment_of_a_tile_gives_its_start() {
                 spec.bypass_start = main;
                 let mut other = SyntheticTileOverride::new(1, coding);
                 // Without a COD segment the tile keeps the main start.
-                other.cod = !coc;
+                other.cod = cod;
                 other.coc = coc;
                 spec.tile_overrides = alloc::vec![other];
             });
-            if coc && main.is_none() {
+            if !cod && main.is_none() {
                 continue;
             }
             assert_decodes(
                 &spec,
                 &components,
-                &alloc::format!("{main:?} {tile:?} {coc}"),
+                &alloc::format!("{main:?} {tile:?} {cod} {coc}"),
             );
         }
     }

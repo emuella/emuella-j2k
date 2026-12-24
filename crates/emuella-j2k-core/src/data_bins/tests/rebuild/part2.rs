@@ -176,7 +176,8 @@ fn streams() -> Vec<Encoded> {
         &[Part2Extension::WholeSampleSymmetricKernel],
     ));
 
-    // Raw bits from the third bit-plane, so that the first layer ends in them.
+    // Raw bits from the third bit-plane. The first layer ends in the cleanup pass
+    // of the second, before any of them.
     streams.push(encoded(
         "bypass start",
         BYPASS,
