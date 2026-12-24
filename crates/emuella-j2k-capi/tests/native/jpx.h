@@ -806,6 +806,7 @@ static void test_jpx(const char *directory) {
       "pieces",
       "presented",
       "requirements_after_file_type",
+      "stages",
       "still",
   };
   for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); ++index)

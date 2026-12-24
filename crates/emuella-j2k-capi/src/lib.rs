@@ -1,6 +1,6 @@
 //! Experimental C ABI for JPEG 2000 Part 1 and HTJ2K codestreams and JP2 and
 //! JPH files: decoding from positioned sources, and encoding. JPX files: reading
-//! their descriptions, layers and pictures.
+//! their descriptions, layers and pictures, and writing.
 #![doc = include_str!("rust-safety.md")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -34,11 +34,13 @@ mod encode;
 mod files;
 mod jpx;
 mod jpx_frames;
+mod jpx_write;
 pub use cancel::*;
 pub use encode::*;
 pub use files::*;
 pub use jpx::*;
 pub use jpx_frames::*;
+pub use jpx_write::*;
 
 pub type EmuellaJ2kStatus = u32;
 pub const EMUELLA_J2K_STATUS_OK: EmuellaJ2kStatus = 0;

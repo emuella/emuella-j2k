@@ -1107,3 +1107,15 @@ unsafe {
     emuella_j2k_jpx_frames_destroy(std::ptr::null_mut());
 }
 ```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_write;
+emuella_j2k_jpx_write(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_write;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_write(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```

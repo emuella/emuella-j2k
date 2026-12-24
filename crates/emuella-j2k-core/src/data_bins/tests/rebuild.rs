@@ -626,6 +626,8 @@ fn data_bins_that_are_damaged_are_refused() {
         (DataBin::MainHeader, main[..main.len() - 1].to_vec()),
         (DataBin::MainHeader, [&main[..], &sot].concat()),
         (DataBin::MainHeader, with(&main, 45, 0)),
+        // A second SIZ, the same as the first.
+        (DataBin::MainHeader, [&main[..], &main[2..45]].concat()),
         (DataBin::TileHeader(0), sot.to_vec()),
         (DataBin::TileHeader(0), vec![0xff, 0x64, 0, 1]),
         (DataBin::TileHeader(0), vec![0xff, 0x64, 0, 9, 0]),
@@ -681,6 +683,37 @@ fn data_bins_that_are_damaged_are_refused() {
     refused(client.rebuild(DataBinForm::Tiles));
     client.set(DataBin::Tile(0), &with(&tile, tile.len() - 2, 2), false);
     refused(client.rebuild(DataBinForm::Tiles));
+
+    // An SOP marker segment that has come in part, with a wrong length or
+    // number, and the same without the byte that is wrong.
+    let cut = |bytes: &[u8], length: usize| bytes[..length].to_vec();
+    let mut client = precincts.clone();
+    client.set(DataBin::Precinct(2), &cut(&with(&packets, 4, 5), 5), false);
+    refused(client.rebuild(DataBinForm::Precincts));
+    client.set(DataBin::Precinct(2), &cut(&packets, 4), false);
+    rebuilt(client.rebuild(DataBinForm::Precincts));
+    let (mut client, end) = (tiles.clone(), tile.len());
+    client.set(
+        DataBin::Tile(0),
+        &cut(&with(&tile, end - 3, 1), end - 2),
+        false,
+    );
+    refused(client.rebuild(DataBinForm::Tiles));
+    client.set(DataBin::Tile(0), &cut(&tile, end - 3), false);
+    rebuilt(client.rebuild(DataBinForm::Tiles));
+
+    // The same second SIZ where no header of a tile has come, which could not
+    // replace it.
+    let mut client = Client::default();
+    client.set(
+        DataBin::MainHeader,
+        &[&main[..], &main[2..45]].concat(),
+        true,
+    );
+    for form in FORMS {
+        let message = refused(client.rebuild(form));
+        assert!(message.contains("SIZ"), "{message}");
+    }
 
     // Without Scod's leave a packet has no SOP marker segment.
     let mut client = precincts.clone();

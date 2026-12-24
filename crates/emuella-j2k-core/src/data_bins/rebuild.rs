@@ -131,10 +131,10 @@ pub enum DataBinRebuild {
 /// packets, by which the decoder gives the picture of the packets held, and
 /// [`RebuiltImage`] tells how many there are. More data gives a better picture
 /// and never another one. Nothing is concealed: data-bins that cannot be those
-/// of any codestream are refused, as damage is in a decode. Where marker
-/// segments of the main header do not agree, that is certain only when the
-/// header of every tile is held, since those may replace them, and the answer
-/// is [`DataBinRebuild::Waiting`] until then.
+/// of any codestream are refused, as damage is in a decode. The header of a tile
+/// may replace COD and QCD of the main header, though not SIZ. So where those
+/// two do not agree with the rest, the answer is [`DataBinRebuild::Waiting`]
+/// until the header of every tile is held.
 ///
 /// The codestream has the original's coding, but neither its tile-parts nor
 /// its order of packets where a server removed POC.

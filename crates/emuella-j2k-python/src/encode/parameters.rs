@@ -14,7 +14,7 @@ use pyo3::types::{PyBytes, PyString};
 use crate::general::invalid;
 
 /// The value that `name` stands for, or a refusal that lists the names.
-pub(super) fn choice<T: Copy>(parameter: &str, name: &str, choices: &[(&str, T)]) -> PyResult<T> {
+pub(crate) fn choice<T: Copy>(parameter: &str, name: &str, choices: &[(&str, T)]) -> PyResult<T> {
     choices
         .iter()
         .find(|(choice, _)| *choice == name)

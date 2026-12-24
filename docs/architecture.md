@@ -106,9 +106,9 @@ The way back, [reconstruction](jpip.md#reconstruction), makes the same walk over
 the data-bins that a client holds and writes a codestream that the decoder reads.
 Neither package depends on the other, but for a test.
 [`emuella-jpip-http`](../crates/emuella-jpip-http/README.md) joins them, through the
-facade: it is a [server](jpip.md#the-server) over HTTP/1.1 on the standard library
-alone, and the only library here that opens sockets or starts threads that outlive
-a call.
+facade: it has a [server](jpip.md#the-server) and a [client](jpip.md#the-client)
+over HTTP/1.1 on the standard library alone, and is the only library here that
+opens sockets or starts threads that outlive a call.
 
 Classic block coding in `emuella-j2k-tier1` uses a project-authored Annex C MQ
 coder and Annex D coefficient-context model. Its standards basis, design

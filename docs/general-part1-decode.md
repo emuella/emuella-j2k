@@ -448,6 +448,13 @@ naming `plane.sample_format` when a selected component differs.
   admits every reversible window of the retired prepared engine, and refuses
   only irreversible windows of a few rows or columns that are tens of
   millions of samples long.
+- A small header can make many tiles of many components. The coding style and
+  quantisation of a component that a COC or QCC marker segment names are found
+  in a table. A tile looks singly only at the components that its own header
+  names, and at those that have an
+  [arbitrary decomposition](part2-arbitrary-decomposition.md#bounds) in it, whose
+  sub-bands count towards the bound of 32 Mi. The others are checked together,
+  so the rest of the work on the headers follows their length.
 - The packets of a tile are parsed whole, whatever the window, with state for
   each code-block of every component, as the retired prepared engine did. A
   sub-band is bounded to 1 Mi code-blocks and a tile to 4 Mi packets. The

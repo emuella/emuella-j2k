@@ -69,8 +69,8 @@ requests remain bounded while the project prepares its first release.
 - [JPIP](jpip.md) describes how regions of an image are to be served and fetched
   over a network, which package owns which part, what exists so far, every
   request field that is used, ignored or refused, how a client makes a codestream
-  or a file of what it has received, the server over HTTP and how to run it safely,
-  the limits, and the readings chosen.
+  or a file of what it has received, the server and the client over HTTP and how to
+  use them safely, the limits, and the readings chosen.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.
@@ -79,7 +79,7 @@ requests remain bounded while the project prepares its first release.
   [rate control](encoder-rate-control-calibration.md) and
   [lossy HTJ2K](ht-lossy-public-api.md) contain encoder limits and evidence.
 - [C ABI safety contract](c-abi-safety-contract.md) covers the experimental
-  native interface, for decoding, encoding and reading JPX files.
+  native interface, for decoding, encoding, and reading and writing JPX files.
 - [Python binding](python-binding.md) covers the experimental
   inspection, decode to numpy arrays from memory or as needed from a path or
   file object, metadata reading, the layers and pictures of JPX files, encode
