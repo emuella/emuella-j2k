@@ -375,6 +375,8 @@ fn data_bins_hold_every_byte_once() {
                 .unwrap_or_else(|error| panic!("{name}: {error}"))
                 .unwrap();
             assert_eq!((bins.tile(), bins.layers()), (tile, 2));
+            let precincts = (0..10_000).filter(|id| bins.place(*id).is_some());
+            assert_eq!(bins.packet_count(), precincts.count() * 2, "{name}");
             assert_eq!(bins.tile_parts() as usize, own.len());
             let mut start = 0;
             for (number, part) in own.iter().enumerate() {
@@ -584,6 +586,7 @@ fn a_worked_codestream_has_its_data_bins() {
     let index = DataBinIndex::open(SliceSource::new(&bytes)).unwrap();
     assert_eq!(index.image_area(), [[0, 0], [8, 4]]);
     assert_eq!(index.component_count(), 1);
+    assert_eq!(index.tile_grid(), [2, 1]);
     let tiles = index.tiles().unwrap();
     let bins = [0, 1].map(|tile| tiles.bins(tile).unwrap().unwrap());
 
@@ -656,6 +659,10 @@ fn a_worked_codestream_has_its_data_bins() {
     );
     let plan = tiles.plan(&one).unwrap();
     assert_eq!(plan.tiles(), [0, 1]);
+    // Two tiles with two resolutions each.
+    assert_eq!((plan.layers(), plan.run_count()), (1, 4));
+    let nothing = tiles.plan(&DataBinWindow::new(0, [8, 4], [9, 9])).unwrap();
+    assert_eq!((nothing.layers(), nothing.run_count()), (0, 0));
     let order: Vec<_> = plan.precinct_steps().skip(3).map(|step| step.bin).collect();
     assert_eq!(order, [0, 1, 2, 3].map(DataBin::Precinct));
 }

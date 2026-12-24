@@ -21,7 +21,8 @@ JPIP program has been tried against it, and conformance to a profile of Annex J
 | Messages, requests, response headers, sessions and cache models | `emuella-jpip` | [Exists](#the-protocol-package) |
 | Data-bins: which bytes of a codestream or file are in which bin, and the ordered bins of a view window | `emuella-j2k-core`, through the facade | [Exists](#the-data-bins) |
 | Reconstruction: a codestream or file from what a client has received | `emuella-j2k-core`, through the facade | [Exists](#reconstruction) |
-| Server and client over HTTP | `emuella-jpip-http`, a new package on the standard library alone | Planned |
+| Server over HTTP | `emuella-jpip-http`, on the standard library alone | [Exists](#the-server) |
+| Client over HTTP | `emuella-jpip-http` | Planned |
 | `serve` and `fetch` | `emuella-j2k-cli` | Planned |
 
 Each part knows only what it must:
@@ -109,9 +110,9 @@ Also outside JPIP in Emuella are:
   and the server grants a channel over HTTP if the request allows that too, or
   else serves the request as if it had asked for no channel;
 - more than one codestream in a target;
-- encryption and authentication. The server will listen on the local machine
-  unless told otherwise, and one that others can reach needs a reverse proxy in
-  front of it that provides both.
+- encryption and authentication. The server listens on the local machine unless
+  told otherwise, and one that others can reach needs a reverse proxy in front of
+  it that provides both.
 
 ## The protocol package
 
@@ -148,6 +149,8 @@ whatever has happened.
   that could not be read, and `Sessions::refuse` records them. A channel with
   more such numbers in store than it can remember is closed, so that no request
   waits for one that will not come.
+- A channel whose opening request is given up before its turn is closed at once,
+  since no client knows its name.
 - A request for a new channel that there is no room for is served without one,
   on the channel that it names or on its own (C.3.3, pages 40 and 41). Only one
   that names another target than its channel's is refused.
@@ -180,6 +183,10 @@ message at a time, as a header and a range of the bin for the caller to read. It
 keeps to `len`, to the server's own limits and, on request, to the natural
 boundaries that `align` asks for (C.7.1, pages 60 and 61). It can write the
 longer headers with an auxiliary value (A.2.2, pages 25 and 26).
+
+A caller that cannot hold the whole plan may hand it over in parts. The response
+ends after each, and `Responder::resume` gives the plan back to be filled again,
+with the same limits for all parts together.
 
 It ends with one of the reasons of D.3 (page 84):
 
@@ -357,6 +364,117 @@ held (A.3.6.3, pages 31 to 33).
   (ISO/IEC 15444-2, and Annex I of this part), since they would be false.
 - A file with no codestream, or with two, is not supported.
 
+## The server
+
+`Server::start` takes a `Catalogue` and `ServerOptions`, and answers until the
+`Server` is stopped or dropped. One thread accepts connections, and each
+connection has a thread of its own.
+
+### Targets
+
+The caller adds each image with a name, an identifier and a `CodestreamSource`.
+The server never opens a file, and a name from a request is only looked up. A name
+may have `/` in it, but does not start with one.
+
+A request names its target by `target`, or else by the channel in `cid`, by the
+path of the URL, or by `tid`, in that order (C.2.1, pages 38 and 39). The identifier
+is the server's `tid`. Clients keep what they have received under it, so it must
+change when the image does. The source must give the same bytes for as long as the
+server runs.
+
+### Whom it answers
+
+The server listens on `127.0.0.1`, on a port that the system chooses, unless
+`ServerOptions::address` says otherwise. It answers requests for `localhost`, for
+a numeric address and for the names in `ServerOptions::hosts`, and gives any other
+`Host` status 421. A page in a browser could otherwise reach a server on the same
+machine through a name of its own.
+
+There is no encryption, no authentication and no limit on what one client takes of
+the room for all. A server that others can reach needs a reverse proxy in front of
+it for these. Everyone who can reach the port can see every image in the catalogue.
+
+### HTTP
+
+It takes GET with the fields in the URL and POST with them in the body (F.2,
+pages 88 and 89), one request after another on a connection. HEAD and OPTIONS,
+which F.5 leaves to the server, get status 405. A response is sent in chunks, or
+to the end of the connection for a client of HTTP/1.0. It is marked `no-cache`. A
+request whose length could be read in two ways is refused.
+
+`type` chooses the form of the response. Without it, an `Accept` header that lists
+`image/jpt-stream` and not `image/jpp-stream` gets that form, and all others get
+JPP. The parameter `ptype=ext` or `ttype=ext` of a type gets the longer message
+headers (C.7.3, pages 61 and 62).
+
+| Status | When, besides a query that cannot be read |
+|---|---|
+| 202 | A later request on the channel took over before this one had its turn |
+| 404 | The catalogue has no such target |
+| 415 | None of the types asked for can be given, or the channel has the other form |
+| 500 | The image cannot be read, or the memory for packets and plans is too small for the request |
+| 501 | A field that is refused, or a preference with `/r` that cannot be met, which `JPIP-pref` names |
+| 503 | The channel does not exist or has ended, there are too many connections, or time ran out before there was any data |
+
+HTTP's own faults have the statuses that HTTP gives them: 400, 405, 408, 411, 413,
+414, 415, 417, 421, 431, 501 and 505.
+
+### A response
+
+The boxes that every window needs come first, then boxes asked for with priority,
+the main header and the image in the order of the window's plan, and at the end the
+other boxes. The packets of a tile are looked up when the response comes to the
+tile. Not more than 32 KiB and one message are put together before they go out.
+
+What a session holds as sent follows what went out. When a source fails, the
+messages that could not be made are taken back. When a connection breaks in the
+middle of a response, all of that response is, since the server cannot know how
+much of it arrived. A client that has some of it can say so with `model`, and one
+that has lost an earlier response must.
+
+### Limits of the server
+
+`ServerLimits` has them all, with these defaults:
+
+| Quantity | Default |
+|---|---|
+| Connections, and requests on one | 64 and 1,000 |
+| Bytes of a request's line and headers, number of headers, bytes of a body | 32 KiB, 100 and 64 KiB |
+| Time between requests, for a request to arrive, and for its turn on its channel | 60 s, 10 s and 30 s |
+| Time for the client to take one part of a response, and for all of it | 20 s and 60 s |
+| Time for responses to end when the server stops | 2 s |
+| Sessions, channels of one, requests waiting on a channel | 32, 4 and 8 |
+| Bins in the model of a session | 16,384 |
+| Idle time and lifetime of a session | 5 minutes and 12 hours |
+| Body of one message, and bytes of a response | 64 KiB and 256 MiB |
+| Steps of a response: data-bins, and layers of them, that it looks at | 262,144 |
+| Memory for the packets of tiles and the plans of windows | 256 MiB, with a half for each |
+| Tiles whose packets are found at the same time | 1 |
+
+A response that reaches a limit of time, bytes or steps ends with reason 7, or has
+status 503 if time is up before it has any data, and
+the same request on the channel goes on from there. Steps over what the client
+holds count too, so a window with more steps than the limit never ends with reason
+2. It must be asked for in smaller parts. So must one with more data-bins than the
+model of a session has room for, as those over it are forgotten and sent again.
+
+Packets of tiles are kept for as long as there is room, and those used longest ago
+go first. The tile with the most packets must fit in its half, with 16 bytes for
+each packet. Finding them takes more memory for a while, which is why few tiles
+may be at it together. A request that says what it holds of a tile, in layers or by
+place, has the packets of that tile looked up as well, and no request holds on to
+packets while it waits for others or for its client. There is no limit for each
+client: one that keeps asking for tiles that are not at hand slows the others down.
+
+The model of a session stays in memory until the first request after the session
+has expired.
+
+`Server::stop` accepts no more, ends the requests that wait, gives responses the
+time above and then cuts them off. A response that needs the packets of another
+tile, and does not find them at hand, ends with reason 7 before that. It returns
+when every thread has ended, and one that is in the middle of finding the packets
+of a tile finishes that first.
+
 ## Limits
 
 A server takes every client to be hostile, and a client every server. Each
@@ -386,15 +504,19 @@ quantity that the other side chooses has a limit that applies before it is used.
 | Depth of boxes in boxes of a rebuilt file | 32 | Fixed |
 | Resolutions of tile-components in the plan of one window | `WindowPlan::MAX_RUNS`: 1,048,576 | Fixed |
 
+The limit on boxes of an indexed file holds for two counts, each alone: the boxes at
+every depth, and those at the top level and directly in the JP2 Header box together
+with the compatible brands of the File Type box.
+
 Numbers are unsigned and of at most 64 bits. A larger one is refused, and is
 never cut short.
 
-The server and client over HTTP will add limits on connections, on the time that
-a peer may take to send or to receive, and on the length of headers.
+The server over HTTP adds [limits of its own](#limits-of-the-server).
 
 Names of channels are the only thing that keeps one client out of another's
-session, so a server must choose them so that they cannot be guessed. The package
-checks their syntax and that they are not in use, and makes none.
+session, so a server must choose them so that they cannot be guessed. `emuella-jpip`
+checks their syntax and that they are not in use, and makes none. Those of
+`emuella-jpip-http` have 128 random bits.
 
 ## Readings chosen
 
@@ -459,6 +581,17 @@ Where the text leaves something open, or could be read in two ways:
   (ISO/IEC 15444-1 A.8.1). One that is there must have the packet's number.
 - **A placeholder that offers both** a metadata-bin and a codestream for a box, as
   A.3.6.3 allows, is taken to stand for the codestream.
+- **Components sent for others.** `JPIP-comps` lists the components of the request
+  that exist, when some do not (D.2.11). It does not name those that come with
+  them because a transform joins them, as the client asked for none of these.
+- **A window without a frame size** gets the main header and the boxes that every
+  window needs, as C.4.2 (page 45) gives it no part of the image.
+- **Preferences that are met.** Every response is a start of the whole window at a
+  rising quality, so any preference about windows is met, and so is any on data
+  that a window does not need, since none is sent. Placeholders are those of
+  metadata-bins. The rest cannot be met.
+- **The end of a window** has reason 2 even when the window is the whole image,
+  since the server does not look at whether more could be asked for.
 - **A placeholder in another box** is refused, unless the contents of that box are
   a metadata-bin. A.3.6.2 (page 30) forbids it.
 
@@ -511,4 +644,18 @@ expected picture:
 - a file goes through the messages of `emuella-jpip` a few hundred bytes at a time,
   and is decoded after each response until it is the original.
 
-No other JPIP program has read these data-bins.
+The tests of the server use a small client over connections on the loopback
+interface:
+
+- an image that is fetched whole, or a few hundred bytes at a time in a session,
+  in both forms, decodes to the samples of the original, and a window to those of
+  its region;
+- each response header, status and refusal, and requests of a channel that arrive
+  out of order over several connections;
+- malformed and slow requests, clients that take nothing in, sources that fail,
+  and each limit;
+- random changes to a request, after which the server still answers;
+- a stop while clients are idle, are half-way through a request, wait or do not
+  read, and while the packets of many tiles are looked up.
+
+No other JPIP program has read these data-bins or talked to this server.

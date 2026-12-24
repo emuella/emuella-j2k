@@ -527,7 +527,8 @@ impl Sessions {
         channel.overtaken().then_some(EndReason::WindowChange)
     }
     /// The request is done with: it was answered, or its client has gone,
-    /// before its turn or after. Channels that it closes are now closed.
+    /// before its turn or after. Channels that it closes are now closed, and so
+    /// is one that it was to open when its turn has not come.
     pub fn finish(&mut self, ticket: &Ticket, now: u64) {
         let most = self.limits.waiting;
         let Ok((session, cid)) = self.find(ticket) else {
@@ -547,9 +548,9 @@ impl Sessions {
             .position(|entry| entry.number == ticket.number)
         {
             let entry = channel.queue.remove(at);
-            if let Some(qid) = entry.qid
-                && !channel.refuse(qid, most)
-            {
+            // Nobody has been told the name of a channel whose opening request
+            // is given up.
+            if entry.opens || entry.qid.is_some_and(|qid| !channel.refuse(qid, most)) {
                 self.close(&ticket.channel);
             }
         }

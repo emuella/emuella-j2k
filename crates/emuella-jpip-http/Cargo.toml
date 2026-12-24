@@ -1,0 +1,18 @@
+[package]
+name = "emuella-jpip-http"
+description = "A JPIP server over HTTP/1.1 for JPEG 2000 images."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+
+[dependencies]
+emuella-j2k = { workspace = true, features = ["std"] }
+emuella-jpip = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

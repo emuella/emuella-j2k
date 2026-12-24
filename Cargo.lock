@@ -363,6 +363,14 @@ name = "emuella-jpip"
 version = "0.1.0"
 
 [[package]]
+name = "emuella-jpip-http"
+version = "0.1.0"
+dependencies = [
+ "emuella-j2k",
+ "emuella-jpip",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
