@@ -352,7 +352,7 @@ fn overlapping(film: &[u8]) -> (Vec<u8>, u64) {
         .unwrap()
         .map(|one| one.offset);
     let mut offsets = offsets.collect::<Vec<_>>();
-    offsets.retain(|offset| (offset - first) % 4008 == 0);
+    offsets.retain(|offset| (offset - first).is_multiple_of(4008));
     offsets.dedup();
     let table = offsets.iter().flat_map(|one| (*one as u32).to_be_bytes());
     let table = table.collect::<Vec<_>>();
@@ -361,7 +361,7 @@ fn overlapping(film: &[u8]) -> (Vec<u8>, u64) {
         .position(|bytes| bytes == table)
         .unwrap();
     let mut bytes = out.clone();
-    for chunk in bytes[at..at + table.len()].chunks_exact_mut(4) {
+    for chunk in bytes[at..at + table.len()].as_chunks_mut::<4>().0 {
         chunk.copy_from_slice(&(first as u32).to_be_bytes());
     }
     let cut = first as usize + 4000;
@@ -613,7 +613,7 @@ fn pictures_make_the_movie_that_the_library_makes() {
                 (25, 1),
                 &Mj2VideoOptions::new(25, FileColor::Srgb),
                 &frames[..2],
-                &color.clone().with_block_coder(HT),
+                &color.with_block_coder(HT),
             ),
         ),
         (
@@ -641,7 +641,7 @@ fn pictures_make_the_movie_that_the_library_makes() {
                 (1, 1),
                 &Mj2VideoOptions::new(1, FileColor::Srgb).with_channels(&swapped),
                 &frames[..1],
-                &plain.clone().with_decomposition_levels(2),
+                &plain.with_decomposition_levels(2),
             ),
         ),
     ] {
