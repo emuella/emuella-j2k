@@ -3,7 +3,7 @@
 use js_sys::{ArrayBuffer, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 
-use crate::errors::{invalid, resource_limit};
+use crate::errors::{allocation_failed, invalid, resource_limit};
 
 /// The most bytes that one Rust allocation can hold in a 32-bit address space.
 pub(crate) const MAX_INPUT_BYTES: f64 = i32::MAX as f64;
@@ -65,7 +65,7 @@ pub(crate) fn copy(name: &str, data: &JsValue) -> Result<Vec<u8>, JsValue> {
     let length = view.length() as usize;
     bytes
         .try_reserve_exact(length)
-        .map_err(|_| resource_limit("the module has no memory for a copy of the input"))?;
+        .map_err(|_| allocation_failed("the module has no memory for a copy of the input"))?;
     bytes.resize(length, 0);
     view.copy_to(&mut bytes);
     Ok(bytes)

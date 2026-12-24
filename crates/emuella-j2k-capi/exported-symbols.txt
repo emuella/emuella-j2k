@@ -28,6 +28,7 @@ emuella_j2k_encoded_copy
 emuella_j2k_encoded_destroy
 emuella_j2k_encoded_size
 emuella_j2k_encoded_write
+emuella_j2k_error_allocation_failed
 emuella_j2k_error_destroy
 emuella_j2k_error_message_copy
 emuella_j2k_error_message_size

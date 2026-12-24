@@ -24,7 +24,7 @@ struct Copies {
 fn copy<T: Copy>(values: &[T]) -> Result<Vec<T>> {
     let mut copy = Vec::new();
     copy.try_reserve_exact(values.len())
-        .map_err(|_| sample_size_overflow())?;
+        .map_err(|_| allocation_failed())?;
     copy.extend_from_slice(values);
     Ok(copy)
 }

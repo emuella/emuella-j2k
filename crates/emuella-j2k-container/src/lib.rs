@@ -368,9 +368,43 @@ pub enum ContainerError {
     SizeOverflow,
 }
 
+impl ContainerError {
+    /// The error of storage that could not be had, which says nothing of the
+    /// input.
+    ///
+    /// Tell it with [`Self::is_allocation_failure`]. The enum is exhaustive,
+    /// so the failure is an [`Self::InvalidBox`] that no file has: one at the
+    /// last offset, without a type or a message.
+    #[must_use]
+    pub const fn allocation_failed() -> Self {
+        Self::InvalidBox {
+            offset: Some(usize::MAX),
+            box_type: None,
+            message: String::new(),
+        }
+    }
+
+    /// Whether storage could not be had, as opposed to a size that overflowed
+    /// or damaged input.
+    #[must_use]
+    pub fn is_allocation_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::InvalidBox {
+                offset: Some(usize::MAX),
+                box_type: None,
+                message,
+            } if message.is_empty()
+        )
+    }
+}
+
 impl fmt::Display for ContainerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            error if error.is_allocation_failure() => {
+                f.write_str("storage for the contents of a box could not be allocated")
+            }
             Self::TruncatedInput {
                 offset,
                 needed,
@@ -993,6 +1027,16 @@ fn parse_color_specification(input: &[u8], record: &BoxRecord) -> Result<ColorSp
     })
 }
 
+/// A copy of the contents of a box, whose size the file alone bounds.
+fn copied_contents(input: &[u8], record: &BoxRecord) -> Result<Vec<u8>> {
+    let contents = checked_slice(input, record.data_offset, record.data_len)?;
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(contents.len())
+        .map_err(|_| ContainerError::allocation_failed())?;
+    copy.extend_from_slice(contents);
+    Ok(copy)
+}
+
 fn preserve_metadata(input: &[u8], record: &BoxRecord) -> Result<MetadataBox> {
     Ok(MetadataBox {
         kind: match record.box_type {
@@ -1002,7 +1046,7 @@ fn preserve_metadata(input: &[u8], record: &BoxRecord) -> Result<MetadataBox> {
         },
         box_type: record.box_type,
         data_offset: record.data_offset,
-        data: checked_slice(input, record.data_offset, record.data_len)?.to_vec(),
+        data: copied_contents(input, record)?,
     })
 }
 
@@ -1011,7 +1055,7 @@ fn preserve_unknown_metadata(input: &[u8], record: &BoxRecord) -> Result<Metadat
         kind: MetadataBoxKind::Unknown,
         box_type: record.box_type,
         data_offset: record.data_offset,
-        data: checked_slice(input, record.data_offset, record.data_len)?.to_vec(),
+        data: copied_contents(input, record)?,
     })
 }
 

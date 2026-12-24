@@ -125,7 +125,7 @@ impl<'a> PartialPlan<'a> {
     ) -> Result<Option<Self>> {
         // A window of an image of any size is served: the bounds of the
         // request are those of the window.
-        resolve(input, metadata, any_icc(options), general, |_, _| true)?
+        resolve(input, metadata, any_icc(options), general, |_, _| Ok(true))?
             .map(|plan| Self::new(plan, options))
             .transpose()
     }

@@ -168,7 +168,7 @@ fn weave_rows([top, bottom]: [(&[u8], u32); 2], top_is_first: bool) -> Result<Ve
     let mut woven = Vec::new();
     woven
         .try_reserve_exact(top.0.len() + bottom.0.len())
-        .map_err(|_| sample_size_overflow())?;
+        .map_err(|_| allocation_failed())?;
     let mut following = following.chunks_exact(row);
     for line in leading.chunks_exact(row) {
         woven.extend_from_slice(line);

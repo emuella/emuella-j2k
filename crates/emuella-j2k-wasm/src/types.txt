@@ -28,6 +28,11 @@ export type J2kError = J2kOtherError | J2kUnsupportedError | SampleRangeError | 
 
 export interface J2kOtherError extends Error {
   name: "InvalidArgumentError" | "InvalidInputError" | "ResourceLimitError" | "InternalError";
+  /**
+   * Every `ResourceLimitError` has this, and no other error: whether the module
+   * or the browser had no storage for the work, and not that a limit was reached.
+   */
+  allocationFailed?: boolean;
 }
 
 export interface J2kUnsupportedError extends Error {

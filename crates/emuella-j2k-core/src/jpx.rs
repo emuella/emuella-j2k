@@ -118,6 +118,7 @@ fn map_error(error: container::jpx::JpxError) -> J2kError {
             maximum,
         },
         container::jpx::JpxError::Container(error) => map_container_error(error),
+        container::jpx::JpxError::Allocation(bytes) => crate::allocation_of(bytes),
         _ => J2kError::InternalInvariant {
             message: "an unknown error of reading a JPX file".into(),
         },

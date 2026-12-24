@@ -54,8 +54,20 @@ pub(crate) fn unsupported(feature: UnsupportedFeature, message: &str) -> JsValue
     error
 }
 
+/// A limit that would be exceeded.
 pub(crate) fn resource_limit(message: &str) -> JsValue {
-    error(RESOURCE_LIMIT, &JsValue::from_str(message))
+    resource(message, false)
+}
+
+/// Storage that the module or the browser could not have.
+pub(crate) fn allocation_failed(message: &str) -> JsValue {
+    resource(message, true)
+}
+
+fn resource(message: &str, allocation_failed: bool) -> JsValue {
+    let error = error(RESOURCE_LIMIT, &JsValue::from_str(message));
+    set(&error, "allocationFailed", &allocation_failed.into());
+    error
 }
 
 pub(crate) fn internal(message: &str) -> JsValue {
@@ -78,7 +90,8 @@ pub(crate) fn codec(failure: J2kError) -> JsValue {
         J2kError::InvalidParameter { .. } | J2kError::BufferTooSmall { .. } => INVALID_ARGUMENT,
         J2kError::InvalidInput { .. } | J2kError::TruncatedInput { .. } => INVALID_INPUT,
         J2kError::Unsupported { feature, .. } => return unsupported(feature, &message),
-        J2kError::LimitExceeded { .. } => RESOURCE_LIMIT,
+        J2kError::LimitExceeded { .. } => return resource_limit(&message),
+        J2kError::AllocationFailed { .. } => return allocation_failed(&message),
         J2kError::SampleOutOfRange { component, x, y } => {
             return with(
                 SAMPLE_RANGE,
