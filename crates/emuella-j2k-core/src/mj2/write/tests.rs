@@ -81,18 +81,25 @@ fn start<'a>(options: &Mj2WriteOptions) -> (Vec<u8>, Mj2Writer<'a>) {
     (file, writer)
 }
 
-/// A file of one track of frames, each with a duration of 1001.
+/// A file of one track of frames, each with a duration of 1001, whether the
+/// writer borrows the options or copies them.
 fn film(options: &Mj2VideoOptions<'_>, frames: &[Vec<Vec<u8>>]) -> Vec<u8> {
     let (mut file, mut writer) = start(&Mj2WriteOptions::new(600));
-    let track = writer.add_video_track(options).unwrap();
+    writer.add_video_track(options).unwrap();
+    film_of(&mut writer, &mut file, frames);
+    let (mut same, mut writer): (_, Mj2Writer<'static>) = start(&Mj2WriteOptions::new(600));
+    writer.add_video_track_owned(options).unwrap();
+    film_of(&mut writer, &mut same, frames);
+    assert!(file == same);
+    file
+}
+
+fn film_of(writer: &mut Mj2Writer<'_>, file: &mut Vec<u8>, frames: &[Vec<Vec<u8>>]) {
     for frame in frames {
         let codestreams: Vec<&[u8]> = frame.iter().map(Vec::as_slice).collect();
-        writer
-            .write_frame(&mut file, track, &codestreams, 1001)
-            .unwrap();
+        writer.write_frame(file, 1, &codestreams, 1001).unwrap();
     }
-    writer.finish(&mut file).unwrap();
-    file
+    writer.finish(file).unwrap();
 }
 
 fn encode_options() -> GeneralEncodeOptions {
@@ -922,6 +929,57 @@ fn a_file_is_what_the_calls_append() {
     }
 }
 
+/// The options that a track borrows can go once they are copied, and the frames
+/// are still checked against them.
+#[test]
+fn a_writer_can_outlive_what_describes_its_tracks() {
+    let indices = Picture::new(6, 4, &ONE_GRID[..1], 3);
+    let colour = Picture::new(6, 4, &ONE_GRID[..3], 256);
+    let profile = crate::part2_decode_tests::icc_profile();
+    let (mut file, mut writer): (_, Mj2Writer<'static>) = start(&Mj2WriteOptions::new(600));
+    {
+        let columns = vec![SampleFormat::new(8, false).unwrap(); 3];
+        let values = (1..10).collect::<Vec<i64>>();
+        let mapping = [0, 1, 2]
+            .map(|column| FileChannelSource::Palette {
+                component: 0,
+                column,
+            })
+            .to_vec();
+        let palette = Mj2VideoOptions::new(24_000, FileColor::Srgb)
+            .with_palette(FilePalette::new(&columns, &values, &mapping));
+        assert_eq!(writer.add_video_track_owned(&palette), Ok(1));
+        let lent = profile.clone();
+        let channels = [(0, 3), (1, 2), (2, 1)]
+            .map(|(channel, color)| FileChannelDefinition::color(channel, color));
+        let with_profile = Mj2VideoOptions::new(24_000, FileColor::RestrictedIccProfile(&lent))
+            .with_channels(&channels);
+        assert_eq!(writer.add_video_track_owned(&with_profile), Ok(2));
+    }
+    writer
+        .write_frame(&mut file, 1, &[&indices.encode()], 1)
+        .unwrap();
+    writer
+        .write_frame(&mut file, 2, &[&colour.encode()], 1)
+        .unwrap();
+    writer.finish(&mut file).unwrap();
+    assert!(file.windows(profile.len()).any(|bytes| bytes == profile));
+
+    let movie = Mj2Movie::read(&file).unwrap();
+    let first = |track: usize, samples: DecodeOptions| {
+        let frame = movie.tracks[track].frame(0).unwrap().unwrap();
+        let image = frame.decode(Mj2Picture::Frame, &samples).unwrap();
+        planes(&image).to_vec()
+    };
+    let picked = |column: u8| {
+        let of = |index: &u8| 3 * index + column + 1;
+        indices.planes[0].2.iter().map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(first(0, DecodeOptions::default()), [0, 1, 2].map(picked));
+    let samples = colour.planes.iter().map(|plane| plane.2.clone());
+    assert_eq!(first(1, components()), samples.collect::<Vec<_>>());
+}
+
 fn assert_refused<T: core::fmt::Debug>(result: Result<T>, expected: &str) {
     match result {
         Err(J2kError::InvalidParameter { parameter, .. }) => assert_eq!(parameter, expected),
@@ -969,6 +1027,7 @@ fn tracks_that_no_file_can_have_are_refused() {
         (grey().with_display_size(ONE, 0), "display_size"),
     ] {
         assert_refused(writer.add_video_track(&options), parameter);
+        assert_refused(writer.add_video_track_owned(&options), parameter);
     }
     let undefined = grey().with_graphics_mode(Mj2GraphicsMode::Other(0x40), [0; 3]);
     assert!(matches!(

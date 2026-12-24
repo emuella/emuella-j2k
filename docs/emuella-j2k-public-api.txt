@@ -3072,6 +3072,7 @@ impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Mj2Writer<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::Mj2Writer<'a>
 impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::add_audio_track(&mut self, options: &emuella_j2k::Mj2AudioOptions) -> emuella_j2k::Result<u32>
 impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::add_video_track(&mut self, options: &emuella_j2k::Mj2VideoOptions<'a>) -> emuella_j2k::Result<u32>
+impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::add_video_track_owned(&mut self, options: &emuella_j2k::Mj2VideoOptions<'_>) -> emuella_j2k::Result<u32>
 impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::encode_frame(&mut self, output: &mut alloc::vec::Vec<u8>, track: u32, image: &emuella_j2k::GeneralEncodeImage<'_>, options: &emuella_j2k::GeneralEncodeOptions, markers: &emuella_j2k::GeneralEncodeMarkers<'_>, control: &emuella_j2k::GeneralEncodeControl<'_>, duration: u32) -> emuella_j2k::Result<()>
 impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::finish(&mut self, output: &mut alloc::vec::Vec<u8>) -> emuella_j2k::Result<()>
 impl<'a> pub fn emuella_j2k::Mj2Writer<'a>::new(output: &mut alloc::vec::Vec<u8>, options: &emuella_j2k::Mj2WriteOptions) -> emuella_j2k::Result<Self>

@@ -76,12 +76,12 @@ pub(super) struct FrameDescription {
 
 /// The place of the next frame of a track.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Frame<'t, 'a> {
-    pub(super) options: &'t Mj2VideoOptions<'a>,
+pub(super) struct Frame<'t> {
+    pub(super) options: Mj2VideoOptions<'t>,
     pub(super) first: Option<&'t FrameDescription>,
 }
 
-impl Frame<'_, '_> {
+impl Frame<'_> {
     /// Check that the track may have a frame of these codestreams, and
     /// describe the track's frames where they say more of them than is known.
     pub(super) fn check(&self, coded: &[Coded]) -> Result<Option<FrameDescription>> {

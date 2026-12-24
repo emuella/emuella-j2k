@@ -1114,14 +1114,14 @@ impl ComponentInput<'_> {
 }
 
 /// A caller's image.
-struct ImageInput<'call> {
+pub(crate) struct ImageInput<'call> {
     raw: EmuellaJ2kEncodeImageV0,
     components: Vec<ComponentInput<'call>>,
 }
 
 impl ImageInput<'_> {
     /// Call `operation` with the facade's description of the image.
-    fn with<R>(
+    pub(crate) fn with<R>(
         &self,
         operation: impl FnOnce(&GeneralEncodeImage<'_>) -> Result<R, AbiFailure>,
     ) -> Result<R, AbiFailure> {
@@ -1157,7 +1157,7 @@ fn step(raw: &EmuellaJ2kEncodeStepV0) -> Result<GeneralEncodeStep, AbiFailure> {
 /// # Safety
 /// As [`versioned`], for the image, each component, and the steps, coding, mask
 /// and (when `with_samples`) samples that a component names.
-unsafe fn read_image<'call>(
+pub(crate) unsafe fn read_image<'call>(
     call: &'call ForeignCall,
     pointer: *const EmuellaJ2kEncodeImageV0,
     with_samples: bool,
@@ -1218,7 +1218,7 @@ unsafe fn read_image<'call>(
 
 /// # Safety
 /// As [`versioned`] for a non-null pointer, and for the coding it names.
-unsafe fn read_options(
+pub(crate) unsafe fn read_options(
     call: &ForeignCall,
     pointer: *const EmuellaJ2kEncodeOptionsV0,
 ) -> Result<GeneralEncodeOptions, AbiFailure> {
@@ -1315,7 +1315,7 @@ impl<'call> LayersInput<'call> {
 }
 
 /// A caller's markers and quality layers.
-struct MarkersInput<'call> {
+pub(crate) struct MarkersInput<'call> {
     raw: EmuellaJ2kEncodeMarkersV0,
     volumes: Vec<GeneralEncodeVolume>,
     tiles: Vec<(u16, Vec<GeneralEncodeVolume>)>,
@@ -1325,7 +1325,7 @@ struct MarkersInput<'call> {
 
 impl MarkersInput<'_> {
     /// Call `operation` with the facade's description of the markers.
-    fn with<R>(
+    pub(crate) fn with<R>(
         input: Option<&Self>,
         operation: impl FnOnce(&GeneralEncodeMarkers<'_>) -> Result<R, AbiFailure>,
     ) -> Result<R, AbiFailure> {
@@ -1379,7 +1379,7 @@ fn volumes(raw: &[EmuellaJ2kEncodeVolumeV0]) -> Result<Vec<GeneralEncodeVolume>,
 /// # Safety
 /// As [`versioned`] for a non-null pointer, and for the arrays it names and
 /// those that their values name.
-unsafe fn read_markers<'call>(
+pub(crate) unsafe fn read_markers<'call>(
     call: &'call ForeignCall,
     pointer: *const EmuellaJ2kEncodeMarkersV0,
 ) -> Result<Option<MarkersInput<'call>>, AbiFailure> {
@@ -1449,7 +1449,7 @@ unsafe fn read_markers<'call>(
 
 /// # Safety
 /// As [`versioned`] for a non-null pointer.
-unsafe fn read_control<'call>(
+pub(crate) unsafe fn read_control<'call>(
     pointer: *const EmuellaJ2kEncodeControlV0,
 ) -> Result<GeneralEncodeControl<'call>, AbiFailure> {
     let mut control = GeneralEncodeControl::default();
@@ -1489,7 +1489,7 @@ struct PaletteInput<'call> {
 }
 
 /// A caller's description of a file.
-struct FileInput<'call> {
+pub(crate) struct FileInput<'call> {
     raw: EmuellaJ2kFileOptionsV0,
     icc_profile: &'call [u8],
     header: Option<(u32, u32, Vec<SampleFormat>)>,
@@ -1500,7 +1500,7 @@ struct FileInput<'call> {
 
 impl FileInput<'_> {
     /// Call `operation` with the facade's description of the file.
-    fn with<R>(
+    pub(crate) fn with<R>(
         &self,
         operation: impl FnOnce(&FileWriteOptions<'_>) -> Result<R, AbiFailure>,
     ) -> Result<R, AbiFailure> {
@@ -1654,7 +1654,7 @@ unsafe fn read_metadata<'call>(
 /// # Safety
 /// As [`versioned`] for a non-null pointer, and for the structures and arrays
 /// it names and those that their values name.
-unsafe fn read_file<'call>(
+pub(crate) unsafe fn read_file<'call>(
     call: &'call ForeignCall,
     pointer: *const EmuellaJ2kFileOptionsV0,
 ) -> Result<Option<FileInput<'call>>, AbiFailure> {
@@ -1743,12 +1743,17 @@ unsafe fn read_file<'call>(
     }))
 }
 
-/// Pass `bytes` to the writer in order, in pieces of its size at most.
+/// Pass `bytes`, which belong at `offset`, to the writer in order, in pieces of
+/// its size at most.
 ///
 /// # Safety
 /// The caller supplies a callback that keeps the documented contract and a
 /// context that is valid for it.
-unsafe fn write_pieces(writer: &EmuellaJ2kWriterV0, bytes: &[u8]) -> Result<(), AbiFailure> {
+pub(crate) unsafe fn write_pieces(
+    writer: &EmuellaJ2kWriterV0,
+    mut offset: u64,
+    bytes: &[u8],
+) -> Result<(), AbiFailure> {
     let write = writer
         .write
         .ok_or_else(|| AbiFailure::invalid("writer callback must be non-null"))?;
@@ -1756,7 +1761,6 @@ unsafe fn write_pieces(writer: &EmuellaJ2kWriterV0, bytes: &[u8]) -> Result<(), 
         0 => EMUELLA_J2K_ENCODED_DEFAULT_PIECE_BYTES,
         bytes => bytes,
     };
-    let mut offset = 0_u64;
     for piece in bytes.chunks(piece_bytes) {
         // SAFETY: the callback is non-null and, by the caller contract, does
         // not unwind, retain the pointer or read beyond `length`. `piece` is
@@ -2087,7 +2091,7 @@ pub unsafe extern "C" fn emuella_j2k_encoded_write(
         // SAFETY: The export supplies the writer structure.
         let writer = unsafe { versioned(writer) }?;
         // SAFETY: The export supplies the callback contract and a valid context.
-        unsafe { write_pieces(&writer, &encoded.bytes) }
+        unsafe { write_pieces(&writer, 0, &encoded.bytes) }
     };
     // SAFETY: The export reserves the error slot; the closure upholds pointer obligations.
     unsafe { boundary(error_output, ptr::null(), operation) }
@@ -2109,4 +2113,4 @@ pub unsafe extern "C" fn emuella_j2k_encoded_destroy(encoded: *mut EmuellaJ2kEnc
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
