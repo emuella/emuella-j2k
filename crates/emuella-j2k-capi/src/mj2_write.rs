@@ -493,10 +493,7 @@ fn read_edit(raw: &EmuellaJ2kMj2EditV0) -> Result<Mj2Edit, AbiFailure> {
 }
 
 fn read_edits(raw: &[EmuellaJ2kMj2EditV0]) -> Result<Vec<Mj2Edit>, AbiFailure> {
-    let mut edits = Vec::new();
-    edits
-        .try_reserve_exact(raw.len())
-        .map_err(|_| AbiFailure::allocation("edit list allocation failed"))?;
+    let mut edits = list_of(raw.len(), "edit list")?;
     for one in raw {
         edits.push(read_edit(one)?);
     }

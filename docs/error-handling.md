@@ -122,7 +122,7 @@ The main allocations that are not checked are:
   movie in Rust allocates;
 - a request to the allocator to make an allocation smaller;
 - copies of a caller's options, such as the metadata, colour profiles and lists
-  of a file to write;
+  of a file to write, other than the arrays and lists named below;
 - small ones, such as those of a message or a plan; and
 - some for the samples and coded data of the other encoders, `encode` among
   them.
@@ -144,6 +144,13 @@ The language bindings report it as their limit error, with a mark of its own:
 | Python | `AllocationFailedError`, a `ResourceLimitError` | `ResourceLimitError` itself |
 | JavaScript | `ResourceLimitError` whose `allocationFailed` is `true` | the same name, and `false` |
 
+The JPIP crates pass it on. `CatalogueError::Image` and `ClientError::Image` of
+`emuella-jpip-http` hold the `J2kError`, so an `Image` of the client is not always
+the server's fault. Its server answers a request that it has no storage for with
+status 500, as for any image that it cannot read. `Error::Limit` of `emuella-jpip`
+and `ClientError::Limit` and `CacheFull` are stated limits and never storage. The
+requests, responses and cache of these crates are not checked, but have limits.
+
 ## Changed error variants
 
 Storage that could not be had was `InvalidInput`, with a message about a size
@@ -163,8 +170,8 @@ could raise pyo3's `PanicException`, and now fail as other storage does:
 
 - in every interface, joining the pieces of a codestream of a JPX file, and
   copying the header of a source or the contents of a file's boxes;
-- some copies of files, samples and results in Python; and
-- the copy of a list of edits in C.
+- some copies of files, samples, results and the arrays of `Part2` in Python; and
+- in C, the lists of a movie's edits and of the structures of an encode.
 
 The following requests also failed before and still fail, but now return a
 different variant. Each passes `decode_into` or `decode_into_with_workspace` a planar

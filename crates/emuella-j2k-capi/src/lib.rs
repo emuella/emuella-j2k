@@ -4320,6 +4320,14 @@ unsafe { decoder(&mut source) };
     }
 
     #[test]
+    fn a_list_that_no_storage_holds_is_told_from_a_limit() {
+        assert!(encode::list_of::<u64>(3, "a list").is_ok_and(|list| list.capacity() >= 3));
+        let failure = encode::list_of::<u64>(usize::MAX / 8, "a list").unwrap_err();
+        assert_eq!(failure.status, EMUELLA_J2K_STATUS_RESOURCE_LIMIT);
+        assert_eq!(failure.feature, ALLOCATION_FAILED);
+    }
+
+    #[test]
     fn storage_is_marked_apart_from_a_limit_an_overflow_and_damage() {
         let limited = J2kError::LimitExceeded {
             limit: "max_output_samples",

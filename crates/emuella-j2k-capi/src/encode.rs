@@ -687,6 +687,14 @@ impl ForeignCall {
     }
 }
 
+/// An empty list with room for `count` values.
+pub(crate) fn list_of<T>(count: usize, name: &'static str) -> Result<Vec<T>, AbiFailure> {
+    let mut list = Vec::new();
+    list.try_reserve_exact(count)
+        .map_err(|_| AbiFailure::allocation(format!("{name} allocation failed")))?;
+    Ok(list)
+}
+
 fn admitted(count: u32, maximum: u32, name: &'static str) -> Result<usize, AbiFailure> {
     if count > maximum {
         return Err(AbiFailure::invalid(format!(
@@ -974,7 +982,7 @@ pub(crate) unsafe fn versioned_array<T: Versioned>(
     name: &'static str,
 ) -> Result<Vec<T>, AbiFailure> {
     let count = admitted(count, maximum, name)?;
-    let mut values = Vec::with_capacity(count);
+    let mut values = list_of(count, name)?;
     let mut stride = 0;
     for index in 0..count {
         // The first structure's size, which its own read checks, says how far

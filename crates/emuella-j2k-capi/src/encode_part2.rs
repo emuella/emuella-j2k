@@ -733,7 +733,7 @@ pub(crate) unsafe fn read_part2<'call>(
             "Part 2 components",
         )
     }?;
-    let mut components = Vec::with_capacity(given.len());
+    let mut components = list_of(given.len(), "Part 2 components")?;
     for component in &given {
         // SAFETY: The caller supplies what the component names.
         components.push(unsafe { read_component(call, component) }?);
@@ -750,7 +750,7 @@ pub(crate) unsafe fn read_part2<'call>(
     // Stages may name one array, so the caller's memory does not bound the
     // collections. This count does.
     let mut room = EMUELLA_J2K_ENCODE_MAX_COLLECTIONS;
-    let mut stages = Vec::with_capacity(given.len());
+    let mut stages = list_of(given.len(), "component_stages")?;
     for stage in given {
         require(stage.reserved_word == 0, || {
             "component stage reserved field must be zero".into()
@@ -765,7 +765,7 @@ pub(crate) unsafe fn read_part2<'call>(
             )
         }?;
         room -= stage.collection_count;
-        let mut collections = Vec::with_capacity(given.len());
+        let mut collections = list_of(given.len(), "collections")?;
         for collection in given {
             // SAFETY: The caller supplies what the collection names.
             collections.push(unsafe { read_collection(call, collection) }?);
