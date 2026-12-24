@@ -415,7 +415,7 @@ BSD-3-Clause, and the metadata of its recent releases gives the expression
 contain libraries under further licences: OpenBLAS and LAPACK under forms of the
 BSD licence, and the GCC runtime under the GPL with the GCC runtime exception.
 The wheel of 2.1.0 for x86-64 Linux has libquadmath too, under LGPL-2.1-or-later.
-The licence file in each wheel is the complete list.
+The licence files in each wheel give the details for that wheel.
 
 The `numpy` crate that the package's `THIRD_PARTY_DEPENDENCIES.md` lists is
 another work, the Rust bindings to numpy, which the extension does contain.
