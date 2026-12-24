@@ -4,6 +4,7 @@
 //! does not know is refused, since a misspelt option would otherwise be
 //! ignored. A refusal names the option by its path, such as `region.width`.
 
+use std::collections::TryReserveError;
 use std::fmt::Display;
 
 use js_sys::{Array, JsString, Number, Reflect};
@@ -108,12 +109,43 @@ impl Fields {
             .transpose()
     }
 
+    /// An integer, or `None` for a `null`, which is an answer here. The option
+    /// is absent only where it is `undefined`, and `default` then stands.
+    pub(crate) fn integer_or_none<T: TryFrom<u64>>(
+        &self,
+        name: &str,
+        default: Option<T>,
+    ) -> Result<Option<T>, JsValue> {
+        let Some(object) = &self.object else {
+            return Ok(default);
+        };
+        let value = Reflect::get(object, &JsValue::from_str(name))?;
+        if value.is_undefined() {
+            Ok(default)
+        } else if value.is_null() {
+            Ok(None)
+        } else {
+            narrow(self.path(name), &value).map(Some)
+        }
+    }
+
     pub(crate) fn required<T: TryFrom<u64>>(&self, name: &str) -> Result<T, JsValue> {
         narrow(self.path(name), &self.get_required(name)?)
     }
 
+    /// An integer with a sign.
+    pub(crate) fn signed<T: TryFrom<i64>>(&self, name: &str) -> Result<Option<T>, JsValue> {
+        self.get(name)?
+            .map(|value| narrow_signed(self.path(name), &value))
+            .transpose()
+    }
+
     pub(crate) fn flag(&self, name: &str) -> Result<bool, JsValue> {
-        self.get(name)?.map_or(Ok(false), |value| {
+        self.flag_or(name, false)
+    }
+
+    pub(crate) fn flag_or(&self, name: &str, default: bool) -> Result<bool, JsValue> {
+        self.get(name)?.map_or(Ok(default), |value| {
             value
                 .as_bool()
                 .ok_or_else(|| invalid(&format!("{} must be a boolean", self.path(name))))
@@ -180,11 +212,13 @@ pub(crate) fn list<T>(
     if length > most {
         return Err(invalid(&format!("{path} must have at most {most} entries")));
     }
+    // Room is made as items are read: a proxy can say any length.
     let mut items = Vec::new();
-    reserve(&mut items, length as usize)?;
     for index in 0..length {
         let item = Reflect::get_u32(value, index)?;
-        items.push(read(&format_args!("{path}[{index}]"), &item)?);
+        let item = read(&format_args!("{path}[{index}]"), &item)?;
+        items.try_reserve(1).map_err(no_memory)?;
+        items.push(item);
     }
     Ok(items)
 }
@@ -195,9 +229,11 @@ pub(crate) fn is_list(value: &JsValue) -> Result<bool, JsValue> {
 
 /// Make room for `count` items of the caller's, or refuse.
 pub(crate) fn reserve<T>(items: &mut Vec<T>, count: usize) -> Result<(), JsValue> {
-    items
-        .try_reserve_exact(count)
-        .map_err(|_| resource_limit("the module has no memory for a copy of the options"))
+    items.try_reserve_exact(count).map_err(no_memory)
+}
+
+fn no_memory(_: TryReserveError) -> JsValue {
+    resource_limit("the module has no memory for a copy of the options")
 }
 
 /// Match a string without copying it into the module's memory.

@@ -132,7 +132,7 @@ pub(super) fn quantiser_error(
     let mut sum = 0.0;
     for resolution in 0..=geometry.levels {
         for band in geometry.bands(resolution) {
-            let step = part.step_size(resolution, band.orientation)?;
+            let step = part.step_size(&band.own)?;
             let start = band_offset(&band, band.rect, stride)?;
             let width = to_usize(band.rect.width())?;
             let mut squares = 0.0;
@@ -150,7 +150,7 @@ pub(super) fn quantiser_error(
                 }
             }
             // The weight is that of a quarter.
-            sum += 4.0 * squares * weights.band(resolution, band.orientation).in_samples();
+            sum += 4.0 * squares * weights.band(&band.own).in_samples();
         }
     }
     Ok(sum)

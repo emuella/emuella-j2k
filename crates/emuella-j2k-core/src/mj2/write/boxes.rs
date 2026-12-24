@@ -290,6 +290,7 @@ fn track_header(
     // Audio has no size, and frames have no volume.
     let (layer, volume, transformation, size) = match &track.media {
         Media::Video { options, frames } => {
+            let options = options.get();
             let frame = &described(frames)?.image;
             let size = options
                 .display_size
@@ -364,6 +365,7 @@ fn media_header(output: &mut Vec<u8>, movie: &Mj2WriteOptions, track: &Track<'_>
 fn media_information(output: &mut Vec<u8>, track: &Track<'_>) -> Result<()> {
     match &track.media {
         Media::Video { options, .. } => full_box(output, b"vmhd", 0, 1, |output| {
+            let options = options.get();
             halves(output, &[options.mode().code()]);
             halves(output, &options.opcolor);
             Ok(())
@@ -386,7 +388,7 @@ fn media_information(output: &mut Vec<u8>, track: &Track<'_>) -> Result<()> {
             words(output, &[1]);
             match &track.media {
                 Media::Video { options, frames } => {
-                    video_entry(output, options, described(frames)?)
+                    video_entry(output, &options.get(), described(frames)?)
                 }
                 Media::Audio(options) => audio_entry(output, options),
             }

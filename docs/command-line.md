@@ -6,8 +6,8 @@ has five commands for a person or a script:
 | Command | Does |
 |---|---|
 | [`info`](#info) | Tells what a JPEG 2000 or HTJ2K file holds, as text or JSON |
-| [`decode`](#decode) | Writes a PNM, PGX or PNG picture from one |
-| [`encode`](#encode) | Writes a codestream, or a JP2 or JPH file, from PNM, PGX or PNG pictures |
+| [`decode`](#decode) | Writes a PNM, PGX or PNG picture, or sound, from one |
+| [`encode`](#encode) | Writes a codestream, or a JP2, JPH, JPX or MJ2 file, from PNM, PGX or PNG pictures |
 | [`serve`](#serve) | Offers images to JPIP clients over HTTP |
 | [`fetch`](#fetch) | Gets an image, or a part of one, from a JPIP server |
 
@@ -23,7 +23,10 @@ cargo run --release -p emuella-j2k-cli -- decode image.jp2 image.png
 need the [profiles](supported-profiles.md) that the library decodes. No command
 reads a file of more than 4 GiB.
 
-They also read [JPX files](#jpx-files), when an option asks for that.
+They also read [JPX files](#jpx-files) and [Motion JPEG 2000
+files](#motion-jpeg-2000-files), when an option asks for that, and `encode`
+writes JPX files of [several pictures](#several-pictures) and
+[movies](#movies).
 
 `--help` lists the options of a command. An option takes its value as the next
 argument or after `=`, and may come before or after the paths. It is given once,
@@ -46,6 +49,7 @@ change, so a script should not use them.
 ```text
 emuella-j2k info [--json] INPUT
 emuella-j2k info --jpx [--json] [--max-boxes N] INPUT
+emuella-j2k info --mj2 [--track ID] [--json] INPUT
 ```
 
 `info` reads headers and boxes, and never decodes a sample. It tells the size,
@@ -57,7 +61,8 @@ which a tile may override for itself.
 Control characters in text that comes from the file are escaped, so a file
 cannot drive the terminal.
 
-`--jpx` describes a [JPX file](#jpx-files) instead, with members of its own.
+`--jpx` describes a [JPX file](#jpx-files) instead, and `--mj2` a [Motion JPEG
+2000 file](#motion-jpeg-2000-files), each with members of its own.
 
 `--json` writes one JSON object, with the same members for every other input. A
 member that does not apply is `null`, or an empty array. Members may be added in later
@@ -90,7 +95,8 @@ emuella-j2k decode [options] INPUT OUTPUT
 
 `decode` writes one picture, or for PGX one file for each component. It takes a
 codestream, a layer or pictures of a [JPX file](#jpx-files) with `--codestream`,
-`--layer` or `--frame`.
+`--layer` or `--frame`, and frames or sound of a [Motion JPEG 2000
+file](#motion-jpeg-2000-files) with `--track`.
 
 ### Rendering
 
@@ -174,8 +180,11 @@ emuella-j2k decode --frame all slides.jpx picture.png  # picture_0.png and so on
 
 A JPX file can be a JP2 file too. Without one of these options it is read as that
 JP2 file: `info` and `decode` give its first image, and do not say which rules of
-JPX it breaks. Ask for the JPX file to be told. A file that is a JPX file alone is
-refused without them.
+JPX it breaks. Ask for the JPX file to be told. `decode` gives only the components
+of that image, with `--components`, when the file has several codestreams. A
+picture of such a file, and a file that is a JPX file alone, are refused without
+these options, and the message names them. It does not when they would not help,
+as when a file goes beyond a limit.
 
 ### Broken rules
 
@@ -245,6 +254,64 @@ four files; it is refused for PNM. How long each is shown is not written:
 `info --jpx` takes as well, refuses a file of more boxes; without it, the limit is
 65,536. The other limits are the library's defaults.
 
+## Motion JPEG 2000 files
+
+A [Motion JPEG 2000 file](motion-jpeg-2000.md) has tracks, of frames or of
+uncompressed sound. A track has a number, which `info` tells, and its frames are
+counted from 0.
+
+```sh
+emuella-j2k info --mj2 film.mj2
+emuella-j2k decode --track 1 --frame 0 film.mj2 first.png
+emuella-j2k decode --track 1 --time 12.5 film.mj2 shown.png
+emuella-j2k decode --track 1 --frame all film.mj2 frame.png  # frame_0.png and so on
+emuella-j2k decode --track 2 film.mj2 sound.raw
+```
+
+The file is read whole. Without `--mj2` or `--track` it is refused, and the
+message names them, unless it is a JP2 file as well, which is then read as that.
+
+### What `info --mj2` tells
+
+It describes the movie and its tracks, or the one track of `--track ID`, and
+decodes nothing. It does not look into the codestreams.
+
+| Member of `--json` | Value |
+|---|---|
+| `format`, `bytes`, `compatible_brands` | `mj2`, the size of the input, and the brands of the File Type box |
+| `timescale`, `duration` | How many units a second has, and the length of the movie in them. A `duration` of `null` is one that the file does not tell |
+| `creation_time`, `modification_time` | Seconds from the start of 1904 |
+| `rate`, `volume`, `matrix` | As stored: units of 1/65536, of 1/256, and the six numbers a, b, c, d, tx and ty in units of 1/65536 |
+| `tracks` | For each: its `id`; whether it is `enabled`, `in_movie` and `in_preview`; its dates, `volume` and `matrix`; its `duration` in units of the movie; `layer` and `alternate_group`; the `width` and `height` to show it at, in units of 1/65536, or with `size_is_aspect_ratio` their ratio; its `language` and `handler`; and the members below |
+| `edits` | Which part of the track the movie shows: for each its `duration` in units of the movie, its `content`, which is `empty`, `media`, `dwell` or `other`, and its `time` in units of the track |
+| `timescale`, `media_duration`, `sample_count`, `sample_duration` of a track | The units of a second in the track, its length in them as stated, how many samples it has, and how long they last together. The last two are `null` for a track that is neither video nor audio |
+| `media` | `kind` is `video`, with the `graphics_mode`, its `graphics_mode_code` and `opcolor`; `audio`, with the `balance`; or `other`, with the `formats` |
+| `descriptions` of `media` | For frames: `width`, `height`, `components`, `depth`, `horizontal_resolution` and `vertical_resolution`, `jp2_header_bytes`, `fields`, `original_format`, `profiles`, `prefix_bytes`, `subsampling`, `pixel_aspect_ratio` and `clean_aperture`. For sound: `channels`, `bits_per_sample`, `sample_rate` in units of 1/65536, and `sampling_rate` where a box of its own tells it. For either its `format`, which stands alone when it is not read |
+
+### Decoding from one
+
+`--track ID` chooses the track.
+
+- `--frame N` writes one frame. `--frame all` writes each to a file of its own,
+  `NAME_0.png`, `NAME_1.png` and so on: all of them, or none when one fails. It
+  refuses a track of more than 65,536.
+- `--time SECONDS` writes the frame that the movie shows at that time, counted
+  from its start and by its edits. SECONDS is a whole number, has up to nine
+  decimals, or is a fraction such as `1001/24000`; nothing is rounded. A time at
+  which the track shows nothing is refused.
+- `--field first`, `second`, `top` or `bottom` takes one field of a frame that
+  has two: by its place in the file, or by its lines.
+
+The options of [rendering](#rendering), [selection](#selection),
+[formats](#formats) and [limits](#limits) go with a frame, as they do with a JP2
+file. `--max-output-samples` bounds each frame.
+
+Without `--frame` and `--time`, `decode` writes the sound of an audio track. It
+goes to OUTPUT as the file holds it, whatever OUTPUT's name, without a header and
+without its edits: the values of the channels in turn, in the format, the
+channels, the bits and the rate that `info` tells. In `twos` they are signed and
+have the most significant byte first; in `raw ` they are unsigned.
+
 ## `encode`
 
 ```text
@@ -252,9 +319,10 @@ emuella-j2k encode [options] INPUT... OUTPUT
 ```
 
 `encode` writes one picture through the library's [general
-encoder](general-encode.md). Without options it loses nothing: `decode` gives
-back the samples of the picture. The options choose the same parameters as the
-library, whose page tells which combinations it takes. The others are refused.
+encoder](general-encode.md), or [several](#several-pictures) to a JPX file.
+Without options it loses nothing: `decode` gives back the samples of the picture.
+The options choose the same parameters as the library, whose page tells which
+combinations it takes. The others are refused.
 
 ### Inputs
 
@@ -282,8 +350,8 @@ to carry.
 
 ### Formats
 
-The name of OUTPUT chooses the format, unless `--format j2k`, `jhc`, `jp2` or
-`jph` does.
+The name of OUTPUT chooses the format, unless `--format j2k`, `jhc`, `jp2`, `jph`
+or `jpx` does.
 
 | Format | Names | Holds |
 |---|---|---|
@@ -291,6 +359,8 @@ The name of OUTPUT chooses the format, unless `--format j2k`, `jhc`, `jp2` or
 | `jhc` | `.jhc` | A raw codestream, of high-throughput code-blocks unless `--coder` says otherwise |
 | `jp2` | `.jp2` | A JP2 file, which only takes classic code-blocks |
 | `jph` | `.jph` | A JPH file, which takes a codestream with high-throughput code-blocks, the default there |
+| `jpx` | `.jpx` | A JPX file of [several pictures](#several-pictures), or of one, with code-blocks of any kind, classic by default |
+| `mj2` | `.mj2`, `.mjp2` | A Motion JPEG 2000 file, whose [frames](#movies) the inputs are, with code-blocks of any kind, classic by default |
 
 A raw codestream has no place for a colour space, for opacity as such or for
 metadata, so the options of [files](#files) are refused for one. The components
@@ -371,13 +441,14 @@ be repeated.
 
 ### Files
 
-A JP2 or JPH file says what the components mean:
+A JP2, JPH, JPX or Motion JPEG 2000 file says what the components mean:
 
 - `--color` is `grayscale`, `srgb`, `sycc`, `icc` for an ICC profile of the
-  restricted kind, or in a JPH file only `any-icc` or `unspecified`. PNM and PNG
-  files have a colour without it: their ICC profile, or else greyscale or sRGB.
-  It is needed for PGX files, and for a PNG file that names a colour space other
-  than sRGB without a profile. It names the colours and never converts them.
+  restricted kind, `any-icc` in a JPH or JPX file, or `unspecified` in a JPH file
+  only. PNM and PNG files have a colour without it: their ICC profile, or else
+  greyscale or sRGB. It is needed for PGX files, and for a PNG file that names a
+  colour space other than sRGB without a profile. It names the colours and never
+  converts them.
 - `--icc-profile FILE` gives the profile of `icc`, which it chooses by itself,
   or of `any-icc`.
 - `--channels N=KIND[:OF],...` defines channel N, counted from 0, as `color:C`
@@ -393,11 +464,105 @@ the boxes are written in the order of the options.
   they differ.
 - `--xml FILE` and `--intellectual-property FILE` add their contents as they are.
 - `--uuid UUID=FILE` adds the data of a UUID, and `--uuid-info UUID,...=URL` tells
-  where UUIDs are explained.
+  where UUIDs are explained, though not in a JPX file.
 
-A codestream that exists already cannot be put into a file here, nor can a
-palette of other colours or an animation be made. The [library](file-writing.md)
-does more. No option chooses an [extension of Part 2](part2-encoding.md) either.
+A codestream that exists already cannot be put into a JP2 or JPH file here, nor
+can a palette of other colours be made. The [library](file-writing.md) does more.
+No option chooses an [extension of Part 2](part2-encoding.md) either.
+
+### Several pictures
+
+A [JPX file](jpx.md) holds one or more pictures. Each INPUT becomes a codestream
+and a layer that shows it, both numbered from 0 in the order given:
+
+```sh
+emuella-j2k encode first.png second.png third.png pages.jpx
+```
+
+A PGX file is thus a picture of one component here, not a component of a picture.
+An INPUT can also be a raw J2K or HTJ2K codestream, with [extensions of Part
+2](part2-encoding.md) or without them. It goes in byte for byte, and it needs
+`--color`. A layer with more channels than that colour has, such as one of four
+with `--color srgb`, also needs `--channels`, which says what every one of them
+is: `--channels 0=color:1,1=color:2,2=color:3,3=opacity`. The options of
+[quality](#quality), [coding](#coding) and [packets](#image-tiles-and-packets)
+hold for every input that is a picture.
+
+Options of [files](#files) before the first `--layer` are of every layer, except
+that metadata is then of the file as a whole. `--layer N` gives the options after
+it to layer N alone, until the next `--layer`. These can follow it as well as come
+before it, except where the table says otherwise:
+
+| Option | Meaning |
+|---|---|
+| `--codestreams N,...` | After `--layer` alone: make the layer of these inputs, whose channels follow one another. The layer is as large as the smallest of them. Every layer from 0 on then has to say its own. An input can be in several layers, or in none, which leaves it in the file without being shown |
+| `--label TEXT` | Name the layer, or before `--layer` the picture that they make together |
+| `--baseline` | Of the file: list `jpxb`, which says that a baseline reader can show the first layer, and refuse what such a reader need not know |
+
+These show the layers in turn, and `decode --frame` gives the pictures. Without
+any of them the file has layers and no such pictures.
+
+| Option | Without it |
+|---|---|
+| `--time MS`, the milliseconds until the next layer, or `--time wait` for as long as the user looks | 0, which shows the next one at once with this one |
+| `--at X,Y`, where the layer goes in the picture | `0,0` |
+| `--crop X,Y,WIDTH,HEIGHT`, the part of the layer to take | All of it |
+| `--turn 90`, `180` or `270`, to turn that part clockwise; `90,flip`, to exchange left and right afterwards; `flip`, for that alone | As it is |
+| `--scale WxH`, to which size to scale the result | Its own |
+| `--keep on` or `off`, whether the layer stays when its time is over | `on` |
+| `--canvas WxH`, the size of the picture | What holds every layer |
+| `--repeat N`, how often to play it all again after the first time, up to 254, or `--repeat forever` | 0 |
+
+`--canvas` and `--repeat` are of the file.
+
+The library's [rules](jpx.md#writing-a-file) hold, and it adds what the file
+needs, such as the list of the features that a reader must know. Each colour is
+written with a precedence of 0 and as exact, which is an approximation of 1. The
+lists of a file have at most 1,048,576 entries together, such as codestreams,
+layers, those that a layer is of, and channels: what is said of every layer
+counts for each. Other parts of a JPX file are for a
+[program](adapters.md#writing-jpx-files) to write: layer extensions, codestreams
+in pieces or in groups, opacity by a chroma key, samples that are fractions,
+codestreams on a finer or coarser grid, a layer that comes again without a second
+copy, and metadata of single codestreams.
+
+### Movies
+
+A [Motion JPEG 2000 file](motion-jpeg-2000.md#writing) gets one track of video.
+Each INPUT is a frame of it, in the order given:
+
+```sh
+emuella-j2k encode --frame-rate 24000/1001 frame-*.png film.mj2
+```
+
+A shell puts the names of `frame-*.png` in the order of their characters, so
+number such files with as many digits each. A PGX file is a frame of one
+component. An INPUT can also be a raw J2K or HTJ2K codestream, which goes in byte
+for byte and, as the first, needs `--color`. As in a JPX file, more channels than
+that colour has also need `--channels`; [several pictures](#several-pictures) has
+an example. In a movie it has to say what every channel is.
+
+- `--frame-rate N`, or `N/M`, is needed: N frames in M seconds, for all of them.
+  With `--profile` it is the rate of the profile too.
+- `--fields top-first`, `bottom-first` or `unknown` makes two fields of the lines
+  of each picture, and says which is shown first. A codestream cannot be divided
+  so, and is refused.
+
+The options of [quality](#quality), [coding](#coding) and
+[packets](#image-tiles-and-packets) hold for every frame, and so do
+`--max-working-bytes` and `--max-output-bytes`. The first frame gives the size,
+the components and, with the options of [files](#files), the colour, palette and
+channels. The file has these once, so a frame that differs is refused. A movie
+has no place for metadata, and is refused the options for it.
+
+Each frame is written before the next is read, so a movie may be longer than
+memory is large. Sound, edits, a second track and what else such a file can tell,
+such as its date, its language or the size to show it at, are for a
+[program](adapters.md#motion-jpeg-2000) to write.
+
+`--coder high-throughput` and `mixed` go beyond ISO/IEC 15444-3:2007, which was
+written before them, so [some readers may refuse such a
+file](motion-jpeg-2000.md#writing).
 
 ### Limits
 
@@ -423,6 +588,21 @@ emuella-j2k encode --step 1 photo.png photo.jph
 # Layers for slow links, in tiles that a viewer can take one by one.
 emuella-j2k encode --rate 0.25,0.5,1,2 --step 0.0625 --tile-size 1024x1024 \
     --progression rpcl --plt --tlm map.ppm map.jp2
+
+# Slides of two seconds each, except the last, and again from the start.
+emuella-j2k encode --time 2000 --repeat forever --layer 2 --time 5000 \
+    one.png two.png three.png slides.jpx
+
+# A small picture in the corner of a large one, as one picture.
+emuella-j2k encode --layer 1 --at 1600,900 --scale 320x180 --label Speaker \
+    talk.png camera.png lecture.jpx
+
+# Colours and opacity that are in codestreams of their own.
+emuella-j2k encode --color srgb --channels 0=color:1,1=color:2,2=color:3,3=opacity \
+    --layer 0 --codestreams 0,1 photo.j2c mask.pgm photo.jpx
+
+# A movie of 25 frames a second, at half a byte for each sample.
+emuella-j2k encode --frame-rate 25 --step 0.0625 --rate 4 frame-*.png film.mj2
 
 # Luminance and chrominance of 4:2:0, a file for each.
 emuella-j2k encode --color sycc --separation 1x1,2x2,2x2 y.pgx cb.pgx cr.pgx frame.jp2
@@ -574,17 +754,27 @@ it.
 When any of their files exists, they write none. They refuse an OUTPUT that names
 a file that they read, or that is a symbolic link to one.
 
+The contents of every file that they make are in storage, and not only accepted
+by the system, before they succeed or replace another file. That takes the
+storage some time for each file, which a command that writes many of them feels,
+such as `decode` with every frame of a movie. On the busy Linux machine where it
+was measured, with an NVMe drive and Btrfs, it was between one and two
+milliseconds for each small file, so a minute or two for 65,536 of them. A slower
+drive takes longer.
+
 `--force` writes to a new file beside OUTPUT, named `.emuella-j2k-*.tmp`, and
 gives it the name of OUTPUT once everything is written. A file that replaces
 another is made for its owner's eyes alone, then takes the read, write and
 execute permissions of the other before anything is written to it. It belongs to
 whoever runs the command. Other names of a replaced file, or the file that a
-symbolic link led to, keep what they held. An OUTPUT that is a device or a pipe is
-written to directly, and so is one that leads to the file that standard output or
-standard error goes to, as `/dev/stdout` does after `> image.png`.
+symbolic link led to, keep what they held. An OUTPUT that is a device or a pipe
+is written to directly, and so is one that leads to the file that standard
+output or standard error goes to, as `/dev/stdout` does after `> image.png`.
 
 When writing fails, the files that it made are removed and those that it was to
 replace are as they were. Two cases are different. The files of a PGX set get
 their names one after another, so if that fails for one, those before it are
 already replaced. A command that is killed can leave `.emuella-j2k-*.tmp` files
-behind, which may be deleted.
+behind, which may be deleted, or without `--force` an OUTPUT that is not
+complete. This matters most for a movie, which takes long to write and cannot be
+read before its end is there.

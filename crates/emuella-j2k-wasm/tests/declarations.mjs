@@ -105,6 +105,37 @@ await run({
       Object.keys(codec.encodeRequirements(image)),
       optionNames("EncodeRequirements"),
     );
+    const at = { x: 1, y: 1 };
+    const header = nothing("JpxCodestreamHeader");
+    const set = nothing("JpxInstructionSetSource", { instructions: [nothing("JpxInstructionSource")] });
+    const written = codec.writeJpx(
+      nothing("JpxContents", {
+        codestreams: [
+          nothing("JpxCodestreamSource", { data: codec.encode(image) }),
+          { data: codec.encode(image) },
+          // Of the extension.
+          { data: codec.encode(image) },
+        ],
+        defaultCodestreamHeader: header,
+        codestreamHeaders: [header, header],
+        layerHeaders: [nothing("JpxLayerHeader"), {}],
+        defaultLayerHeader: nothing("JpxLayerHeader", {
+          colorSpecifications: [{ method: "enumerated", space: 17 }],
+        }),
+        composition: nothing("JpxCompositionSource", {
+          ...size,
+          instructionSets: [set],
+        }),
+        extensions: [
+          nothing("JpxLayerExtensionSource", {
+            repetitions: 1,
+            codestreamHeaders: [header],
+            groups: [{ layerHeaders: [{}], instructionSets: [set] }],
+          }),
+        ],
+      }),
+    );
+    assert.equal(new codec.JpxFile(written).info.composition.repeats, null);
     const opened = new codec.JpxFile(fixture("presented.jpx"), nothing("JpxFileOptions"));
     opened.instructions(0, nothing("JpxInstructionOptions"));
     opened.decodeLayer(0, inherited("JpxLayerOptions", "IccOptions"));
@@ -123,6 +154,52 @@ await run({
       ["JpxLayerInfo", opened.layer(0)],
       ["JpxFrame<Image>", frames.next().value],
       ["JpxDeparture", new codec.JpxFile(fixture("minor_version.jpx")).departures[0]],
+    ]) {
+      assert.deepEqual(new Set(Object.keys(value)), new Set(optionNames(name)), name);
+    }
+  },
+
+  "a movie has the properties that the declarations offer, and takes them"() {
+    const track = nothing("Mj2WriteTrackOptions");
+    const movie = nothing("Mj2WriteOptions", { timescale: 25 });
+    const video = nothing("Mj2VideoOptions", { ...track, timescale: 25, color: "grayscale" });
+    const audio = nothing("Mj2AudioOptions", {
+      ...track,
+      encoding: "offset_binary",
+      channels: 1,
+      bitsPerSample: 8,
+      sampleRate: 8000,
+    });
+    const writer = new codec.Mj2Writer(movie);
+    assert.equal(writer.addVideoTrack(video), 1);
+    assert.equal(writer.addAudioTrack(audio), 2);
+    const image = { width: 8, height: 8, data: new Uint8Array(64) };
+    const parts = [
+      writer.encodeFrame(1, image, 1, nothing("EncodeOptions")),
+      writer.writeAudio(2, new Uint8Array(1)),
+    ];
+    writer.setEdits(1, [
+      nothing("Mj2EditSource", { duration: 1, content: "empty" }),
+      { duration: 1, content: "media", time: 0 },
+    ]);
+    parts.push(writer.finish());
+    const written = new codec.Mj2Movie(Buffer.concat(parts));
+    const options = inherited("DecodeOptions", "RenderOptions", "IccOptions", "Mj2PictureOptions");
+    assert.equal(written.decode(1, 0, options).width, 8);
+    const { mode: _, ...rendering } = options;
+    assert.equal(written.decodeRgba(1, 0, rendering).width, 8);
+    const fields = new codec.Mj2Movie(fixture("movies/fields.mj2"));
+    const { info } = written;
+    const [described] = fields.info.tracks[0].media.descriptions;
+    for (const [name, value] of [
+      ["Mj2MovieInfo", info],
+      ["Mj2TrackInfo", info.tracks[0]],
+      ["Mj2Edit", info.tracks[0].edits[0]],
+      ["Mj2FrameDescription", described],
+      ["Mj2AudioDescription", info.tracks[1].media.descriptions[0]],
+      ["Mj2OtherDescription", { format: null }],
+      ["Mj2Sample", written.sample(1, 0)],
+      ["Mj2Presented", written.sampleAt(2, 0, 1)],
     ]) {
       assert.deepEqual(new Set(Object.keys(value)), new Set(optionNames(name)), name);
     }

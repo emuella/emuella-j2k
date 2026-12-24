@@ -35,7 +35,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Play a presentation thread that layer extensions add to a JPX file | `compose_jpx_thread`, `JpxLayerExtension`, `JpxCompositingGroup` | [Presentation threads](jpx.md#presentation-threads) |
 | Write a JPX file | `write_jpx`, `write_jpx_into`, `JpxContents`, `JpxCodestreamSource`, `JpxCodestreamGroup`, `JpxCodestreamItem`, `JpxVendorFeature` | [Writing a file](jpx.md#writing-a-file) |
 | Read a Motion JPEG 2000 file: decode its frames and fields, find the one shown at a time, and take its audio samples | `Mj2Movie::read`, `Mj2Track::sample_at`, `Mj2Track::frame`, `Mj2Track::samples_from`, `Mj2Frame::decode`, `Mj2Frame::decode_partial`, `Mj2Frame::decode_rendered_partial`, `Mj2Picture` | [Motion JPEG 2000](motion-jpeg-2000.md); audio is not decoded, and nothing that composes tracks is applied |
-| Write a Motion JPEG 2000 file a frame at a time, of codestreams or images, with uncompressed audio and edit lists | `Mj2Writer::new`, `Mj2Writer::add_video_track`, `Mj2Writer::add_audio_track`, `Mj2Writer::write_frame`, `Mj2Writer::encode_frame`, `Mj2Writer::write_audio`, `Mj2Writer::set_edits`, `Mj2Writer::finish`, `Mj2WriteOptions`, `Mj2VideoOptions`, `Mj2AudioOptions`, `Mj2AudioEncoding`, `Mj2TrackOptions` | [Writing Motion JPEG 2000](motion-jpeg-2000.md#writing) |
+| Write a Motion JPEG 2000 file a frame at a time, of codestreams or images, with uncompressed audio and edit lists | `Mj2Writer::new`, `Mj2Writer::add_video_track`, `Mj2Writer::add_video_track_owned`, `Mj2Writer::add_audio_track`, `Mj2Writer::write_frame`, `Mj2Writer::encode_frame`, `Mj2Writer::write_audio`, `Mj2Writer::set_edits`, `Mj2Writer::finish`, `Mj2WriteOptions`, `Mj2VideoOptions`, `Mj2AudioOptions`, `Mj2AudioEncoding`, `Mj2TrackOptions` | [Writing Motion JPEG 2000](motion-jpeg-2000.md#writing) |
 
 Native `DecodeMode::Components` preserves codestream component meaning.
 Rendered mode applies only admitted colour/palette/channel/alpha projections.
@@ -237,8 +237,10 @@ decoders read: see [HT code-blocks in several
 layers](general-encode.md#ht-code-blocks-in-several-layers).
 
 `GeneralEncodeMarkers::with_part2` takes a `GeneralEncodePart2`: component
-stages or a DC offset for each component, and for each a point transform and a
-deadzone or a trellis. `general_encode_decorrelation` derives an array for a
+stages or a DC offset for each component, and for each a point transform, a
+deadzone or a trellis, a decomposition into sub-bands and a wavelet kernel.
+`GeneralEncodeDecomposition::sub_band_gains` tells the sub-bands, each of which
+needs a step where steps are not derived. `general_encode_decorrelation` derives an array for a
 component stage from an image, and `general_encode_component_depths` tells the
 depths of the components that the stages leave to be coded, by which steps are
 chosen. The codestream is then one of ISO/IEC 15444-2, which few decoders read

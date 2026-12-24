@@ -1,0 +1,61 @@
+film
+Format          Motion JPEG 2000 file, SIZE bytes
+Brands          compatible with ["mjp2"]
+Movie           0.683 s, 410 units of 1/600 s
+Track 1         video, 3 samples, 0.166 s, 4004 units of 1/24000 s
+  Format 0      24 x 18, 3 components, depth 24
+  Edit 0        0.100 s, 60 units of 1/600 s: nothing
+  Edit 1        0.083 s, 50 units of 1/600 s: from 0.041 s of the media (1001 units of 1/24000 s)
+  Edit 2        0.500 s, 300 units of 1/600 s: held at 0.020 s of the media (500 units of 1/24000 s)
+Track 2         audio, 1000 samples, 0.125 s, 1000 units of 1/8000 s, in "eng"
+  Format 0      1 channel of 16 bits in two's complement, 8000 samples a second
+Track 3         audio, 700 samples, 0.063 s, 700 units of 1/11025 s, in "eng", not enabled
+  Format 0      2 channels of 8 bits in offset binary, 11025 samples a second
+
+fields
+Format          Motion JPEG 2000 file, SIZE bytes
+Brands          compatible with ["mjp2"]
+Movie           0.080 s, 2 units of 1/25 s
+Track 1         video, 2 samples, 0.080 s, 2 units of 1/25 s, not of the movie
+  Format 0      24 x 18, 1 component, depth 40, two fields with the bottom one first
+
+palette
+Format          Motion JPEG 2000 file, SIZE bytes
+Brands          compatible with ["mjp2"]
+Movie           0.200 s, 2 units of 1/10 s
+Track 1         video, 2 samples, 0.200 s, 2 units of 1/10 s
+  Format 0      24 x 18, 1 component, depth 32
+
+chroma
+Format          Motion JPEG 2000 file, SIZE bytes
+Brands          compatible with ["mjp2"]
+Movie           0.000 s, 2 units of 1/30000 s
+Track 1         video, 2 samples, 0.000 s, 2 units of 1/30000 s
+  Format 0      24 x 18, 3 components, depth 24
+
+profile
+Format          Motion JPEG 2000 file, SIZE bytes
+Brands          compatible with ["mjp2"]
+Movie           0.200 s, 1 unit of 1/5 s
+Track 1         video, 1 sample, 0.200 s, 1 unit of 1/5 s
+  Format 0      24 x 18, 1 component, depth 40
+
+any-profile
+Format          Motion JPEG 2000 file, SIZE bytes
+Brands          compatible with ["mjp2"]
+Movie           0.200 s, 1 unit of 1/5 s
+Track 1         video, 1 sample, 0.200 s, 1 unit of 1/5 s
+  Format 0      24 x 18, 1 component, depth 40
+
+unread
+Format          Motion JPEG 2000 file, SIZE bytes
+Brands          compatible with ["mjp2"]
+Movie           0.683 s, 410 units of 1/600 s
+Track 1         video, 3 samples, 0.166 s, 4004 units of 1/24000 s
+  Format 0      24 x 18, 3 components, depth 24
+  Edit 0        0.100 s, 60 units of 1/600 s: nothing
+  Edit 1        0.083 s, 50 units of 1/600 s: from 0.041 s of the media (1001 units of 1/24000 s)
+  Edit 2        0.500 s, 300 units of 1/600 s: held at 0.020 s of the media (500 units of 1/24000 s)
+Track 2         other media, 0.125 s, 1000 units of 1/8000 s, in "eng"
+Track 3         other media, 0.063 s, 700 units of 1/11025 s, in "eng", not enabled
+

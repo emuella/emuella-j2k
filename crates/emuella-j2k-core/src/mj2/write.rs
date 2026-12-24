@@ -15,6 +15,7 @@ use crate::file_writer::{Description, check_no_extension, close_box, reserve};
 mod boxes;
 mod frame;
 mod options;
+mod owned;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +23,7 @@ use frame::{Coded, Frame, FrameDescription};
 pub use options::{
     Mj2AudioEncoding, Mj2AudioOptions, Mj2TrackOptions, Mj2VideoOptions, Mj2WriteOptions,
 };
+use owned::KeptOptions;
 
 /// Bytes of a box header with a 32-bit length.
 const BOX_HEADER: usize = 8;
@@ -108,7 +110,7 @@ struct Track<'a> {
 #[derive(Debug)]
 enum Media<'a> {
     Video {
-        options: Box<Mj2VideoOptions<'a>>,
+        options: Box<KeptOptions<'a>>,
         /// What the first frame was, which every other must be.
         frames: Option<FrameDescription>,
     },
@@ -118,15 +120,15 @@ enum Media<'a> {
 impl Track<'_> {
     fn timescale(&self) -> u32 {
         match &self.media {
-            Media::Video { options, .. } => options.timescale,
+            Media::Video { options, .. } => options.get().timescale,
             Media::Audio(options) => options.sample_rate,
         }
     }
 
-    fn options(&self) -> &Mj2TrackOptions {
+    fn options(&self) -> Mj2TrackOptions {
         match &self.media {
-            Media::Video { options, .. } => &options.track,
-            Media::Audio(options) => &options.track,
+            Media::Video { options, .. } => options.get().track,
+            Media::Audio(options) => options.track,
         }
     }
 }
@@ -224,8 +226,25 @@ impl<'a> Mj2Writer<'a> {
     /// frames is checked with the first frame.
     pub fn add_video_track(&mut self, options: &Mj2VideoOptions<'a>) -> Result<u32> {
         options.check()?;
+        self.add_frames(KeptOptions::lent(options))
+    }
+
+    /// Add a track of frames as [`add_video_track`](Self::add_video_track)
+    /// does, with a copy of the ICC profile, palette and channel definitions
+    /// that `options` borrows. The writer may then outlive them: a program that
+    /// keeps it, and has nothing for it to borrow from, uses an
+    /// `Mj2Writer<'static>`. The file is the same either way.
+    ///
+    /// # Errors
+    /// Those of [`add_video_track`](Self::add_video_track).
+    pub fn add_video_track_owned(&mut self, options: &Mj2VideoOptions<'_>) -> Result<u32> {
+        options.check()?;
+        self.add_frames(KeptOptions::copied(options)?)
+    }
+
+    fn add_frames(&mut self, options: KeptOptions<'a>) -> Result<u32> {
         self.add_track(Media::Video {
-            options: Box::new(*options),
+            options: Box::new(options),
             frames: None,
         })
     }
@@ -453,7 +472,7 @@ impl<'a> Mj2Writer<'a> {
             })
     }
 
-    fn check_frame(&self, track: u32, duration: u32) -> Result<Frame<'_, 'a>> {
+    fn check_frame(&self, track: u32, duration: u32) -> Result<Frame<'_>> {
         let index = self.index(track)?;
         let Media::Video { options, frames } = &self.tracks[index].media else {
             return refuse("track", "the track has audio and not frames");
@@ -463,7 +482,7 @@ impl<'a> Mj2Writer<'a> {
             return refuse("duration", "a frame must last for some time");
         }
         Ok(Frame {
-            options,
+            options: options.get(),
             first: frames.as_ref(),
         })
     }

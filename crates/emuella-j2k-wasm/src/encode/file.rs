@@ -2,28 +2,27 @@
 
 use emuella_j2k::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
-    FileFormat, FileImageHeader, FileMetadata, FilePalette, FileWriteOptions, GridResolution,
-    ResolutionInfo, SampleFormat,
+    FileFormat, FileImageHeader, FileMetadata, FilePalette, FileWriteOptions, ResolutionInfo,
+    SampleFormat,
 };
-use js_sys::JsString;
 use wasm_bindgen::prelude::*;
 
 use crate::errors::{invalid, resource_limit};
-use crate::fields::{Fields, choose, list, narrow, narrow_signed, reserve};
-use crate::input;
+use crate::fields::{Fields, choose, list, narrow, narrow_signed};
 use crate::options::MAX_COMPONENTS;
+use crate::values::{bytes, format, resolution, text, uuid};
 
 /// The most entries of any list here. The facade bounds each list itself.
 const MAX_ENTRIES: u32 = 65_536;
 
-enum Color {
+pub(super) enum Color {
     Enumerated(FileColor<'static>),
     Restricted(Vec<u8>),
     Any(Vec<u8>),
 }
 
 impl Color {
-    fn read(fields: &Fields) -> Result<Self, JsValue> {
+    pub(super) fn read(fields: &Fields) -> Result<Self, JsValue> {
         let color = fields.get_required("color")?;
         let path = fields.path("color");
         if color.is_string() {
@@ -50,7 +49,7 @@ impl Color {
         })
     }
 
-    fn describe(&self) -> FileColor<'_> {
+    pub(super) fn describe(&self) -> FileColor<'_> {
         match self {
             Self::Enumerated(color) => *color,
             Self::Restricted(profile) => FileColor::RestrictedIccProfile(profile),
@@ -59,17 +58,25 @@ impl Color {
     }
 }
 
-fn bytes(fields: &Fields, name: &str) -> Result<Vec<u8>, JsValue> {
-    input::copy(&fields.path(name), &fields.get_required(name)?)
-}
-
-struct Palette {
+pub(super) struct Palette {
     columns: Vec<SampleFormat>,
     values: Vec<i64>,
     mapping: Vec<FileChannelSource>,
 }
 
 impl Palette {
+    /// The `palette` of a file or of a track.
+    pub(super) fn of(fields: &Fields) -> Result<Option<Self>, JsValue> {
+        fields
+            .object("palette", &["columns", "entries", "mapping"])?
+            .map(|palette| Self::read(&palette))
+            .transpose()
+    }
+
+    pub(super) fn describe(&self) -> FilePalette<'_> {
+        FilePalette::new(&self.columns, &self.values, &self.mapping)
+    }
+
     fn read(fields: &Fields) -> Result<Self, JsValue> {
         let columns = formats(fields, "columns")?;
         let mut values = Vec::new();
@@ -120,20 +127,14 @@ impl Palette {
 /// Precisions and signs, of which the facade ignores the byte order.
 fn formats(fields: &Fields, name: &str) -> Result<Vec<SampleFormat>, JsValue> {
     let value = fields.get_required(name)?;
-    list(
-        &fields.path(name),
-        &value,
-        MAX_COMPONENTS,
-        |path, format| {
-            let format =
-                Fields::read_required(&path.to_string(), format, &[&["precision", "signed"]])?;
-            Ok(SampleFormat {
-                bits_per_sample: format.required("precision")?,
-                signed: format.flag("signed")?,
-                byte_order: None,
-            })
-        },
-    )
+    list(&fields.path(name), &value, MAX_COMPONENTS, |path, value| {
+        let (bits_per_sample, signed) = format(path, value)?;
+        Ok(SampleFormat {
+            bits_per_sample,
+            signed,
+            byte_order: None,
+        })
+    })
 }
 
 enum Metadata {
@@ -190,65 +191,6 @@ impl Metadata {
     }
 }
 
-fn uuid(path: &str, value: &JsValue) -> Result<[u8; 16], JsValue> {
-    input::copy(path, value)?
-        .as_slice()
-        .try_into()
-        .map_err(|_| invalid(&format!("{path} must have 16 bytes")))
-}
-
-/// A string as UTF-8, whose storage may be refused.
-fn text(fields: &Fields, name: &str) -> Result<String, JsValue> {
-    let value = fields.get_required(name)?;
-    let path = fields.path(name);
-    if !value.is_string() {
-        return Err(invalid(&format!("{path} must be a string")));
-    }
-    let value = value.unchecked_ref::<JsString>();
-    let mut units = Vec::new();
-    reserve(&mut units, value.length() as usize)?;
-    units.extend((0..value.length()).map(|index| value.char_code_at(index) as u16));
-    let mut text = String::new();
-    // A UTF-16 code unit takes at most three bytes of UTF-8.
-    text.try_reserve_exact(units.len().saturating_mul(3))
-        .map_err(|_| resource_limit("the module has no memory for a copy of the options"))?;
-    for character in char::decode_utf16(units) {
-        text.push(character.map_err(|_| invalid(&format!("{path} has half of a surrogate pair")))?);
-    }
-    Ok(text)
-}
-
-/// Read a grid resolution, as `Decoder.info` gives it.
-fn resolution(fields: &Fields, name: &str) -> Result<Option<GridResolution>, JsValue> {
-    let Some(grid) = fields.object(
-        name,
-        &[
-            "verticalNumerator",
-            "verticalDenominator",
-            "verticalExponent",
-            "horizontalNumerator",
-            "horizontalDenominator",
-            "horizontalExponent",
-        ],
-    )?
-    else {
-        return Ok(None);
-    };
-    let exponent = |name: &str| narrow_signed(grid.path(name), &grid.get_required(name)?);
-    Ok(Some(GridResolution::new(
-        (
-            grid.required("verticalNumerator")?,
-            grid.required("verticalDenominator")?,
-            exponent("verticalExponent")?,
-        ),
-        (
-            grid.required("horizontalNumerator")?,
-            grid.required("horizontalDenominator")?,
-            exponent("horizontalExponent")?,
-        ),
-    )))
-}
-
 fn channel(path: &str, value: &JsValue) -> Result<FileChannelDefinition, JsValue> {
     let fields = Fields::read_required(path, value, &[&["channel", "kind", "association"]])?;
     let kind = fields.required_choice(
@@ -278,6 +220,21 @@ fn channel(path: &str, value: &JsValue) -> Result<FileChannelDefinition, JsValue
         kind,
         association,
     ))
+}
+
+/// The `channels` of a file or of a track.
+pub(super) fn channels(fields: &Fields) -> Result<Vec<FileChannelDefinition>, JsValue> {
+    let channels = fields.list("channels", MAX_ENTRIES, |path, value| {
+        channel(&path.to_string(), value)
+    })?;
+    Ok(channels.unwrap_or_default())
+}
+
+/// The two resolutions of a file or of a track.
+pub(super) fn resolutions(fields: &Fields) -> Result<Option<ResolutionInfo>, JsValue> {
+    let capture = resolution(fields, "captureResolution")?;
+    let display = resolution(fields, "displayResolution")?;
+    Ok((capture.is_some() || display.is_some()).then(|| ResolutionInfo::new(capture, display)))
 }
 
 struct Header {
@@ -314,8 +271,6 @@ impl File {
                 "header",
             ]],
         )?;
-        let capture = resolution(&fields, "captureResolution")?;
-        let display = resolution(&fields, "displayResolution")?;
         Ok(Self {
             format: fields.choice(
                 "format",
@@ -323,17 +278,9 @@ impl File {
                 FileFormat::Jp2,
             )?,
             color: Color::read(&fields)?,
-            palette: fields
-                .object("palette", &["columns", "entries", "mapping"])?
-                .map(|palette| Palette::read(&palette))
-                .transpose()?,
-            channels: fields
-                .list("channels", MAX_ENTRIES, |path, value| {
-                    channel(&path.to_string(), value)
-                })?
-                .unwrap_or_default(),
-            resolution: (capture.is_some() || display.is_some())
-                .then(|| ResolutionInfo::new(capture, display)),
+            palette: Palette::of(&fields)?,
+            channels: channels(&fields)?,
+            resolution: resolutions(&fields)?,
             metadata: fields
                 .list("metadata", MAX_ENTRIES, |path, value| {
                     Metadata::read(&path.to_string(), value)
@@ -359,11 +306,7 @@ impl File {
             .with_channels(&self.channels)
             .with_metadata(&metadata);
         if let Some(palette) = &self.palette {
-            options = options.with_palette(FilePalette::new(
-                &palette.columns,
-                &palette.values,
-                &palette.mapping,
-            ));
+            options = options.with_palette(palette.describe());
         }
         if let Some(resolution) = self.resolution {
             options = options.with_resolution(resolution);

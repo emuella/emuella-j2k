@@ -88,6 +88,37 @@ impl Source {
     pub(crate) fn samples(&self, plane: &Plane) -> &[u8] {
         &self.data[plane.offset..]
     }
+
+    /// What is known of the picture of a codestream that is there already:
+    /// nothing that the codestream does not say.
+    pub(crate) fn unknown() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            kind: Kind::Component,
+            opacity: false,
+            space: Space::Srgb,
+            palette: None,
+            planes: Vec::new(),
+            data: Vec::new(),
+        }
+    }
+
+    /// How many channels it has with so many components.
+    pub(crate) fn channels(&self, components: usize) -> usize {
+        self.palette
+            .as_ref()
+            .map_or(components, |palette| palette.columns.len())
+    }
+
+    /// The same without its planes, once they have been encoded.
+    pub(crate) fn without_planes(self) -> Self {
+        Self {
+            planes: Vec::new(),
+            data: Vec::new(),
+            ..self
+        }
+    }
 }
 
 /// Read a picture of any format here.

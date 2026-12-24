@@ -248,6 +248,159 @@ threads may share a file, and also an iterator: each picture then goes to one of
 them. Every request reads the boxes again within the same limits, which takes
 time in proportion to their number.
 
+### Writing a JPX file
+
+`write_jpx(contents)` returns the file that a `JpxContents` describes, as `bytes`.
+The codestreams come from `Encoder.encode` or from anywhere else, Part 2
+included, and are kept as they are. A list of them and a colour are enough:
+
+```python
+srgb = {"method": "enumerated", "space": 16}
+file = emuella_j2k.write_jpx(
+    emuella_j2k.JpxContents(
+        [first, second],
+        srgb,
+        composition={
+            "width": 640,
+            "height": 480,
+            "repeats": None,                    # for ever; 0, and no key, are once
+            "instruction_sets": [
+                {
+                    "tick": 1,                  # milliseconds
+                    "instructions": [{"life": 40}, {"life": 60}],
+                }
+            ],
+        },
+        metadata=[{"place": ("file",), "type": b"xml ", "box": ("contents", xml)}],
+    )
+)
+```
+
+| Parameter | What it takes |
+|---|---|
+| `codestreams` | `bytes` for each codestream, or `(bytes, lengths)` to write it in pieces |
+| `color` | The colour of every layer without another, as a dictionary of `color_specifications` |
+| `codestream_groups` | Lists of codestreams, and of such lists, at most 32 in one another |
+| `piece_order` | `(codestream, piece)` for each piece, in the order to write them |
+| `default_codestream_header`, `codestream_headers` | What `codestream(index)` gives, for all and for each |
+| `default_layer_header`, `layer_headers` | What `layer(index)` gives, for all and for each |
+| `composition` | `width`, `height`, `repeats`, and `instruction_sets` of `repeats`, `tick` and the `instructions` that `instructions(set)` gives |
+| `extensions` | `repetitions`, `frames`, `start`, `codestream_headers`, and `groups` of `layer_headers` and `instruction_sets` |
+| `metadata` | What `metadata()` gives |
+| `stated_features`, `vendor_features` | Numbers of features, and `(id, display)` for each of a vendor |
+| `baseline` | Whether to state that the file is of the JPX baseline |
+
+[Writing a file](jpx.md#writing-a-file) says what the library fills in and what it
+refuses. The dictionaries have the keys that reading gives, so those of one file
+can go into another. A key that is absent or `None` leaves the box out, or takes
+the default of the facade. The keys `offset`, `length` and `fragments` of a
+codestream and `codestreams` of a layer say where a file has them, and are not
+used. For sets, `instructions` is the list and not the number that `info` gives,
+and an instruction whose `life` is `None` waits for the user.
+
+A key that the library does not know, a name that is not one of its names and a
+value beside a choice that leaves it unused raise `InvalidArgumentError`, and a
+value of another type raises `TypeError`. A description that breaks a rule of the
+file raises one of the library's errors, and there is no file then. All lists
+together have at most 1,048,576 entries, each counted as often as it is named.
+
+A `JpxContents` copies the dictionaries and lists, and holds the `bytes` of the
+codestreams. It cannot be changed, and threads may write the same one at once.
+Writing runs without the global interpreter lock.
+
+## Motion JPEG 2000 files
+
+`Mj2Movie(source, *, max_file_bytes=None)` reads a
+[Motion JPEG 2000 file](motion-jpeg-2000.md), which is any whose File Type box
+lists `mjp2`. `source` is the `bytes` of a file, a path, or a binary file object
+with `seek`, `tell` and `read`. A path or file object is read whole, once, and
+`max_file_bytes` limits its length, by default to 256 MiB. Opening decodes no
+frame.
+
+```python
+movie = emuella_j2k.Mj2Movie("film.mj2")
+for number in movie.info["tracks"]:
+    track = movie.track(number)
+    print(track["media"], track["language"], track["sample_count"])
+
+frame = movie.decode(1, 0)                      # the first frame, a DecodedImage
+shown = movie.sample_at(1, 90, 30)              # what is shown after three seconds
+if shown:
+    frame = movie.decode(1, shown["sample"]["index"], mode="rendered")
+```
+
+| | Gives |
+|---|---|
+| `info` | `compatible_brands`, `timescale`, `duration`, `creation_time`, `modification_time`, `rate`, `volume`, `matrix`, and the numbers of the `tracks` |
+| `track(id)` | Its `media`, `"video"`, `"audio"` or `"other"`, its times, language, layer, size and place in the movie, its `edits`, the `descriptions` of its samples, and `sample_count` |
+| `sample(track, index)` | The `offset` and `length` of a sample, its `description`, `decode_time`, `composition_time` and `duration` |
+| `sample_data(track, first, count=1)` | The bytes of samples, one after another: values of audio as they are in the file, or the boxes of a frame |
+| `sample_at(track, time, timescale)` | What the track shows `time / timescale` seconds after the movie starts, [through its edits](motion-jpeg-2000.md#time): the `sample`, the `media_time` within the track and the number of the `edit`. `None` where it shows nothing |
+| `decode(track, index)` | A frame, as `Decoder.decode` gives an image and with the same arguments |
+
+Keys and values have the form that [those of JPX files](#jpx-files) have. A
+`matrix` is `(a, b, c, d, tx, ty)`, a language is a `str`, and an edit is a
+`duration` with a `content` of `("empty",)`, `("media", time)` or
+`("dwell", time)`. Numbers that the file has in fixed point stay as they are.
+
+A frame can have two fields. `decode` takes `picture`: `"frame"`, the default,
+puts them together, `"first_field"` and `"second_field"` are in the order of the
+file, and `"top_field"` and `"bottom_field"` are by their lines.
+
+Samples of a file may share their bytes, so `sample_data` refuses to return more
+bytes than the whole file has. Each request reads the boxes again, and holds the
+global interpreter lock only to make what it returns, so threads may share a
+movie.
+
+### Writing a Motion JPEG 2000 file
+
+`Mj2Writer(file, timescale)` writes a file one frame at a time and holds none of
+them. `file` is a path, or a binary file object with `write`, which is never
+sought. `timescale` is the units per second of the movie's durations, and each
+track has its own.
+
+```python
+encoder = emuella_j2k.Encoder()
+with emuella_j2k.Mj2Writer("film.mj2", 600) as film:
+    video = film.add_video_track(24, emuella_j2k.FileOptions("srgb"))
+    audio = film.add_audio_track("twos_complement", 2, 16, 48000)
+    for picture, sound in source:
+        film.encode_frame(video, picture, encoder, 1)    # one 24th of a second
+        film.write_audio(audio, sound)
+```
+
+| Method | What it does |
+|---|---|
+| `add_video_track(timescale, file, ...)` | Adds a track of frames and returns its number. `file` is the `FileOptions` of a JP2 file without a header or metadata. The keyword arguments have the names and values that `track` and its `descriptions` give, and `display_size` is their `(width, height)` |
+| `add_audio_track(encoding, channels, bits_per_sample, sample_rate, ...)` | Adds a track of audio, `"offset_binary"` or `"twos_complement"` |
+| `encode_frame(track, image, encoder, duration, ...)` | Encodes an image, with the arguments of `Encoder.encode`, and adds it. An image for a track of two fields is the whole frame |
+| `write_frame(track, codestreams, duration)` | Adds a frame that is encoded: the `bytes` of a codestream, or a list of those of its two fields |
+| `write_audio(track, samples)` | Adds audio as it is. The file has a table entry for each call, so give many samples at once |
+| `set_edits(track, edits)` | Sets the edits, in the form that `track` gives them |
+| `finish()` | Writes the description of the movie, without which there is none |
+| `discard()` | Gives up a file that is not finished |
+
+A `with` block finishes the file, or discards it after an exception.
+
+- **A path** has its file when `finish` returns, and until then keeps any that it
+  had. The frames go to a temporary file in the same folder, whose name starts
+  with `.emuella-j2k-`. It is removed when the file is discarded, when a write
+  fails and when an unfinished writer is deleted; a process that is killed leaves
+  it. `finish` has the system store the file before it gets its name, and raises
+  the `OSError` where that fails. A link stays, and the file that it leads to is
+  replaced, or made where there is none. A device or a pipe is written directly.
+- **A file object** gets at most 1 MiB in each call of `write`, which returns how
+  many bytes it took. The writer does not flush or close it, and cannot take back
+  what it has written when the file is discarded.
+
+A refused call and a cancelled `encode_frame` write nothing and change nothing, so
+the file can go on. A write that fails raises its own exception: an `OSError` of a
+path, or whatever the file object raised. The file is then incomplete, and every
+later call but `discard` raises `InvalidArgumentError`. A second thread that calls
+a writer at the same time, or a `write` that calls the writer it is writing for,
+gets that error too and does not wait. Encoding and writing to a path run without
+the global interpreter lock.
+
 ## Encoding
 
 `Encoder` holds how to encode images, `encode` returns a raw codestream and
@@ -458,16 +611,21 @@ Wrong Python types, such as a `str` input or a region of three values, raise
 `TypeError` or `ValueError` before reaching the facade, and an integer that no
 such parameter could hold raises `OverflowError`.
 
+A write of an [`Mj2Writer`](#writing-a-motion-jpeg-2000-file) that fails raises
+the `OSError` of the system or the exception of the file object, not a `J2kError`.
+
 ## Boundaries
 
 The binding offers no caller-owned output or allocation callbacks. `Decoder`
 holds the whole input in memory and cannot be cancelled.
 
 `Encoder` takes whole arrays and returns whole `bytes`: it neither reads an
-image nor writes to a path or file object in parts. It writes raw codestreams,
-JP2 and JPH files, but no JPX. Motion JPEG 2000 is neither read nor written.
-[JPX and Motion JPEG 2000 in the adapters](adapters.md) says what is to come. Of the facade's older
-encoders of fixed profiles, `Htj2kCodec` alone calls any.
+image nor writes to a path or file object in parts. It writes raw codestreams, JP2
+and JPH files. `write_jpx` returns a whole file too. `Mj2Writer` alone writes to a
+path or file object, a frame at a time, and `Mj2Movie` holds a whole file.
+[JPX and Motion JPEG 2000 in the adapters](adapters.md) says what the binding
+leaves out. Of the facade's older encoders of fixed profiles, `Htj2kCodec` alone
+calls any.
 
 ## numpy
 
@@ -522,7 +680,18 @@ the text broken in each way that the reader knows, and the facade's answers in
 `jpx.json`. The tests require equal descriptions, codestreams, layers and
 pictures, and the same refusals, one after some pictures included. Others share a
 file and an iterator between threads, keep the limits, cut files short and change
-their bytes.
+their bytes. For writing, they describe those files again, by hand and from what
+reading gives, and require the same bytes.
+
+For Motion JPEG 2000, the example writes the files of the C ABI tests and the
+facade's answers in `mj2.json`: the movie, every track and sample, what is shown
+at a row of times, and each picture of each frame, whole and in part. The tests
+require the same, and make the calls that `mj2.json` lists to write the same bytes
+to a file object and to a path. Others cut files short and change their bytes,
+refuse every kind of argument, stop a frame, let two threads use one writer, and
+make a file object take parts, fail, answer nonsense or call its writer. After
+each way that a file can end, the folder of its path must hold the finished file,
+or what it held before.
 
 The script fails if the interpreter has no numpy, and skips no comparison. Set
 `PYTHON` to choose the interpreter; the

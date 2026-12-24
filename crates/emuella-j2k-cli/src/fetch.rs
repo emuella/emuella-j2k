@@ -340,8 +340,11 @@ fn check_pictures(
 }
 
 fn picture_of(bytes: &[u8], request: &Request) -> Result<(emuella_j2k_core::Image, bool), String> {
-    decode::decode_image(bytes, &request.decode.source)
-        .map_err(|error| format!("cannot decode what was fetched: {error}"))
+    let source = &request.decode.source;
+    decode::decode_image(bytes, source).map_err(|error| {
+        let error = decode::explained(&error, bytes, source);
+        format!("cannot decode what was fetched: {error}")
+    })
 }
 
 /// The options of a decode that takes only a part.
@@ -556,7 +559,9 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
     // Without a picture nothing uses its name.
     let output = picture.clone().unwrap_or_else(|| "none.png".into());
     passed.extend(["--".into(), url.as_str().into(), output.into()]);
-    let decode = decode::parse(passed)?.ok_or("fetch has no such request")?;
+    let Some(decode::Command::Pictures(decode)) = decode::parse(passed)? else {
+        return Err("fetch has no such request".to_owned());
+    };
 
     let mut client = ClientOptions::default();
     client.form = form.unwrap_or(client.form);

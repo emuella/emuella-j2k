@@ -1,6 +1,6 @@
 //! The WebAssembly package of `emuella-j2k`: inspection, decoding and encoding
-//! of raw J2K and HTJ2K codestreams and of JP2 and JPH files, and reading of JPX
-//! files, for JavaScript.
+//! of raw J2K and HTJ2K codestreams and of JP2 and JPH files, and reading and
+//! writing of JPX and Motion JPEG 2000 files, for JavaScript.
 //!
 //! Every operation calls the public facade, so samples, descriptions and
 //! refusals are the facade's. This crate owns only their JavaScript form:
@@ -14,9 +14,11 @@ mod fields;
 mod guard;
 mod input;
 mod jpx;
+mod mj2;
 mod options;
 mod output;
 mod samples;
+mod values;
 
 use emuella_j2k::{
     InspectOptions, Metadata, UnsupportedFeature, decode, decode_component_info, decode_partial,

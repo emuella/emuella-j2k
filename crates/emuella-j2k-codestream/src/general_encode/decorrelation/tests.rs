@@ -14,6 +14,7 @@ const NONE: GeneralEncodePart2<'static> = GeneralEncodePart2 {
     dc_offsets: None,
     components: &[],
     component_stages: &[],
+    bypass_start: None,
 };
 
 fn derive(

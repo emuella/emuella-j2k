@@ -99,8 +99,8 @@ the facade's general encoder and file writer. Later amendments admit
 [cancellation](#cancellation),
 [JP2 and JPH files read on demand](#files-read-on-demand),
 [any ICC profile](#icc-options), [metadata](#metadata),
-[more encoding parameters](#cinema-profiles-and-regions-of-interest) and
-[JPX files](#jpx-files). Direct
+[more encoding parameters](#cinema-profiles-and-regions-of-interest),
+[JPX files](#jpx-files) and [Motion JPEG 2000 files](#motion-jpeg-2000-files). Direct
 decode into foreign storage, asynchronous work and custom allocators are later additive decisions.
 The C ABI must not describe an input as supported merely because the Rust
 inspector can parse it.
@@ -441,8 +441,101 @@ only after success. The state holds one picture and the layers that a later one
 uses again, within the limits of `JpxFrameLimits`.
 
 No JPX operation of the facade can be cancelled or gives part of a layer, so no
-function takes a cancellation handle, a region or a reduction. Writing JPX files
-is outside this amendment.
+function takes a cancellation handle, a region or a reduction.
+
+## Writing JPX files
+
+This amendment authorises writing [JPX files](jpx.md#writing-a-file) with one
+function, `emuella_j2k_jpx_write`, over the facade's `write_jpx`. What a file is to
+have is an `EmuellaJ2kJpxContentsV0`, which names a list for each list of the
+facade's `JpxContents`. Every default and rule is the facade's: it completes the
+description, checks it against the codestreams and reads the finished file back.
+
+The function borrows the caller's arrays by the rules of
+[encoding](#encoding), with the same operation in the same place, and adds none.
+The headers of codestreams and layers, and extensions and instructions, are arrays
+whose stride is the `struct_size` of the first. A colour, an instruction set and a
+metadata box need lists beside the structure that reading fills in, so an element
+of theirs has a fixed layout, and points to that structure and to the lists. A
+caller can therefore give back what it was given. Bytes, which are those of codestreams, profiles, palettes and boxes, are
+borrowed for the call and not copied by the adapter.
+
+These are the adapter's own:
+
+- **One bound for all lists.** An entry counts each time that something names the
+  list it is in, and a description has at most
+  `EMUELLA_J2K_JPX_WRITE_MAX_ENTRIES` of them. The count is taken before a list is
+  read, so a short description that names a long list many times is refused, not
+  copied. The bytes that lists name have no such bound: the file is as long as all
+  of them, each time that they are named, and that is the caller's to limit.
+- **Groups of codestreams** are a list in which an entry names the one that it is
+  in, which comes before it. There is thus no circle and no recursion over foreign
+  pointers. Groups are at most 32 deep.
+- **Values that a file cannot have**, such as `EMUELLA_J2K_JPX_OTHER`, an unknown
+  number, and a value beside a choice that leaves it unused are
+  `INVALID_ARGUMENT`.
+
+A success publishes the existing encoded bytes, which are whole and independent of
+the description. Until then the output is null, and nothing of a file that is
+refused can be had. The call holds no state, so concurrent calls may share a
+description. A panic is contained. The facade cannot stop this operation, so
+there is no cancellation.
+
+## Motion JPEG 2000 files
+
+This amendment authorises reading [Motion JPEG 2000 files](motion-jpeg-2000.md)
+with one nominal handle, under the names of the
+[adapter page](adapters.md#motion-jpeg-2000). The adapter calls only the facade's
+`Mj2Movie::read` and the accessors and decodes of what it returns. Every rule,
+limit and refusal is the facade's.
+
+`emuella_j2k_mj2_movie_create_positioned` reads the whole source with one call,
+once its length is known to be within the file-size ceiling, into storage that is
+reserved fallibly. The source, its context and its callback are not used after
+that. The handle keeps the bytes, and reads the boxes of the movie again for each
+call, for the reason that a [JPX file](#jpx-files) does. It needs no lock either:
+the handle is immutable, and any number of calls may use it at once.
+
+A track is named by its number in the file, and everything else by its place in a
+list. The structures and the lists beside them follow the rules of JPX files: a
+range that a list does not have is `INVALID_ARGUMENT` and writes nothing, and a
+list may be asked for in parts, since a small file can say that it has a great
+many samples. The data of samples cross by the existing bounded copy, as they are
+in the file, whole or not at all. That is how audio is read: no function decodes
+it.
+
+A decode takes the request of a [JP2 file](#jp2-and-jph-admission) and gives the
+existing image, which is independent of the handle. The facade cannot stop it, so
+it takes no cancellation handle.
+
+## Writing Motion JPEG 2000 files
+
+This amendment authorises writing [Motion JPEG 2000
+files](motion-jpeg-2000.md#writing) with a second handle, over the facade's
+`Mj2Writer`. It holds the description of the tracks and the place, length and
+duration of each sample, never a frame.
+
+Each function that appends to the file takes an `EmuellaJ2kWriterV0` for that call
+alone, and passes it what the facade appended, by the rules of [writer
+callbacks](#writer-callbacks). The facade never goes back in the file, so offsets
+only rise, from call to call as in one call. The inputs are borrowed for the call
+by the rules of [encoding](#encoding), with the same operation in the same place.
+
+- **A refusal changes nothing.** The facade leaves its writer as it was where a
+  call fails, and the adapter passes nothing on until the call has succeeded. This
+  holds of a frame that does not encode and of one that is cancelled. The caller
+  may go on.
+- **A callback that fails ends the file.** Nobody knows then what the caller's
+  file has, so the handle permits only destruction, and so it does after a panic.
+  Every later call says so with `INVALID_ARGUMENT`.
+- **One call at a time.** A lock is held only to take the file out of its handle
+  and to put it back, not while the call encodes or the callback runs. A call that
+  finds the file taken is refused with `INVALID_ARGUMENT` and does not wait, since
+  the caller of that call may be the callback of the other. Between calls the
+  handle may move between threads.
+- **Nothing is written by destruction.** A file is whole when
+  `emuella_j2k_mj2_writer_finish` has succeeded, and only then. What the callback
+  took before that is the caller's to discard.
 
 ## Boundary and dependency direction
 
@@ -524,7 +617,7 @@ The initial handle rules are:
 
 | Value | Owner | Lifetime and release |
 |---|---|---|
-| Source context | Consumer | Must remain valid and immutable in identity until every decoder using it is destroyed and all calls have returned; a container decoder made in memory, a metadata handle and a JPX file use it only while they are created; Rust never releases it |
+| Source context | Consumer | Must remain valid and immutable in identity until every decoder using it is destroyed and all calls have returned; a container decoder made in memory, a metadata handle, a JPX file and a Motion JPEG 2000 file use it only while they are created; Rust never releases it |
 | Decoder | Rust library | Created through the ABI and destroyed exactly once after its operations have quiesced |
 | Workspace | Rust library | Created through the ABI; exclusively borrowed by one active call and destroyed exactly once when idle |
 | Image | Rust library | Immutable after publication; destroyed exactly once after all borrowed observations and copies finish |
@@ -533,9 +626,11 @@ The initial handle rules are:
 | File metadata | Rust library | Immutable after publication; destroyed exactly once after all copies finish |
 | JPX file | Rust library | Immutable after publication; destroyed exactly once after all calls on it have returned, before or after the frames, images and bytes that came from it |
 | JPX frames | Rust library | Created through the ABI; every call on it takes its lock; destroyed exactly once after all calls on it have returned |
+| Motion JPEG 2000 file that was opened | Rust library | Immutable after publication; destroyed exactly once after all calls on it have returned, before or after the images that came from it |
+| Motion JPEG 2000 file that is being written | Rust library | Created through the ABI; used by one call at a time; destroyed exactly once after that call has returned, whether the file is finished or not |
 | Cancellation flag | Rust library | Created through the ABI; may be set, cleared and read from any thread, and destroyed exactly once after every call that it was given to has returned |
 | Destination buffer | Consumer | Valid and exclusively writable for the complete synchronous copy call |
-| Encoder input | Consumer | Every structure, plane and array that an encode or wrap call names stays valid and unwritten until that call returns; Rust keeps no pointer to it |
+| Encoder input | Consumer | Every structure, plane and array that an encode, wrap, JPX write or Motion JPEG 2000 write call names stays valid and unwritten until that call returns; Rust keeps no pointer to it |
 | Writer context | Consumer | Used only by the callback, during the call that names it; Rust never releases it |
 
 A null handle passed to a destroy operation is a no-op. Reusing a non-null
@@ -593,9 +688,11 @@ interrupt it.
 ## Writer callbacks
 
 `emuella_j2k_encoded_write` passes encoded bytes to a consumer's callback, on
-the calling thread and one piece after another. Each piece has the offset of its
-first byte, starting at zero and without gaps, and at least one and at most
-`max_piece_bytes` bytes. The callback must take the whole piece or return a
+the calling thread and one piece after another, and so do the functions that
+[write a Motion JPEG 2000 file](#writing-motion-jpeg-2000-files). Each piece has
+the offset of its first byte, starting at zero and without gaps, and at least one
+and at most `max_piece_bytes` bytes. For a Motion JPEG 2000 file the offsets go on
+from one call to the next. The callback must take the whole piece or return a
 non-zero status; a short write is not representable.
 
 During the call the consumer guarantees that:
@@ -607,7 +704,9 @@ During the call the consumer guarantees that:
 - it does not destroy the handle that is being written.
 
 It may otherwise use the library, the handle that is being written included,
-because no lock is held and the handle does not change. The rules for C++
+because no lock is held and the handle does not change. Of a Motion JPEG 2000 file
+that is being written the handle does change, so a call with it is refused until
+the call that the callback serves has returned. The rules for C++
 exceptions are those of source callbacks. A failure is reported as `WRITER_IO`
 with the callback's status and the offset of the refused piece in the
 diagnostic.
@@ -623,12 +722,15 @@ handle, not inferred from C pointer constness:
   threads while idle;
 - an image, encoded bytes and an error are immutable and may be observed
   concurrently;
-- an encode holds no state between calls, so concurrent encodes may share their
-  input, which each only reads; its worker threads end their use of that input
-  before it returns;
+- an encode or a JPX write holds no state between calls, so concurrent ones may
+  share their input, which each only reads; worker threads end their use of that
+  input before the call returns;
 - a JPX file is immutable and may serve concurrent calls;
 - calls on one JPX frames handle run one after another, whichever threads make
   them;
+- a Motion JPEG 2000 file that was opened is immutable and may serve concurrent
+  calls, and one that is being written serves one call at a time, refuses another
+  meanwhile and may move between threads;
 - a writer callback runs on the calling thread;
 - a cancellation flag is atomic, and any thread may request, reset or observe it
   during any call;
@@ -854,6 +956,23 @@ has and has not, copies that do not fit, the limits against the facade's, the
 options, the single read of the source, pictures after the file is destroyed,
 presentations taken by turns, concurrent calls on both handles and panic
 containment.
+For writing JPX files, Rust and native C11/C++17 tests describe the
+project-authored files again, by hand and from what reading them gives, and
+require the facade's bytes. Rust tests also require the facade's own refusals,
+and cover values that mean nothing, null and misaligned lists, larger structures
+of later versions, the bound over all lists, the depth of groups, concurrent
+calls on one description, and bytes that outlive it.
+For Motion JPEG 2000 files, one text again says what the facade gives for a file:
+every description, edit, sample, byte of data, sample at a time, picture and
+refusal. Rust and native C11/C++17 tests write it from ABI calls alone for
+project-authored files. Rust tests also require it of damaged files, and cover
+ranges, copies that do not fit, limits, the single read of the source, concurrent
+calls and panic containment. For writing them, those tests describe the same films
+through the ABI and require the facade's bytes, whatever the size of a piece. Rust
+tests also cover every choice of fields and graphics mode, refusals and
+cancellation that leave the file as it was, a callback that fails at each piece or
+calls the library again, a panic, a busy handle, and a handle that moves between
+threads.
 Compile-fail Rust consumer tests independently require unsafe calls for each
 pointer-dependent export, with safe version queries as positive controls. The
 reversible-MCT regional regression also checks exact one-plane output through

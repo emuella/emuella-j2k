@@ -7,9 +7,9 @@
 //! parameters, the layout of arrays and typed exceptions. It adds no codec
 //! behaviour.
 
-mod file;
-mod parameters;
-mod samples;
+pub(crate) mod file;
+pub(crate) mod parameters;
+pub(crate) mod samples;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,7 +76,7 @@ impl CancelFlag {
 /// and the limits on threads and storage. It holds no state between encodes,
 /// so several threads may share one.
 #[pyclass(frozen, module = "emuella_j2k")]
-struct Encoder {
+pub(crate) struct Encoder {
     options: GeneralEncodeOptions,
     quantization: Quantization,
     guard_bits: Option<u8>,
@@ -151,6 +151,37 @@ impl Encoder {
         self.call(py, picture, None, general_encode_requirements)
     }
 
+    /// Refuse an image that cannot be encoded within the limits, before any of
+    /// its samples is copied. The image is encoded whole, or as `two_fields`, of
+    /// which the first has half of its lines and any odd one.
+    pub(crate) fn check(
+        &self,
+        py: Python<'_>,
+        picture: &Picture<'_>,
+        two_fields: bool,
+    ) -> PyResult<()> {
+        picture.check_shapes()?;
+        let needs = self.call(py, picture, None, |image, options, markers| {
+            let mut image = *image;
+            if two_fields {
+                image.height = image.height.div_ceil(2);
+            }
+            general_encode_requirements(&image, options, markers)
+        })?;
+        if needs.working_bytes > self.limits.max_working_bytes {
+            // The facade's own refusal.
+            return Err(codec_error(
+                py,
+                CodecError::LimitExceeded {
+                    limit: "max_working_bytes",
+                    requested: needs.working_bytes,
+                    maximum: self.limits.max_working_bytes,
+                },
+            ));
+        }
+        Ok(())
+    }
+
     /// Encode an image with `code`, on a copy of its samples.
     fn coded<'py>(
         &self,
@@ -165,27 +196,34 @@ impl Encoder {
         ) -> Result<Vec<u8>, CodecError>
         + Send,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let needs = self.requirements_of(py, picture)?;
-        if needs.working_bytes > self.limits.max_working_bytes {
-            // The facade's own refusal, before the samples are copied.
-            return Err(codec_error(
-                py,
-                CodecError::LimitExceeded {
-                    limit: "max_working_bytes",
-                    requested: needs.working_bytes,
-                    maximum: self.limits.max_working_bytes,
-                },
-            ));
-        }
+        self.check(py, picture, false)?;
+        let bytes = self.on_copies(py, picture, cancel, code)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// Call `code` with a copy of an image's samples, the way to encode it and
+    /// the limits.
+    pub(crate) fn on_copies<T: Send>(
+        &self,
+        py: Python<'_>,
+        picture: &Picture<'_>,
+        cancel: Option<&CancelFlag>,
+        code: impl FnOnce(
+            &GeneralEncodeImage<'_>,
+            &GeneralEncodeOptions,
+            &GeneralEncodeMarkers<'_>,
+            &GeneralEncodeControl<'_>,
+        ) -> Result<T, CodecError>
+        + Send,
+    ) -> PyResult<T> {
         let mut control = self.limits;
         if let Some(cancel) = cancel {
             control = control.with_stop(&cancel.stop);
         }
         let copies = picture.copies()?;
-        let bytes = self.call(py, picture, Some(&copies), |image, options, markers| {
+        self.call(py, picture, Some(&copies), |image, options, markers| {
             code(image, options, markers, &control)
-        })?;
-        Ok(PyBytes::new(py, &bytes))
+        })
     }
 }
 

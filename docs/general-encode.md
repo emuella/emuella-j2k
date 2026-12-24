@@ -51,7 +51,7 @@ both use; other decoders [check it](#testing).
 | `general_encode/rate.rs` | The search for layers of a target size |
 | `general_encode/quality.rs` | The search for layers of a target quality |
 | `general_encode/sets.rs` | The HT sets that layers with targets choose from |
-| `general_encode/part2.rs`, `arrays.rs`, `decorrelation.rs`, `trellis.rs` | The [extensions of Part 2](part2-encoding.md) |
+| `general_encode/part2.rs`, `arrays.rs`, `decorrelation.rs`, `trellis.rs`, `decomposition.rs`, `wavelet.rs` | The [extensions of Part 2](part2-encoding.md) |
 | `general_encode/execution.rs` | Threads, limits on storage and the stop flag |
 
 The transforms come from `emuella-j2k-transform`, the reversible ones in their
@@ -120,9 +120,12 @@ values without a lifetime.
 Steps are the exponents and mantissas of the marker segment rather than sizes
 in sample units, so nothing is rounded unseen. A caller that has a size takes
 `GeneralEncodeStep::derived_for_size`, which gives the nearest step for scalar
-derived quantisation and refuses a size that no exponent reaches. There is no
-default step: what loss is acceptable is the caller's to say, and choosing
-steps for a rate or a quality target is separate work.
+derived quantisation and refuses a size that no exponent reaches. It takes the
+[coded depth](part2-encoding.md#the-model) of the component: that of the samples
+unless a point transform makes another, and with component stages the one that
+`general_encode_component_depths` gives. There is no default step: what loss is
+acceptable is the caller's to say, and choosing steps for a rate or a quality
+target is separate work.
 
 `GeneralEncodeLayers` is an enum of the ways to say what each layer holds: by
 coding passes, by size or by quality. A target of size or quality only chooses
@@ -161,16 +164,17 @@ cost bit-planes.
 | Packet headers | In the bit stream, or all in PPM or all in PPT marker segments |
 | Comments | Any number of 1 to 65531 bytes, binary or ISO/IEC 8859-15, in the main header |
 | Region of interest | Maximum shift, of any samples of any component, in the main header; at most 15 magnitude bit-planes in each sub-band of that component |
-| Extensions of Part 2 | [Point transforms, component stages of arrays, DC offsets, deadzones and trellis coded quantisation](part2-encoding.md) |
+| Extensions of Part 2 | [Point transforms, component stages of arrays, DC offsets, deadzones, trellis coded quantisation, arbitrary decomposition, symmetric kernels and the bypass start](part2-encoding.md) |
 | Layers | 1 to 65535, each by the number of coding passes it holds, by size or by quality, over code-blocks of any kind |
 
 The codestream is SOC, SIZ, any CAP, COD, QCD, a COC and a QCC for each
 component whose coding or quantisation differs from what those say, with an RGN
-for each that has a region of interest, any DCO, NLT, POC, COM, TLM and PPM in
-that order, the tile-parts and EOC. A tile-part header is SOT, any POC, PLT and
-PPT, and SOD. `Rsiz` is zero without HT code-blocks, a
+for each that has a region of interest, any [marker segments of Part
+2](part2-encoding.md#signalling), POC, COM, TLM and PPM in that order, the
+tile-parts and EOC. A tile-part header is SOT, any COC that Part 2 asks for, POC,
+PLT and PPT, and SOD. `Rsiz` is zero without HT code-blocks, a
 [profile](#digital-cinema-profiles) or an [extension of Part
-2](part2-encoding.md#signalling), which alone brings DCO or NLT. A packet none
+2](part2-encoding.md#signalling), which alone brings those. A packet none
 of whose code-blocks holds a non-zero coefficient is written as an empty one.
 
 COD describes component 0. QCD describes the first component that has as many
@@ -227,7 +231,7 @@ its own in the packet header (B.10.7.2, page 93):
 | Styles | Segments of a code-block |
 |---|---|
 | Neither bypass nor termination on each pass | One |
-| Bypass | The first ten passes, then by turns a raw significance and refinement pair and a cleanup pass |
+| Bypass | The first ten passes, then by turns a raw significance and refinement pair and a cleanup pass. A [bypass start](part2-encoding.md#bypass-start) of Part 2 shortens the first |
 | Termination on each pass, with or without bypass | One for each pass |
 
 A raw pass that has nothing to say leaves a segment of no bytes. Raw bits fill
@@ -340,7 +344,7 @@ quality](#layers-of-a-target-quality) but not to where layers of a size are cut.
 | Factor | Value |
 |---|---|
 | Step | The square of the sub-band's step, or 1 without quantisation |
-| Wavelet | The energy of the waveform that a coefficient of 1 synthesises, the product of one for the rows and one for the columns. For a level's low-pass and high-pass filters it is found level by level from the inner products of the shifted low-pass waveforms |
+| Wavelet | The energy of the waveform that a coefficient of 1 synthesises, the product of one for the rows and one for the columns. For a level's low-pass and high-pass filters it is found level by level from the inner products of the shifted low-pass waveforms. [Kernels and decompositions](part2-encoding.md#weights-and-guard-bits) of Part 2 have weights of their own, found alike |
 | Component transform | The energy that an error of 1 in the component has in the three it is made of: 3, 11/16 and 11/16 for the reversible one, the squared columns of the inverse for the other. [Component stages](part2-encoding.md#rate-control-with-stages) weigh by their arrays |
 
 The weights hold away from the edges of a tile, where the filters fold, and the
@@ -928,7 +932,7 @@ to the magnitude bound in CAP; the bytes of a cleanup pass do not depend on it.
 The profile-scoped HT encoders keep the guard bits they had.
 
 A DC offset of Part 2 can [need more](part2-encoding.md#dc-offsets), which are
-added to these.
+added to these, and so can a [kernel](part2-encoding.md#weights-and-guard-bits).
 
 The encoder settles the guard bits from the parameters, before any tile is
 coded, because the main header declares them for the whole image. Guard bits
@@ -1000,10 +1004,13 @@ an error in the caller's description, and would not round trip.
 ## Limits and storage
 
 All parameters, plane sizes and counts are checked before any working storage
-is reserved, apart from the packet list of one tile at a time when tiles divide
-into tile-parts. The counted limits are the codestream's or the decoder's own,
-so the decoder admits what the encoder writes, at least region by region, but
-for bounds on the storage of a tile that the encoder does not check. The
+is reserved, apart from what the checks need, which is reserved within the
+limit: the matrices of component stages, the sub-bands and weights of
+decompositions and kernels, the packet schedules of [progression order
+changes](#progression-order-changes), and the packet list of one tile at a time
+when tiles divide into tile-parts. The counted limits are the codestream's or the
+decoder's own, so the decoder admits what the encoder writes, at least region by
+region, but for bounds on the storage of a tile that the encoder does not check. The
 decoder bounds the packet state of a tile in bytes, so the encoder can write a
 tile of very many small precincts that the decoder refuses, for a region too.
 Nor does the decoder hold more than 256 Mi coefficients of a tile's whole
@@ -1026,7 +1033,8 @@ the component transform:
 A [point transform](part2-encoding.md#bounds) adds a table of at most 256 KiB.
 A [trellis](part2-encoding.md#bounds) adds nothing to what is counted. [Component
 stages](part2-encoding.md#bounds) hold up to all planes of a tile at once, at 4
-bytes a sample.
+bytes a sample. [Decompositions and kernels](part2-encoding.md#bounds) add a few
+tens of KiB.
 
 To that add 128 KiB for the state of the block coder, and a record for each
 code-block, codeword segment and packet of the tile, in every layer, and its
@@ -1049,7 +1057,8 @@ above bound the rest.
   number of threads. `general_encode_requirements` tells what an image needs
   before its coded data, from the description alone and before its samples
   exist. An encode checks that much before it allocates any, but for the
-  matrices of component stages, which it needs for the check and counts first.
+  matrices of component stages and what decompositions and kernels come to,
+  which it needs for the check and counts first.
   The coded data of a tile depends on the samples, so it is counted as it grows,
   before each growth. The marker segments of the main header, less the comments,
   are counted beside both. [Tables and arrays of Part

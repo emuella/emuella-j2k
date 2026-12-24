@@ -3,9 +3,10 @@
 //!
 //! The facade's description borrows the bytes of the file, which an object of
 //! JavaScript cannot do. The objects here share a copy of the bytes, and read
-//! the boxes again for each request, within the same limits.
+//! the boxes again for each request, within the same limits. `write` makes a file.
 
 mod describe;
+mod write;
 
 use std::cell::RefCell;
 use std::rc::Rc;

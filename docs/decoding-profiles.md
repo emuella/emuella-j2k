@@ -76,19 +76,21 @@ tile-components that hold no samples at that resolution contribute none. d may
 not exceed the fewest decomposition levels among the selected tile-components
 of the tiles the request reads: every tile for the whole image, and for a
 region or tile selection the tiles that hold a sample of a selected component
-inside it at full resolution. A larger d returns `Unsupported` with
-`PartialDecodeMode`. A region is image-relative at full resolution; each
-selected component returns the samples of its grid inside the region's
-projection at the requested resolution, columns ⌈(XOsiz + x) / (XRsiz · 2^d)⌉
-up to but excluding ⌈(XOsiz + x + width) / (XRsiz · 2^d)⌉, and rows likewise
-(ISO/IEC 15444-1:2024 B.2 and B.5), and `ImageInfo` reports the region's
-reduced extent on the reference grid. A region whose projection holds no sample
-of a selected component, or of the reference grid, returns `InvalidParameter`.
-A tile selection is the region of that tile's part of the image area. A region
-equal to the whole image is the whole-image request. `decode_partial_info`
-describes exactly the image the decode returns, choosing its route as the
-decode does, and refuses a request that the decode refuses with the decode's
-error. `decode_partial_component_info` matches the decode whenever it resolves
+inside it at full resolution. Nor may it reach past a level that [splits one
+direction](part2-arbitrary-decomposition.md#what-callers-see). A larger d
+returns `Unsupported` with `PartialDecodeMode`, whose detail says which of the
+two it is. A region is image-relative at full resolution; each selected
+component returns the samples of its grid inside the region's projection at the
+requested resolution, columns ⌈(XOsiz + x) / (XRsiz · 2^d)⌉ up to but excluding
+⌈(XOsiz + x + width) / (XRsiz · 2^d)⌉, and rows likewise (ISO/IEC 15444-1:2024
+B.2 and B.5), and `ImageInfo` reports the region's reduced extent on the
+reference grid. A region whose projection holds no sample of a selected
+component, or of the reference grid, returns `InvalidParameter`. A tile
+selection is the region of that tile's part of the image area. A region equal
+to the whole image is the whole-image request. `decode_partial_info` describes
+exactly the image the decode returns, choosing its route as the decode does,
+and refuses a request that the decode refuses with the decode's error.
+`decode_partial_component_info` matches the decode whenever it resolves
 descriptors. A partial request that the domain adapter does not admit, for
 example a whole-image request for every component of a single-tile 9/7
 codestream with the irreversible component transform at a reduction of zero

@@ -448,6 +448,13 @@ naming `plane.sample_format` when a selected component differs.
   admits every reversible window of the retired prepared engine, and refuses
   only irreversible windows of a few rows or columns that are tens of
   millions of samples long.
+- A small header can make many tiles of many components. The coding style and
+  quantisation of a component that a COC or QCC marker segment names are found
+  in a table. A tile looks singly only at the components that its own header
+  names, and at those that have an
+  [arbitrary decomposition](part2-arbitrary-decomposition.md#bounds) in it, whose
+  sub-bands count towards the bound of 32 Mi. The others are checked together,
+  so the rest of the work on the headers follows their length.
 - The packets of a tile are parsed whole, whatever the window, with state for
   each code-block of every component, as the retired prepared engine did. A
   sub-band is bounded to 1 Mi code-blocks and a tile to 4 Mi packets. The
@@ -598,7 +605,10 @@ naming `plane.sample_format` when a selected component differs.
   tile. The core partial plan passes the request's region or tile, so a
   reduction is bounded by the fewest decomposition levels of the selected
   tile-components in the tiles the request reads, and a whole-image request
-  by those in every tile.
+  by those in every tile. `general_part1_reduction_limit` counts alike, and
+  tells those levels apart from the ones that a reduction can discard, which are
+  fewer where [a level splits one
+  direction](part2-arbitrary-decomposition.md#what-callers-see).
 - Threads are bounded by the budget `DecodeLimits::decode_threads` reports,
   at most `DecodeLimits::BUILT_IN_MAX_THREADS`, and by the needed tiles. Each worker
   holds one needed tile's working set at a time and no two hold the same

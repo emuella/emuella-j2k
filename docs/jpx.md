@@ -286,7 +286,7 @@ The features (Table M.14, pages 183 to 185) are found from the contents:
 |---|---|
 | 2 | There is more than one layer |
 | 4, 5 | A codestream is of Profile 1; or of neither Profile 0 nor Profile 1 |
-| 6, 72, 84 | A codestream uses Part 2, other than for a nonlinear point transformation alone; for that alone; with extended block coding |
+| 6, 72, 84 | A codestream uses Part 2, other than for a nonlinear point transformation alone; for that alone; with extended block coding, such as another start of the arithmetic coding bypass |
 | 86 | A codestream has high-throughput code-blocks |
 | 9, 10, 11 | A layer has opacity, premultiplied opacity or a chroma key |
 | 13, 14 | A codestream is in pieces, in order or out of order |
@@ -361,8 +361,10 @@ the bytes of each codestream. These are checked too:
   that there is a signature, then has its final length, and the boxes beside the
   signature are where they will be without the added one. The codestreams are not:
   in that first file they come later by the length of the added box, so allow for
-  it in a range that covers one. No digest is computed or compared, here or in
-  reading.
+  it in a range that covers one. A codestream in pieces has a `ftbl` box, which
+  comes later as well, and the offsets that it states are those of the pieces in
+  each file, so compute a digest that covers one from the finished file. No digest
+  is computed or compared, here or in reading.
 
 An error names the field of `JpxContents`, or the rule. `cref` and `dtbl` boxes
 are never written, nor pieces in other files, codestreams of another compression
@@ -560,7 +562,8 @@ opacity, and components of another format than the file states.
 
 ## Bounds
 
-A count is compared with the bytes that state it before anything is stored.
+A count is compared with the bytes that state it before anything is stored, and
+a `bpcc` box with the 16,384 components that a codestream can have at most.
 Everything borrows from the file unless a reference joins pieces of it. A small
 file can refer to the same bytes many times, so `JpxLimits` bounds the work:
 
@@ -653,7 +656,15 @@ composition with two extensions and metadata in every place, codestreams in piec
 and in nested groups, and the baseline. Each file is then read, and some are
 rendered and composed. Those in `tests/refusals.rs` make one change at a time to
 a description that is written, and check that the rule it breaks is the one that
-is named. They cut a codestream at every byte and change each of its bits.
+is named. They cut a codestream at every byte and change each of its bits. Those in
+`tests/part_2.rs` write codestreams with component stages, and compare each layer
+that is read back with the samples that were encoded.
+
+The C, Python and WebAssembly adapters write by the same function. Their tests
+describe files that the facade wrote, by hand and from what reading them gives,
+and require the same bytes, and the same refusals of descriptions that are
+changed. Those of the command line require the bytes that the facade writes of
+what the options describe.
 
 Two fuzz targets are in the codestream fuzz workspace:
 

@@ -127,10 +127,18 @@ impl<'a> Files<'a> {
             return Err(cannot_write(path, came(signal)));
         }
         let (file, target) = open(path, self.force, &mut self.temporary_names)?;
+        let made = target.made;
         lock(&self.targets).push(target);
         let mut out = BufWriter::new(Interruptible(file));
         write(&mut out).map_err(|error| cannot_write(path, error))?;
-        out.flush().map_err(|error| cannot_write(path, error))
+        out.flush().map_err(|error| cannot_write(path, error))?;
+        if made {
+            // The system can fail to store what it has accepted. This says so
+            // while the old file is still there, and closing cannot.
+            let stored = out.get_ref().0.sync_all();
+            stored.map_err(|error| cannot_write(path, error))?;
+        }
+        Ok(())
     }
 
     /// Give every file its name. They are replaced one by one, so a failure

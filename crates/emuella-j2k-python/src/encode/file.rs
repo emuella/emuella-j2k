@@ -150,11 +150,16 @@ impl Metadata {
             }
             "uuid" => {
                 let (_, id, data): (String, _, _) = metadata.extract()?;
-                Self::Uuid(uuid(&id)?, data)
+                Self::Uuid(uuid("metadata", &id)?, data)
             }
             "uuid_info" => {
                 let (_, ids, url): (String, Vec<Bound<'_, PyAny>>, _) = metadata.extract()?;
-                Self::UuidInfo(ids.iter().map(uuid).collect::<PyResult<_>>()?, url)
+                Self::UuidInfo(
+                    ids.iter()
+                        .map(|id| uuid("metadata", id))
+                        .collect::<PyResult<_>>()?,
+                    url,
+                )
             }
             "intellectual_property" => {
                 let (_, data): (String, _) = metadata.extract()?;
@@ -180,7 +185,7 @@ impl Metadata {
 }
 
 /// The 16 bytes of a `uuid.UUID`, or `bytes` of that length.
-fn uuid(id: &Bound<'_, PyAny>) -> PyResult<[u8; 16]> {
+pub(crate) fn uuid(parameter: &str, id: &Bound<'_, PyAny>) -> PyResult<[u8; 16]> {
     let bytes = if id.is_instance_of::<PyBytes>() {
         id.clone()
     } else {
@@ -191,11 +196,15 @@ fn uuid(id: &Bound<'_, PyAny>) -> PyResult<[u8; 16]> {
         .extract::<PyBackedBytes>()?
         .as_ref()
         .try_into()
-        .map_err(|_| invalid("invalid parameter `metadata`: a UUID has 16 bytes"))
+        .map_err(|_| {
+            invalid(&format!(
+                "invalid parameter `{parameter}`: a UUID has 16 bytes"
+            ))
+        })
 }
 
 /// A grid resolution as `Decoder.info` gives it.
-fn resolution(grid: &Bound<'_, PyDict>) -> PyResult<GridResolution> {
+pub(crate) fn resolution(grid: &Bound<'_, PyDict>) -> PyResult<GridResolution> {
     let entry = |key: &str| {
         grid.get_item(key)?.ok_or_else(|| {
             invalid(&format!(
@@ -230,7 +239,7 @@ type Header<Format> = (u32, u32, Vec<Format>);
 /// What to write round a codestream: the format, colour and other boxes of a
 /// JP2 or JPH file.
 #[pyclass(frozen, module = "emuella_j2k")]
-pub(super) struct FileOptions {
+pub(crate) struct FileOptions {
     format: FileFormat,
     color: Color,
     palette: Option<Palette>,
@@ -242,7 +251,7 @@ pub(super) struct FileOptions {
 
 impl FileOptions {
     /// Call `write` with the facade's description of the file.
-    pub(super) fn with<T>(&self, write: impl FnOnce(&FileWriteOptions<'_>) -> T) -> T {
+    pub(crate) fn with<T>(&self, write: impl FnOnce(&FileWriteOptions<'_>) -> T) -> T {
         let metadata: Vec<_> = self.metadata.iter().map(Metadata::describe).collect();
         let mut options = FileWriteOptions::new(self.format, self.color.describe())
             .with_channels(&self.channels)
