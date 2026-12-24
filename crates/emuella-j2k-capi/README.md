@@ -57,6 +57,15 @@ Visual Studio's compiler, and links with the import library
 that links the static library also needs `kernel32.lib`, `ntdll.lib`,
 `userenv.lib`, `ws2_32.lib` and `dbghelp.lib`, and the dynamic C runtime (`/MD`).
 
+`python3 scripts/package-c-library.py` makes an archive of the header and both
+libraries, which is not published. In it is a file for `pkg-config`, so that a
+program can be compiled on Linux with
+
+```sh
+export PKG_CONFIG_PATH=/path/to/archive/lib/pkgconfig
+cc program.c $(pkg-config --cflags --libs emuella-j2k-capi)
+```
+
 The additive `emuella_j2k_decode_components_region` request selects one through
 four distinct component indices in caller order. All selected components share
 one region, reduction and layer limit. Unused inline indices and reserved
