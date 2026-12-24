@@ -365,8 +365,14 @@ fn channels_beyond_the_colours_are_defined() {
             "--color srgb four.j2k",
             "layer 0, of four.j2k, has 4 channels, and its colourspace has 3",
         ),
-        ("--color sycc four.j2k", "has 3; say with --channels"),
-        ("--color grayscale four.j2k", "has 1; say with --channels"),
+        (
+            "--color sycc four.j2k",
+            "has 3; name another with --color, or say with --channels",
+        ),
+        (
+            "--color grayscale four.j2k",
+            "has 1; name another with --color, or say with --channels",
+        ),
         (
             "--layer 0 --codestreams 0,1 grey.pgm grey.pgm",
             "has 2 channels",

@@ -365,7 +365,7 @@ impl JpxOptions {
             let colors = described_layer.colors.unwrap_or(usize::MAX);
             if described_layer.channels.is_none() && described_layer.count > colors {
                 return Err(format!(
-                    "layer {index}, of {}, has {} channels, and its colourspace has {colors}; say with --channels what each channel is",
+                    "layer {index}, of {}, has {} channels, and its colourspace has {colors}; name another with --color, or say with --channels what each channel is",
                     first.path.display(),
                     described_layer.count
                 ));
