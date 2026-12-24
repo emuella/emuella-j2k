@@ -89,7 +89,11 @@ example.
 
 ## Windows
 
-Hosted CI also builds and tests on Windows x86-64 with Visual Studio's tools, in
+Every pull request must pass on Windows too. So C consumers use standard C alone
+and compile without warnings in Visual Studio, what needs Unix is under
+`cfg(unix)` or a skip that says so, and Python opens text with an `encoding`.
+
+Hosted CI builds and tests on Windows x86-64 with Visual Studio's tools, in
 two jobs beside the Linux one that wait for nothing:
 
 | Job | Runs |
