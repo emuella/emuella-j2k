@@ -434,11 +434,8 @@ fn a_description_does_not_outgrow_the_program() {
     assert!(error.contains("more than 1048576 items"), "{error}");
 }
 
-/// One picture of an endless presentation can be had, but not all of them.
-#[test]
-#[cfg(unix)]
-fn an_endless_presentation_is_not_written_for_ever() {
-    let folder = folder("jpx-endless");
+/// Write `in.jpx`, a presentation that goes on for ever.
+fn write_endless(folder: &Path) {
     let source = named("described");
     let stream = read_jpx_codestream(&read(&source), 6).unwrap();
     let mut contents = JpxContents::new(
@@ -451,8 +448,25 @@ fn an_endless_presentation_is_not_written_for_ever() {
     let set = JpxInstructionSet::new(&[instruction]).unwrap();
     let set = set.with_repeats(None).with_tick(1);
     contents.composition = Some(JpxComposition::new(1, 1, vec![set]));
-    write(&folder, "in", &write_jpx(&contents).unwrap());
-    // Storing so many files takes minutes, so these lead to a device.
+    write(folder, "in", &write_jpx(&contents).unwrap());
+}
+
+#[test]
+fn a_picture_of_an_endless_presentation_can_be_had() {
+    let folder = folder("jpx-endless-one");
+    write_endless(&folder);
+    succeed(&folder, "decode in.jpx a.png --frame 70000");
+    assert_eq!(names(&folder), ["a.png", "in.jpx"]);
+}
+
+/// Storing so many files takes minutes, so their names are links to a device.
+/// This is for Unix alone, where every user may make links: on Windows that
+/// takes a right.
+#[cfg(unix)]
+#[test]
+fn an_endless_presentation_is_not_written_for_ever() {
+    let folder = folder("jpx-endless");
+    write_endless(&folder);
     let links = folder.join("links");
     fs::create_dir(&links).unwrap();
     for index in 0..=1 << 16 {
@@ -464,8 +478,6 @@ fn an_endless_presentation_is_not_written_for_ever() {
     assert_eq!(names(&links).len(), (1 << 16) + 1);
     assert_eq!(names(&folder), ["in.jpx", "links"]);
     fs::remove_dir_all(links).unwrap();
-    succeed(&folder, "decode in.jpx a.png --frame 70000");
-    assert_eq!(names(&folder), ["a.png", "in.jpx"]);
 }
 
 #[test]

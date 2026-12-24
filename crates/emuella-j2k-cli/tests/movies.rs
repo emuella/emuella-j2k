@@ -830,7 +830,8 @@ fn what_makes_no_movie_is_refused_and_leaves_none() {
     assert_eq!(fs::read(folder.join("mine.mj2")).unwrap(), b"mine");
     succeed(&folder, &format!("encode a.ppm mine.mj2 {rate} --force"));
     assert!(Mj2Movie::read(&fs::read(folder.join("mine.mj2")).unwrap()).is_ok());
-    // Standard output takes a movie as it is made.
+    // Standard output takes a movie as it is made. Linux has a name for it in
+    // every process, which Windows does not.
     #[cfg(target_os = "linux")]
     {
         let output = program(

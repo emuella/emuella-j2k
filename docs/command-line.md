@@ -536,7 +536,9 @@ emuella-j2k encode --frame-rate 24000/1001 frame-*.png film.mj2
 ```
 
 A shell puts the names of `frame-*.png` in the order of their characters, so
-number such files with as many digits each. A PGX file is a frame of one
+number such files with as many digits each. The Command Prompt and PowerShell of
+Windows pass `frame-*.png` on as it stands, which names no file: give every name
+there, or use the shell that comes with Git. A PGX file is a frame of one
 component. An INPUT can also be a raw J2K or HTJ2K codestream, which goes in byte
 for byte and, as the first, needs `--color`. As in a JPX file, more channels than
 that colour has also need `--channels`; [several pictures](#several-pictures) has
