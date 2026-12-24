@@ -101,9 +101,6 @@ binding](python-binding.md#requests) in camel case, with the same meanings.
 | `components` | all | source component indices, in output order |
 | `maxQualityLayers` | all | a positive leading-layer limit |
 | `componentDomain` | `"image"` | `"image"` or `"codestream"` component indices |
-| each array of samples | the same | `ResourceLimitError` |
-| `maxWorkingBytes` | 2,147,483,648 bytes by default, for all storage but the copy of the arrays and the result | `ResourceLimitError`, before any sample is copied if the image's shape alone needs more |
-| `maxOutputBytes` | 2,147,483,647 bytes by default | `ResourceLimitError` |
 | `maxOutputSamples` | 134,217,728 | the most output samples that the call may decode |
 | `anyIccProfile` | none | an intent with which to render any ICC profile: `"perceptual"`, `"media_relative_colorimetric"`, `"saturation"` or `"icc_absolute_colorimetric"` |
 | `iccBlackPointCompensation` | `false` | whether that rendering compensates for the profile's black point |
@@ -154,7 +151,7 @@ samples of such an image.
 | `encodeFile(image, file, options)` | `encode_general_file` | a JP2 or JPH file |
 | `encodeRequirements(image, options)` | `general_encode_requirements` | `componentSamples`, `codeBlocks` and `workingBytes`, with every check that comes before the samples |
 | `wrapCodestream(codestream, file)` | `wrap_codestream` | a file that holds the codestream's bytes unchanged |
-| `profileLimits(profile)` | the methods of `GeneralEncodeProfile` | `maxFrameBytes` and `maxComponentBytes`, or `null` for either without a limit or with one above 2^53 − 1 |
+| `profileLimits(profile)` | the methods of `GeneralEncodeProfile` | `maxFrameBytes` and `maxComponentBytes`, or `null` for either without a limit, with one above 2^53 − 1, or with a zero in the frame rate, which encoding refuses |
 
 Encoded data is a `Uint8Array` of its own. It has the same bytes as the native
 encoder's, so the [general encoding guide](general-encode.md) says what each
@@ -328,9 +325,9 @@ collector does at some later time, so call `free()` for large inputs.
 The functions that encode copy their arrays and keep nothing. The caller may
 change the arrays afterwards.
 
-Everything that a method or function returns belongs to JavaScript. It stays valid after
-later calls and `free()`, can be changed, and can be transferred to another
-thread.
+Everything that a method or function returns belongs to JavaScript. It stays
+valid after later calls and `free()`, can be changed, and can be transferred to
+another thread.
 
 A WebAssembly memory never shrinks. The module reuses what earlier calls
 released, so it stays at the size that the largest call needed. To return that
@@ -341,7 +338,10 @@ memory to the system, drop the instance, or its worker.
 | Limit | Value | Beyond it |
 | --- | --- | --- |
 | input | 2,147,483,647 bytes, the most that one allocation can hold | `ResourceLimitError` |
-| `maxOutputSamples` | 134,217,728 samples in all components by default; the facade's own bounds apply above it | `ResourceLimitError` |
+| each array of samples to encode | the same | `ResourceLimitError` |
+| `maxWorkingBytes`, to encode | 2,147,483,648 bytes by default, for all storage but the copy of the arrays and the result | `ResourceLimitError`, before any sample is copied if the image's shape alone needs more |
+| `maxOutputBytes`, to encode | 2,147,483,647 bytes by default | `ResourceLimitError` |
+| `maxOutputSamples`, to decode | 134,217,728 samples in all components by default; the facade's own bounds apply above it | `ResourceLimitError` |
 
 The default admits an RGB image of 44 megapixels. It is lower than the native
 default because the address space is 4 GiB. On generated 8-bit RGB images, the

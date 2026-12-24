@@ -33,7 +33,12 @@ function start() {
       request?.resolve(result);
     }
   };
-  started.onerror = () => stop("the worker did not start");
+  started.onerror = () => {
+    // A late error of a worker that was replaced is not about its successor.
+    if (worker === started) {
+      stop("the worker did not start");
+    }
+  };
   return started;
 }
 
