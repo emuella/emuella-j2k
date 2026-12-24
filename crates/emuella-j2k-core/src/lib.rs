@@ -10052,8 +10052,8 @@ fn refuse_rendered_partial_selection(options: &PartialDecodeOptions) -> Result<(
 /// mapping, channel definition and colour that it renders, and raw
 /// codestreams of one or three components. The
 /// [`any_icc_profile`](PartialDecodeOptions::any_icc_profile) options apply as
-/// they do there. A raw codestream that needs a Part 2 capability is
-/// [`J2kError::Unsupported`].
+/// they do there. So is a raw codestream of one or three components that uses
+/// the Part 2 extensions that [`decode`] serves.
 ///
 /// At full resolution the output is the same part of what [`decode`] returns,
 /// sample for sample. A reduced image is rendered from the components at that
@@ -10079,6 +10079,9 @@ fn refuse_rendered_partial_selection(options: &PartialDecodeOptions) -> Result<(
 /// without a sample at the requested resolution, is
 /// [`J2kError::InvalidParameter`].
 pub fn decode_rendered_partial(input: &[u8], options: &PartialDecodeOptions) -> Result<Image> {
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2.decode_rendered_partial(options, None);
+    }
     plan_rendered_partial(input, options)?.decode(None)
 }
 
@@ -10094,6 +10097,9 @@ pub fn decode_rendered_partial_with_stop(
     options: &PartialDecodeOptions,
     stop: &AtomicBool,
 ) -> Result<Image> {
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2.decode_rendered_partial(options, Some(stop));
+    }
     plan_rendered_partial(input, options)?.decode(Some(stop))
 }
 
@@ -10107,6 +10113,9 @@ pub fn decode_rendered_partial_info(
     input: &[u8],
     options: &PartialDecodeOptions,
 ) -> Result<ImageInfo> {
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2.rendered_partial_info(options);
+    }
     plan_rendered_partial(input, options)?.info()
 }
 
@@ -10129,6 +10138,9 @@ pub fn decode_rendered_partial_into(
         ImageViewMut::Planar { .. } => ComponentLayout::Planar,
         ImageViewMut::Interleaved { .. } => ComponentLayout::Interleaved,
     });
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2.decode_rendered_partial_into(&options, target);
+    }
     let plan = plan_rendered_partial(input, &options)?;
     if plan.has_mixed_formats() {
         return Err(unsupported(
