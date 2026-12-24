@@ -357,6 +357,10 @@ await run({
     const { memory } = codec;
     memory.grow(MOST_PAGES - memory.buffer.byteLength / PAGE - 16);
     assert.deepEqual(kinds(codec, bytes), ["ResourceLimitError", true]);
+    // Nor for these numbers of 8 bytes.
+    const dcOffsets = { kind: "float_64", values: Array.from({ length: 2 ** 18 }, () => 0) };
+    const error = thrown(() => codec.encode(grey, { part2: { dcOffsets } }));
+    assert.deepEqual([error.name, error.allocationFailed], ["ResourceLimitError", true]);
   },
 
   async "a panic stops the module and says so"() {

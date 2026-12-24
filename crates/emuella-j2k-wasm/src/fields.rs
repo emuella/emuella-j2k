@@ -232,6 +232,18 @@ pub(crate) fn reserve<T>(items: &mut Vec<T>, count: usize) -> Result<(), JsValue
     items.try_reserve_exact(count).map_err(no_memory)
 }
 
+/// The `items` in a list of their own, or a refusal when there is no room for it.
+pub(crate) fn listed<T>(
+    items: impl ExactSizeIterator<Item = Result<T, JsValue>>,
+) -> Result<Vec<T>, JsValue> {
+    let mut list = Vec::new();
+    reserve(&mut list, items.len())?;
+    for item in items {
+        list.push(item?);
+    }
+    Ok(list)
+}
+
 fn no_memory(_: TryReserveError) -> JsValue {
     allocation_failed("the module has no memory for a copy of the options")
 }

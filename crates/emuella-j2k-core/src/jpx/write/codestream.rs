@@ -92,11 +92,15 @@ impl Coded {
             let options = DecodeOptions::default()
                 .with_mode(DecodeMode::Components)
                 .with_target_layout(ComponentLayout::Planar);
-            formats = decode_component_info(bytes, &options).ok().map(|own| {
-                let own = own.iter().map(|one| &one.sample_format);
-                own.map(|one| JpxSampleFormat::new(one.bits_per_sample, one.signed))
-                    .collect()
-            });
+            formats = match decode_component_info(bytes, &options) {
+                Ok(own) => {
+                    let own = own.iter().map(|one| &one.sample_format);
+                    let own = own.map(|one| JpxSampleFormat::new(one.bits_per_sample, one.signed));
+                    Some(own.collect())
+                }
+                Err(error @ J2kError::AllocationFailed { .. }) => return Err(error),
+                Err(_) => None,
+            };
         }
         let area = |end: usize, start: usize| field(end).checked_sub(field(start));
         let (Some(width @ 1..), Some(height @ 1..)) = (area(8, 16), area(12, 20)) else {

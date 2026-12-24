@@ -18,7 +18,7 @@ use emuella_j2k::{
 use wasm_bindgen::prelude::*;
 
 use crate::errors::invalid;
-use crate::fields::{Fields, choose, is_list, list, narrow, narrow_signed, real};
+use crate::fields::{Fields, choose, is_list, list, listed, narrow, narrow_signed, real};
 
 /// Most entries of all lists of one encode together, each counted as often as
 /// something names it. The facade bounds each list itself, and the elements of
@@ -81,30 +81,24 @@ impl Part2 {
         })
     }
 
-    pub(super) fn lent(&self) -> Lent<'_> {
+    pub(super) fn lent(&self) -> Result<Lent<'_>, JsValue> {
         let kernels = self.components.iter();
+        let kernels = kernels.map(|one| one.kernel.as_ref().map(Kernel::lent).transpose());
         let stages = self.stages.iter();
-        Lent {
-            kernels: kernels
-                .map(|one| one.kernel.as_ref().map(Kernel::lent))
-                .collect(),
-            collections: stages
-                .map(|stage| stage.iter().map(Collection::describe).collect())
-                .collect(),
-        }
+        let collections = stages.map(|stage| listed(stage.iter().map(|one| Ok(one.describe()))));
+        Ok(Lent {
+            kernels: listed(kernels)?,
+            collections: listed(collections)?,
+        })
     }
 
-    pub(super) fn lists<'a>(&'a self, lent: &'a Lent<'a>) -> Lists<'a> {
+    pub(super) fn lists<'a>(&'a self, lent: &'a Lent<'a>) -> Result<Lists<'a>, JsValue> {
         let components = self.components.iter().zip(&lent.kernels);
         let stages = lent.collections.iter();
-        Lists {
-            components: components
-                .map(|(one, kernel)| one.describe(kernel.as_ref()))
-                .collect(),
-            stages: stages
-                .map(|stage| GeneralEncodeComponentStage::new(stage))
-                .collect(),
-        }
+        Ok(Lists {
+            components: listed(components.map(|(one, kernel)| Ok(one.describe(kernel.as_ref()))))?,
+            stages: listed(stages.map(|stage| Ok(GeneralEncodeComponentStage::new(stage))))?,
+        })
     }
 
     pub(super) fn describe<'a>(&'a self, lists: &'a Lists<'a>) -> GeneralEncodePart2<'a> {
@@ -417,31 +411,28 @@ impl Kernel {
         })
     }
 
-    fn lent(&self) -> LentKernel<'_> {
-        match self {
-            Self::Reversible { starts_odd, steps } => LentKernel::Reversible(
-                *starts_odd,
-                steps
-                    .iter()
-                    .map(|one| {
-                        GeneralEncodeReversibleStep::new(
-                            one.exponent,
-                            one.residue,
-                            &one.coefficients,
-                        )
-                    })
-                    .collect(),
-            ),
+    fn lent(&self) -> Result<LentKernel<'_>, JsValue> {
+        Ok(match self {
+            Self::Reversible { starts_odd, steps } => {
+                let steps = steps.iter().map(|one| {
+                    let (exponent, residue) = (one.exponent, one.residue);
+                    Ok(GeneralEncodeReversibleStep::new(
+                        exponent,
+                        residue,
+                        &one.coefficients,
+                    ))
+                });
+                LentKernel::Reversible(*starts_odd, listed(steps)?)
+            }
             Self::Irreversible {
                 starts_odd,
                 scale,
                 steps,
-            } => LentKernel::Irreversible(
-                *starts_odd,
-                *scale,
-                steps.iter().map(Vec::as_slice).collect(),
-            ),
-        }
+            } => {
+                let steps = steps.iter().map(|one| Ok(one.as_slice()));
+                LentKernel::Irreversible(*starts_odd, *scale, listed(steps)?)
+            }
+        })
     }
 }
 

@@ -119,7 +119,7 @@ pub fn component_depths(
         let depths = encoding.describe(&picture, None, |image, _, markers| {
             general_encode_component_depths(image, &markers.part2)
         });
-        numbers(&depths.map_err(codec)?)
+        numbers(&depths?.map_err(codec)?)
     })
 }
 
@@ -145,7 +145,7 @@ pub fn decorrelation(
             let (part2, control) = (&markers.part2, &encoding.control);
             general_encode_decorrelation(image, part2, &components, kept as usize, control)
         });
-        let found = found.map_err(codec)?;
+        let found = found?.map_err(codec)?;
         let floats = |values: &[f32]| {
             Ok::<_, JsValue>(object(&[
                 ("kind", "float_32".into()),
@@ -209,7 +209,7 @@ fn requirements(
     encoding: &Encoding,
 ) -> Result<GeneralEncodeRequirements, JsValue> {
     encoding
-        .describe(picture, None, general_encode_requirements)
+        .describe(picture, None, general_encode_requirements)?
         .map_err(codec)
 }
 
@@ -244,7 +244,7 @@ fn coded(
         picture.check_spare_bytes(&copies).map_err(codec)?;
         let bytes = encoding.describe(picture, Some(&copies), |image, options, markers| {
             code(image, options, markers, control)
-        })?;
+        })??;
         present(&bytes)
     })
 }
