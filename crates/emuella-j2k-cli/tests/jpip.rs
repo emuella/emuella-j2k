@@ -3,19 +3,22 @@
 
 #[allow(dead_code)]
 mod common;
+#[path = "../../emuella-jpip-http/tests/common/listener.rs"]
+mod listener;
 
 use common::{fail, folder, grey_profile, names, program, succeed};
 use emuella_jpip::{BinKey, DataMessage, EndReason, encode_end, encode_message};
+use listener::Listener;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(unix)]
 use std::sync::mpsc;
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 #[allow(dead_code)]
@@ -434,33 +437,28 @@ fn a_jpx_file_of_another_server_is_saved_and_not_shown() {
         body.extend(encode_message(message).unwrap());
     }
     body.extend(encode_end(EndReason::WindowDone.code()));
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/a.jpx", listener.local_addr().unwrap());
-    let server = thread::spawn(move || {
-        for _ in 0..2 {
-            // The program has ended when its connection closes.
-            let (mut client, _) = listener.accept().unwrap();
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: image/jpp-stream\r\nJPIP-tid: a\r\n\
-                 Content-Length: {}\r\n\r\n",
-                body.len()
-            );
-            while let Ok(1..) = client.read(&mut [0; 4096]) {
-                if client
-                    .write_all(&[head.as_bytes(), &body].concat())
-                    .is_err()
-                {
-                    break;
-                }
+    let server = Listener::start(move |_, mut client| {
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/jpp-stream\r\nJPIP-tid: a\r\n\
+             Content-Length: {}\r\n\r\n",
+            body.len()
+        );
+        // The program has ended when its connection closes.
+        while let Ok(1..) = client.read(&mut [0; 4096]) {
+            if client
+                .write_all(&[head.as_bytes(), &body].concat())
+                .is_err()
+            {
+                break;
             }
         }
     });
+    let url = format!("http://{}/a.jpx", server.address);
     let errors = fail(&folder, &format!("fetch {url} x.png --save x.jpx"));
     assert!(errors.contains("--save without a PICTURE"), "{errors}");
     assert!(!names(&folder).iter().any(|name| name.starts_with('x')));
     fetch(&folder, &format!("{url} --save x.jpx"));
     assert_eq!(fs::read(folder.join("x.jpx")).unwrap(), file);
-    server.join().unwrap();
 }
 
 #[test]
@@ -833,63 +831,30 @@ fn fetch_refuses_a_window_that_the_image_has_not() {
 
 /// Stands between a client and a server, and passes on only so many bytes of
 /// what the server sends, on all connections together.
-struct Cutter {
-    address: SocketAddr,
-    stop: Arc<AtomicUsize>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Cutter {
-    fn start(server: SocketAddr, bytes: usize) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let stop = Arc::new(AtomicUsize::new(0));
-        let stopped = Arc::clone(&stop);
-        let thread = thread::spawn(move || {
-            let mut left = bytes;
-            for client in listener.incoming() {
-                if stopped.load(Ordering::SeqCst) > 0 {
-                    break;
-                }
-                // The client has one connection at a time.
-                let (mut client, mut server) =
-                    (client.unwrap(), TcpStream::connect(server).unwrap());
-                let (mut requests, mut onward) =
-                    (client.try_clone().unwrap(), server.try_clone().unwrap());
-                let passing = thread::spawn(move || {
-                    let _ = std::io::copy(&mut requests, &mut onward);
-                    let _ = onward.shutdown(Shutdown::Both);
-                });
-                let mut buffer = [0; 512];
-                while left > 0 {
-                    let most = left.min(buffer.len());
-                    let Ok(count @ 1..) = server.read(&mut buffer[..most]) else {
-                        break;
-                    };
-                    left -= count;
-                    if client.write_all(&buffer[..count]).is_err() {
-                        break;
-                    }
-                }
-                let _ = client.shutdown(Shutdown::Both);
-                let _ = server.shutdown(Shutdown::Both);
-                passing.join().unwrap();
-            }
+fn cutter(server: SocketAddr, mut left: usize) -> Listener {
+    // The client has one connection at a time.
+    Listener::start(move |_, mut client| {
+        let mut server = TcpStream::connect(server).unwrap();
+        let (mut requests, mut onward) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+        let passing = thread::spawn(move || {
+            let _ = std::io::copy(&mut requests, &mut onward);
+            let _ = onward.shutdown(Shutdown::Both);
         });
-        Self {
-            address,
-            stop,
-            thread: Some(thread),
+        let mut buffer = [0; 512];
+        while left > 0 {
+            let most = left.min(buffer.len());
+            let Ok(count @ 1..) = server.read(&mut buffer[..most]) else {
+                break;
+            };
+            left -= count;
+            if client.write_all(&buffer[..count]).is_err() {
+                break;
+            }
         }
-    }
-}
-
-impl Drop for Cutter {
-    fn drop(&mut self) {
-        self.stop.store(1, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.address);
-        let _ = self.thread.take().unwrap().join();
-    }
+        let _ = client.shutdown(Shutdown::Both);
+        let _ = server.shutdown(Shutdown::Both);
+        passing.join().unwrap();
+    })
 }
 
 #[test]
@@ -902,7 +867,7 @@ fn a_fetch_that_breaks_off_writes_nothing() {
     let whole = usize::try_from(whole).unwrap();
     let before = contents(&folder);
     for bytes in [0, 1, 200, 500, whole / 3, whole * 9 / 10] {
-        let cutter = Cutter::start(server.address(), bytes);
+        let cutter = cutter(server.address(), bytes);
         let url = format!("http://{}/image.jp2", cutter.address);
         for line in ["new.ppm --save new.jp2", "old.ppm --save w.jp2 --force"] {
             let errors = fail(&folder, &format!("fetch {url} {line}"));
@@ -911,17 +876,14 @@ fn a_fetch_that_breaks_off_writes_nothing() {
         }
     }
     // Something that is no JPIP server.
-    let other = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/image.jp2", other.local_addr().unwrap());
-    let answer = thread::spawn(move || {
-        let (mut client, _) = other.accept().unwrap();
+    let other = Listener::start(|_, mut client| {
         let _ = client.read(&mut [0; 4096]).unwrap();
         let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4\r\n\r\npage";
         client.write_all(page.as_bytes()).unwrap();
     });
+    let url = format!("http://{}/image.jp2", other.address);
     let errors = fail(&folder, &format!("fetch {url} new.ppm"));
     assert!(errors.contains("cannot fetch"), "{errors}");
-    answer.join().unwrap();
     assert_eq!(contents(&folder), before);
 }
 
@@ -1125,17 +1087,15 @@ fn a_fetch_that_waits_for_a_reader_ends_at_a_signal() {
 #[test]
 fn a_server_that_sends_a_byte_at_a_time_is_given_up() {
     let folder = folder("jpip-drops");
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/a.jp2", listener.local_addr().unwrap());
-    let server = thread::spawn(move || {
-        let mut offset = 0;
-        // The program has ended when a connection that it had closes.
-        let (mut client, _) = listener.accept().unwrap();
+    let answers = Arc::new(AtomicU64::new(0));
+    let ours = Arc::clone(&answers);
+    let server = Listener::start(move |_, mut client| {
         let mut request = [0; 4096];
+        // The program has ended when its connection closes.
         while let Ok(1..) = client.read(&mut request) {
             let message = DataMessage {
                 key: BinKey { class: 6, id: 0 },
-                offset,
+                offset: ours.load(Ordering::SeqCst),
                 final_bin: false,
                 auxiliary: None,
                 bytes: &[0],
@@ -1153,13 +1113,14 @@ fn a_server_that_sends_a_byte_at_a_time_is_given_up() {
             {
                 break;
             }
-            offset += 1;
+            ours.fetch_add(1, Ordering::SeqCst);
         }
-        offset
     });
+    let url = format!("http://{}/a.jp2", server.address);
     let errors = fail(&folder, &format!("fetch {url} x.png"));
     assert!(errors.contains("too little at a time"), "{errors}");
-    assert_eq!(server.join().unwrap(), 1000);
+    drop(server);
+    assert_eq!(answers.load(Ordering::SeqCst), 1000);
     assert!(names(&folder).is_empty());
 }
 
@@ -1167,11 +1128,7 @@ fn a_server_that_sends_a_byte_at_a_time_is_given_up() {
 #[test]
 fn a_fetch_ends_when_its_time_is_over() {
     let folder = folder("jpip-time");
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/a.jp2", listener.local_addr().unwrap());
-    let server = thread::spawn(move || {
-        // The program has ended when its connection closes.
-        let (mut client, _) = listener.accept().unwrap();
+    let server = Listener::start(|_, mut client| {
         let head = "HTTP/1.1 200 OK\r\nContent-Type: image/jpp-stream\r\nJPIP-tid: a\r\n\
                     Transfer-Encoding: chunked\r\n\r\n";
         let _ = client.write_all(head.as_bytes());
@@ -1182,6 +1139,7 @@ fn a_fetch_ends_when_its_time_is_over() {
             auxiliary: None,
             bytes: &[0; 5000],
         });
+        // The program has ended when its connection closes.
         for byte in message.unwrap() {
             if client.write_all(&[b'1', 13, 10, byte, 13, 10]).is_err() {
                 break;
@@ -1189,11 +1147,12 @@ fn a_fetch_ends_when_its_time_is_over() {
             thread::sleep(Duration::from_millis(50));
         }
     });
+    let url = format!("http://{}/a.jp2", server.address);
     let start = Instant::now();
     let errors = fail(&folder, &format!("fetch {url} x.png --max-time 1"));
     assert!(errors.contains("--max-time is over"), "{errors}");
     let took = start.elapsed();
     assert!((Duration::from_secs(1)..Duration::from_secs(20)).contains(&took));
-    server.join().unwrap();
+    drop(server);
     assert!(names(&folder).is_empty());
 }

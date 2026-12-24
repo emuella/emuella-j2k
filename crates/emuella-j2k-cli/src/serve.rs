@@ -282,8 +282,8 @@ impl Shelf {
     /// Fail when the open files leave no room for the connections, since the
     /// server could then not answer.
     fn leave_room(&self, connections: usize) -> Result<(), String> {
-        /// What else a server opens.
-        const OTHERS: usize = 8;
+        /// What else a server opens, with the connections that it turns away.
+        const OTHERS: usize = 16;
         let Some((_, path)) = self.offered.first() else {
             return Ok(());
         };

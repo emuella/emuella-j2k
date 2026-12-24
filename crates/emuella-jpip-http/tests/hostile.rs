@@ -2,8 +2,10 @@
 mod common;
 
 use common::*;
-use emuella_jpip::{Decoder, EndReason, Event, StreamKind};
-use emuella_jpip_http::{Catalogue, CatalogueError, Server, ServerOptions};
+use emuella_jpip::{Decoder, EndReason, Event, Query, StreamKind};
+use emuella_jpip_http::{
+    Catalogue, CatalogueError, ClientError, ClientOptions, Server, ServerOptions,
+};
 use std::{
     io::{ErrorKind, Read, Write},
     net::{Shutdown, TcpStream},
@@ -229,11 +231,12 @@ fn a_client_that_does_not_read_is_let_go() {
     assert_eq!(first[..count], b"HTTP/1.1 200 "[..]);
     let start = Instant::now();
     loop {
-        // One that is turned away may see its request come back as an error.
+        // One that is turned away has its answer all the same.
         let mut stream = TcpStream::connect(server.address()).unwrap();
-        let _ = stream.write_all(format!("GET /{NAME} HTTP/1.0\r\n\r\n").as_bytes());
+        let request = format!("GET /{NAME} HTTP/1.0\r\n\r\n");
+        stream.write_all(request.as_bytes()).unwrap();
         let mut bytes = Vec::new();
-        let _ = stream.read_to_end(&mut bytes);
+        stream.read_to_end(&mut bytes).unwrap();
         if bytes.starts_with(b"HTTP/1.1 200 ") {
             break;
         }
@@ -291,10 +294,49 @@ fn a_client_that_does_not_read_is_let_go() {
             break next;
         }
         assert!(start.elapsed() < Duration::from_secs(40));
+        std::thread::sleep(Duration::from_millis(20));
     };
     let reason = take(&mut cache, StreamKind::Jpp, &next);
     assert_eq!(reason, EndReason::WindowDone);
     assert!(rebuild(&cache, StreamKind::Jpp).is_complete());
+}
+
+/// The answer comes before the request, which must not break the connection
+/// before the answer is read.
+#[test]
+fn a_client_that_is_turned_away_gets_its_answer() {
+    let server = serve(|limits| limits.connections = 1);
+    let mut kept = Client::new(&server);
+    assert_eq!(kept.get("").status, 200);
+    for _ in 0..20 {
+        let mut client = Client::new(&server);
+        assert_eq!(client.stream.peek(&mut [0]).unwrap(), 1);
+        for part in [
+            format!("GET /{NAME} HTTP/1.1\r\n"),
+            "Host: a\r\n\r\n".into(),
+        ] {
+            std::thread::sleep(Duration::from_millis(10));
+            client.send(part);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        let response = client.read();
+        assert_eq!(response.status, 503);
+        assert_eq!(response.header("connection"), Some("close"));
+        assert_eq!(client.stream.read(&mut [0]).unwrap(), 0);
+    }
+    let url = format!("http://{}/{NAME}", server.address());
+    let mut client = emuella_jpip_http::Client::new(&url, ClientOptions::default()).unwrap();
+    let result = client.fetch(&Query::default());
+    assert!(matches!(result, Err(ClientError::Status(503))));
+
+    // Only a few of them stay open, so the first of many is closed.
+    let mut crowd = [(); 40].map(|()| Client::new(&server));
+    let start = Instant::now();
+    while crowd[0].stream.write_all(b"a").is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(kept.get("").status, 200);
 }
 
 /// The window of all of [`noisy_file`].
