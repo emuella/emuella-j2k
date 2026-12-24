@@ -245,6 +245,66 @@ threads may share a file, and also an iterator: each picture then goes to one of
 them. Every request reads the boxes again within the same limits, which takes
 time in proportion to their number.
 
+### Writing a JPX file
+
+`write_jpx(contents)` returns the file that a `JpxContents` describes, as `bytes`.
+The codestreams come from `Encoder.encode` or from anywhere else, Part 2
+included, and are kept as they are. A list of them and a colour are enough:
+
+```python
+srgb = {"method": "enumerated", "space": 16}
+file = emuella_j2k.write_jpx(
+    emuella_j2k.JpxContents(
+        [first, second],
+        srgb,
+        composition={
+            "width": 640,
+            "height": 480,
+            "repeats": None,                    # for ever; 0, and no key, are once
+            "instruction_sets": [
+                {
+                    "tick": 1,                  # milliseconds
+                    "instructions": [{"life": 40}, {"life": 60}],
+                }
+            ],
+        },
+        metadata=[{"place": ("file",), "type": b"xml ", "box": ("contents", xml)}],
+    )
+)
+```
+
+| Parameter | What it takes |
+|---|---|
+| `codestreams` | `bytes` for each codestream, or `(bytes, lengths)` to write it in pieces |
+| `color` | The colour of every layer without another, as a dictionary of `color_specifications` |
+| `codestream_groups` | Lists of codestreams, and of such lists, at most 32 in one another |
+| `piece_order` | `(codestream, piece)` for each piece, in the order to write them |
+| `default_codestream_header`, `codestream_headers` | What `codestream(index)` gives, for all and for each |
+| `default_layer_header`, `layer_headers` | What `layer(index)` gives, for all and for each |
+| `composition` | `width`, `height`, `repeats`, and `instruction_sets` of `repeats`, `tick` and the `instructions` that `instructions(set)` gives |
+| `extensions` | `repetitions`, `frames`, `start`, `codestream_headers`, and `groups` of `layer_headers` and `instruction_sets` |
+| `metadata` | What `metadata()` gives |
+| `stated_features`, `vendor_features` | Numbers of features, and `(id, display)` for each of a vendor |
+| `baseline` | Whether to state that the file is of the JPX baseline |
+
+[Writing a file](jpx.md#writing-a-file) says what the library fills in and what it
+refuses. The dictionaries have the keys that reading gives, so those of one file
+can go into another. A key that is absent or `None` leaves the box out, or takes
+the default of the facade. The keys `offset`, `length` and `fragments` of a
+codestream and `codestreams` of a layer say where a file has them, and are not
+used. For sets, `instructions` is the list and not the number that `info` gives,
+and an instruction whose `life` is `None` waits for the user.
+
+A key that the library does not know, a name that is not one of its names and a
+value beside a choice that leaves it unused raise `InvalidArgumentError`, and a
+value of another type raises `TypeError`. A description that breaks a rule of the
+file raises one of the library's errors, and there is no file then. All lists
+together have at most 1,048,576 entries, each counted as often as it is named.
+
+A `JpxContents` copies the dictionaries and lists, and holds the `bytes` of the
+codestreams. It cannot be changed, and threads may write the same one at once.
+Writing runs without the global interpreter lock.
+
 ## Encoding
 
 `Encoder` holds how to encode images, `encode` returns a raw codestream and
@@ -462,7 +522,7 @@ holds the whole input in memory and cannot be cancelled.
 
 `Encoder` takes whole arrays and returns whole `bytes`: it neither reads an
 image nor writes to a path or file object in parts. It writes raw codestreams,
-JP2 and JPH files, but no JPX. Motion JPEG 2000 is neither read nor written.
+JP2, JPH and [JPX](#writing-a-jpx-file) files. Motion JPEG 2000 is neither read nor written.
 [JPX and Motion JPEG 2000 in the adapters](adapters.md) says what is to come. Of the facade's older
 encoders of fixed profiles, `Htj2kCodec` alone calls any.
 
@@ -519,7 +579,8 @@ the text broken in each way that the reader knows, and the facade's answers in
 `jpx.json`. The tests require equal descriptions, codestreams, layers and
 pictures, and the same refusals, one after some pictures included. Others share a
 file and an iterator between threads, keep the limits, cut files short and change
-their bytes.
+their bytes. For writing, they describe those files again, by hand and from what
+reading gives, and require the same bytes.
 
 The script fails if the interpreter has no numpy, and skips no comparison. Set
 `PYTHON` to choose the interpreter; the
