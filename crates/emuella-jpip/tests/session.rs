@@ -430,6 +430,28 @@ fn an_error_makes_no_channel() {
     assert!(server.sessions.is_empty());
 }
 
+/// Its client was never told the name, so nothing could use it.
+#[test]
+fn an_opening_request_given_up_in_the_queue_leaves_no_channel() {
+    for text in ["cnew=http", "cnew=http&qid=7"] {
+        let mut server = Server::new();
+        let Ok(Arrival::Queued { ticket, .. }) = server.arrive(text, Some("a")) else {
+            panic!("{text}")
+        };
+        server.sessions.finish(&ticket, 0);
+        assert!(server.sessions.is_empty(), "{text}");
+        // On a channel of a session, only the new one goes.
+        server.open("cnew=http", "a");
+        let more = ["cid=a&", text].concat();
+        let Ok(Arrival::Queued { ticket, .. }) = server.arrive(&more, Some("b")) else {
+            panic!("{more}")
+        };
+        server.sessions.finish(&ticket, 0);
+        assert_eq!(server.sessions.channel("b"), None);
+        server.queued("cid=a");
+    }
+}
+
 /// Any order of calls keeps the bounds and lets each request end once.
 #[test]
 fn random_calls_keep_the_rules() {

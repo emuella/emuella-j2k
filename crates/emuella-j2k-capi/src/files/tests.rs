@@ -515,6 +515,9 @@ fn truncated_and_damaged_files_fail_closed() {
 /// Bytes of the four metadata boxes, in front of the codestream's box.
 const METADATA_BYTES: usize = (8 + 4) + (8 + 16 + 5) + (8 + (8 + 2 + 32) + (8 + 4 + 25)) + (8 + 4);
 
+/// What `max_boxes` counts in [`described_file`].
+const LEAST_BOXES: u32 = 11;
+
 #[test]
 fn box_and_index_limits_hold() {
     let file = described_file();
@@ -536,9 +539,10 @@ fn box_and_index_limits_hold() {
     let limited = Err([EMUELLA_J2K_STATUS_RESOURCE_LIMIT as u8, 0]);
     let invalid = Err([EMUELLA_J2K_STATUS_INVALID_ARGUMENT as u8, 0]);
     assert_eq!(open(Some(box_limits_of(0, 0)), None), Ok(()));
-    // The signature, File Type, JP2 Header, codestream and four of metadata.
-    assert_eq!(open(Some(box_limits_of(0, 8)), None), Ok(()));
-    assert_eq!(open(Some(box_limits_of(0, 7)), None), limited);
+    // The signature, File Type, JP2 Header, codestream and four of metadata,
+    // then a brand and two boxes in the JP2 Header box.
+    assert_eq!(open(Some(box_limits_of(0, LEAST_BOXES)), None), Ok(()));
+    assert_eq!(open(Some(box_limits_of(0, LEAST_BOXES - 1)), None), limited);
     assert_eq!(open(Some(box_limits_of(16, 0)), None), limited);
     assert_eq!(open(Some(box_limits_of(u64::MAX, u32::MAX)), None), Ok(()));
     for wrong in [
@@ -846,8 +850,9 @@ fn metadata_is_bounded_and_damage_is_refused() {
     let count = |bytes: &[u8], limits: Option<&EmuellaJ2kBoxLimitsV0>| {
         read_metadata(bytes, limits).map(|metadata| take_boxes(metadata).len())
     };
-    assert_eq!(count(&file, Some(&box_limits_of(0, 8))), Ok(4));
-    assert_eq!(count(&file, Some(&box_limits_of(0, 7))), limited);
+    assert_eq!(count(&file, Some(&box_limits_of(0, LEAST_BOXES))), Ok(4));
+    let fewer = box_limits_of(0, LEAST_BOXES - 1);
+    assert_eq!(count(&file, Some(&fewer)), limited);
     assert_eq!(count(&file, Some(&box_limits_of(16, 0))), limited);
     let wrong = EmuellaJ2kBoxLimitsV0 {
         abi_version: 1,

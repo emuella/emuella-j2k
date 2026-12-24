@@ -74,9 +74,8 @@ Four rules hold for every extension, written or planned.
    refused where the encoder cannot weigh an extension's error in the samples
    that a decoder returns.
 4. **What the caller supplies is bounded.** The count of parameters and the work
-   for each sample are limited, the storage is part of what
-   `general_encode_requirements` tells, and every loop over samples reads the
-   stop flag.
+   for each sample are limited, the storage is [counted as working
+   bytes](#bounds), and every loop over samples reads the stop flag.
 
 These extensions are decoded or refused, and are not planned for encoding:
 visual masking, precinct-dependent quantisation, precinct lengths, the
@@ -597,6 +596,12 @@ The NLT marker segments of an image take at most 16 MiB together. A table that
 all components share counts once. The other counts follow from the length fields
 and the number of components.
 
+An encode holds the marker segments of the main header, less the comments, until
+it ends. They count against `max_working_bytes`, beside what
+`general_encode_requirements` tells. So a caller with large tables of point
+transforms or large arrays of component stages allows for them too, about as many
+bytes as they take in the codestream.
+
 Components of up to 16 decoded bits go through a table of every sample's coded
 value where a tile has at least as many samples of the component. It takes four
 bytes for each entry, at most 256 KiB for each thread that codes tiles, and is
@@ -618,12 +623,13 @@ that is not zero.
 A tile needs the planes of every image component that a later codestream
 component is still made of, so where every component depends on all others it
 holds all planes of the tile at once, four bytes for a sample, beside what a
-single component takes. The matrices, planes and segments are part of the
-working bytes that `general_encode_requirements` tells. Each tile's stages run
-on the thread that codes the tile, so an image of one tile transforms its
-components on one thread, and only its code-blocks are shared out. Deriving
-arrays shares the samples among threads. It takes a multiplication for each pair
-of components at each position.
+single component takes. The matrices and planes are part of the working bytes
+that `general_encode_requirements` tells. The marker segments count beside it, as
+above: 2, 4 or 8 bytes for each element, by its type, of the arrays that differ,
+and 1 or 2 for each index. Each tile's stages run on the thread that codes the
+tile, so an image of one tile transforms its components on one thread, and only
+its code-blocks are shared out. Deriving arrays shares the samples among threads.
+It takes a multiplication for each pair of components at each position.
 
 A decomposition has at most 32 levels and 255 further splits, and a kernel at most 64
 steps and coefficients together, the most that the decoder admits, since each one

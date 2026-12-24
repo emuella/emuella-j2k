@@ -330,6 +330,7 @@ dependencies = [
  "emuella-j2k-container",
  "emuella-j2k-core",
  "emuella-j2k-tier1",
+ "emuella-jpip",
  "rayon",
  "serde_json",
  "sha2",
@@ -360,6 +361,14 @@ dependencies = [
 [[package]]
 name = "emuella-jpip"
 version = "0.1.0"
+
+[[package]]
+name = "emuella-jpip-http"
+version = "0.1.0"
+dependencies = [
+ "emuella-j2k",
+ "emuella-jpip",
+]
 
 [[package]]
 name = "equivalent"

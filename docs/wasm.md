@@ -7,8 +7,8 @@ compatibility promise before the first release.
 
 The package is an adapter over the [Rust facade](rust-api.md). It calls the
 facade and adds no codec behaviour: admission, sample values, descriptions and
-refusals are the facade's. It inspects and decodes raw J2K and HTJ2K
-codestreams, and JP2 and JPH files. It does not encode yet.
+refusals are the facade's. It inspects, decodes and encodes raw J2K and HTJ2K
+codestreams, and JP2 and JPH files, and it reads [JPX files](#jpx-files).
 
 ## Build and load
 
@@ -43,7 +43,28 @@ In Node, give the module's bytes instead:
 `initSync({ module: readFileSync("emuella_j2k_wasm_bg.wasm") })`.
 
 Each call runs to its end on the thread that makes it, and a large image takes
-seconds. Decode in a worker to keep a page responsive.
+seconds. Work in a worker to keep a page responsive.
+
+The module is 4.1 MB, or 1.2 MB with gzip, and holds the whole codec. Its
+JavaScript is 29 kB. Serve the module as `application/wasm`, so that a browser
+compiles it while it arrives.
+
+### Example
+
+`crates/emuella-j2k-wasm/example` has a page that encodes a picture as a JP2 or
+JPH file and shows such files. It is plain JavaScript in two files:
+`worker.mjs` does the work in a worker, and `page.mjs` replaces the worker when
+the person cancels or the module stops.
+
+```sh
+sh scripts/build-wasm.sh OUTPUT
+node crates/emuella-j2k-wasm/example/serve.mjs OUTPUT
+```
+
+`serve.mjs` answers this machine alone, at the address that it prints. Any
+server of static files does as well, with a page whose only content is
+`<script type="module" src="example/page.mjs"></script>` and with `OUTPUT`
+beside `example` under the name `package`.
 
 ## Decoder
 
@@ -97,8 +118,12 @@ integer, at most 2^53 − 1, because a larger one may already have lost its valu
 a `bigint` may use the option's whole range. Every value is checked before it is
 narrowed to the width that the codec uses.
 
-Every integer in a result is a `number`. The codec's counts, sizes and
-coordinates there are 32 bits or fewer, so each is exact.
+Every integer in a result is a `number`, except the masks of a [JPX
+file](#jpx-files), which are each a `bigint`. The codec's counts, sizes and
+coordinates there are 32 bits or fewer, and places in the data are below 2^53, so
+each is exact. Two that a JPX file can give are not when they are above 2^53 − 1:
+the place of a fragment in another file, which is never read, and a time in
+milliseconds. They are then the nearest `number`.
 
 ### Samples
 
@@ -117,10 +142,215 @@ sample gives all three colours, an image without opacity is opaque, and
 premultiplied colours are divided by their opacity, as `ImageData` requires.
 
 Pixels are in the colours of the rendered image, which `rendered` mode of the
-facade [converts to sRGB](jp2-presentation.md) where the file calls for it. An
-image that renders to anything else, such as CMYK, throws an `UnsupportedError`
-with feature `"color_model"`, as do signed samples. `decode` still gives the
-samples of such an image.
+facade [converts to sRGB](jp2-presentation.md) where the file calls for it. That
+includes JPH files whose colour is given by [code
+points](colour-code-points.md), except the values that it refuses. An image that
+renders to anything else, such as CMYK, throws an `UnsupportedError` with
+feature `"color_model"`, as do signed samples. `decode` still gives the samples
+of such an image.
+
+## JPX files
+
+`new JpxFile(data, options)` takes a [JPX file](jpx.md), in the forms that a
+`Decoder` takes, copies it and reads its boxes. `maxBoxes` and `maxBytes` of the
+options are the facade's `JpxLimits`. A raw codestream, and a file without `jpx `
+in its File Type box, throw an `UnsupportedError`.
+
+```js
+const file = new JpxFile(data);
+try {
+  for (const { rule, clause } of file.departures) {
+    console.warn(`the file breaks ${clause}: ${rule}`);
+  }
+  const layer = file.decodeLayer(0); // as Decoder.decode gives an image
+  for (const { image, duration } of file.compose()) {
+    await show(image.planes, duration); // one picture at a time
+  }
+} finally {
+  file.free();
+}
+```
+
+A file can [break some rules](jpx.md#departures) and still be read. `departures`,
+which `info` has as well, lists them: each has a `rule`, its `clause`, a `message`,
+the `offset` of the first box that breaks it, and `doubt`. When `doubt` is a number,
+the break leaves a picture in doubt, and the file gives descriptions but no
+codestream, layer or picture. Look at the list before the samples: nothing else
+says that a rule is broken.
+
+`Decoder` also takes a JPX file that lists `jp2 `, as the JP2 file that it is. It
+gives the first image and does not say which rules of JPX the file breaks. Choose
+`JpxFile` to have the list and everything else in the file.
+
+| Member | Facade operation | Result |
+| --- | --- | --- |
+| `departures` | `JpxFile::departures` | the rules that the file breaks |
+| `info` | `read_jpx` | the brands, the requirements, the numbers of `codestreams` and of layers, the `composition`, the `extensions`, `presentationThreads`, `dataReferences` and `departures` |
+| `codestream(index)` | `JpxFile::codestreams` and what applies to one | its `offset` and `length`, or `fragments`, and its `imageHeader`, `componentFormats`, `palette` and `componentMapping` |
+| `layer(index)` | `JpxFile::layer_codestreams` and what applies to a layer | its `codestreams`, `colorSpecifications`, `channelDefinitions`, `opacity`, `registration`, `resolution` and `pixelFormats` |
+| `instructions(set, options)` | `JpxInstructionSet::instruction` | instructions of a set of the composition, or with `extension` and `group` of an extension; from `start`, and at most `count` |
+| `metadata()` | `JpxFile::metadata` | for each metadata box its `place`, the index of its `parent`, its `type` and `kind`, and its `text`, `numbers`, `id` or `data` |
+| `entities(index, repetition)` | `JpxFile::entities` | what a number list stands for in a repetition of the extension that it is in |
+| `readCodestream(index)` | `read_jpx_codestream` | the bytes of a codestream, for a `Decoder` |
+| `decodeLayer(index, options)` | `decode_jpx_layer` | a layer, as `Decoder.decode` gives an image |
+| `decodeLayerRgba(index, options)` | `decode_jpx_layer` | the same as [canvas pixels](#canvas-pixels) |
+| `compose(thread, options)` | `compose_jpx_thread` | a `JpxFrames`, which iterates over the pictures |
+| `free()` | | releases the copy of the data |
+
+A property whose box is absent is `null`. Characters of a brand or a box type are
+bytes, and the masks of the requirements are `bigint`. A file of a few bytes can
+say that it has millions of layers, so `info` counts them, and `layer` describes
+one.
+
+`decodeLayer` takes `maxOutputSamples`, `anyIccProfile` and
+`iccBlackPointCompensation`, as a [decoder](#options) does. A layer is always
+rendered whole. `compose` takes them too, for each layer and picture, and
+`maxFrameInstructions`, `maxFrameSamples` and `maxHeldSamples`, the facade's
+`JpxFrameLimits`. Its thread is 0, the composition of the file, unless it is given
+as another up to `info.presentationThreads`.
+
+A `JpxFrames` renders each picture when it is asked for it. `next()` gives the
+`image`, always of red, green, blue and opacity, the `duration` and the `start` in
+milliseconds. A `duration` of `null` waits for the user, and a `start` of `null`
+follows such a picture. `nextRgba()` gives the `image` as canvas pixels, and may
+take turns with `next()`. A refusal ends the iteration. Each request reads the
+boxes again within the same limits, which takes time in proportion to their number.
+
+An iterator keeps the file's data, so it outlives `free()` of the `JpxFile`. It
+holds the last picture and the layers that a later one uses again. It releases all
+of this after the last picture or an error, or when a `for` loop is left early. If
+you call `next()` yourself and stop before the end, call `return()` or `free()`.
+
+## Encoding
+
+| Function | Facade operation | Result |
+| --- | --- | --- |
+| `encode(image, options)` | `encode_general_with` | a raw codestream |
+| `encodeFile(image, file, options)` | `encode_general_file` | a JP2 or JPH file |
+| `encodeRequirements(image, options)` | `general_encode_requirements` | `componentSamples`, `codeBlocks` and `workingBytes`, with every check that comes before the samples |
+| `wrapCodestream(codestream, file)` | `wrap_codestream` | a file that holds the codestream's bytes unchanged |
+| `profileLimits(profile)` | the methods of `GeneralEncodeProfile` | `maxFrameBytes` and `maxComponentBytes`, or `null` for either without a limit, with one above 2^53 − 1, or with a zero in the frame rate, which encoding refuses |
+
+Encoded data is a `Uint8Array` of its own. It has the same bytes as the native
+encoder's, so the [general encoding guide](general-encode.md) says what each
+option means, which combinations are refused and how layers meet their targets.
+
+```js
+import init, { encodeFile } from "./emuella_j2k_wasm.js";
+
+await init();
+const image = context.getImageData(0, 0, width, height);
+const file = encodeFile(
+  image,
+  {
+    format: "jph",
+    color: "srgb",
+    channels: [
+      { channel: 0, kind: "color", association: 1 },
+      { channel: 1, kind: "color", association: 2 },
+      { channel: 2, kind: "color", association: 3 },
+      { channel: 3, kind: "opacity", association: "image" },
+    ],
+  },
+  { componentTransform: true, coding: { blockCoder: "high_throughput" } },
+);
+```
+
+The rules of the [decoder's options](#options) hold for every object here:
+`undefined` and `null` mean the default, an unknown name is refused, and an
+integer is a safe integer or a `bigint`. A list is an `Array`.
+
+### Images
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `width`, `height` | required | the image area on the reference grid |
+| `origin` | `{x: 0, y: 0}` | where that area starts |
+| `precision` | the array's | the precision of the samples, 1 to 27 bits; an array of 32-bit items needs it |
+| `data` | | one array with the samples of every component, all of the image's size |
+| `layout` | `"interleaved"` | whether `data` has component after component in each pixel, or `"planar"` |
+| `components` | | instead of `data`, an array for each component, or an object as below |
+
+`data` holds as many components as its length is multiples of `width` by
+`height`. An `ImageData` is such an image, of red, green, blue and opacity. Its
+`colorSpace` is not looked at: `color` below must say what the samples are.
+
+The arrays are any of `Uint8Array`, `Uint8ClampedArray`, `Int8Array`,
+`Uint16Array`, `Int16Array`, `Uint32Array` and `Int32Array`, whose type tells
+whether the samples are signed. Their rows have no padding. A sample outside its
+precision is refused, never clipped or masked. An array of another length than
+the image needs is refused, as are arrays of floating-point numbers or of
+`bigint`.
+
+A component's own object has:
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `samples` | required | its array |
+| `precision` | the image's | its precision |
+| `separation` | `{horizontal: 1, vertical: 1}` | the distance between its samples on the reference grid |
+| `quantization`, `guardBits`, `coding` | the options' | its own coding |
+| `region` | none | [samples to code before all others](general-encode.md#region-of-interest): `{x, y, width, height}` from its first sample, or `{mask}`, a `Uint8Array` with one byte for each sample that is not zero inside the region |
+
+### Encoder options
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `coding` | `{}` | levels and code-blocks, of every component without its own |
+| `quantization` | `"reversible"` | `"reversible"`; one `{exponent, mantissa}` from which the others derive; or an array of them for LL, then HL, LH and HH of each level from the coarsest |
+| `guardBits` | the encoder's choice | 0 to 7 |
+| `progression` | `"LRCP"` | `"LRCP"`, `"RLCP"`, `"RPCL"`, `"PCRL"` or `"CPRL"` |
+| `componentTransform` | `false` | transform components 0 to 2 |
+| `tileSize`, `tileOrigin` | one tile, `{x: 0, y: 0}` | the tile grid, as `{width, height}` and `{x, y}` |
+| `tileParts` | `"single"` | `"single"`, `"by_resolution"` or `"by_component"` |
+| `progressionVolumes` | `[]` | `{progression, resolutions, components, endLayer}` for every tile, where each range is `{first, end}` and leaves `end` out |
+| `tileProgressions` | `[]` | `{tile, volumes}` for tiles that differ |
+| `startOfPacket`, `endOfPacketHeader`, `tilePartLengths`, `packetLengths` | `false` | write the SOP, EPH, TLM and PLT markers |
+| `packetHeaders` | `"bit_stream"` | `"bit_stream"`, `"main_header"` or `"tile_part_headers"` |
+| `comments` | `[]` | a string for text, which ISO/IEC 8859-15 must hold, and bytes for binary data |
+| `layers` | one layer | `{kind, values}` with a number for each layer |
+| `profile` | none | `{name, frameRate: {frames, seconds}}`, where `name` is `"cinema_2k"` or `"cinema_4k"` |
+| `maxWorkingBytes` | 2,147,483,648 | the most working storage in the module |
+| `maxOutputBytes` | 2,147,483,647 | the longest codestream |
+
+`coding` has `decompositionLevels` (5), `codeBlockSize` (64 by 64),
+`codeBlockStyle`, `blockCoder`, `htPasses` and `precincts`. A size is
+`{width, height}`, each a power of two. The style lists any of `"bypass"`,
+`"reset_contexts"`, `"terminate_each_pass"`, `"vertically_causal"`,
+`"predictable_termination"` and `"segmentation_symbols"`. The block coder is
+`"classic"`, or `"high_throughput"` or `"mixed"` for HTJ2K, and `htPasses` of
+those two is `"cleanup"` or `"refinement"`. `precincts` is one size for every
+resolution level, or an array with one for each from the lowest.
+
+The kinds of `layers` are `"passes"`, `"bytes"`, `"millibits_per_sample"` and
+`"psnr_millidecibels"`. `null` among the values stands for every coding pass, in
+all but `"millibits_per_sample"`.
+
+A `profile` sets no other option. An image or option that breaks a constraint of
+the [profile](general-encode.md#digital-cinema-profiles) throws an
+`InvalidArgumentError`, and `layers: {kind: "bytes", values: [null]}` asks for
+the best frame that the profile has room for.
+
+### Files
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `color` | required | `"grayscale"`, `"srgb"`, `"sycc"`, `"unspecified"`, or `{kind, profile}` with an ICC profile, where `kind` is `"restricted_icc"` or `"any_icc"` |
+| `format` | `"jp2"` | `"jp2"`, or `"jph"`, which HTJ2K needs |
+| `palette` | none | `{columns, entries, mapping}` |
+| `channels` | `[]` | `{channel, kind, association}` for every channel, or nothing where the channels are the colours in order |
+| `captureResolution`, `displayResolution` | none | as `Decoder.info` gives them |
+| `metadata` | `[]` | boxes in the file's order: `{kind: "xml", document}`, `{kind: "uuid", id, data}`, `{kind: "uuid_info", ids, url}` and `{kind: "intellectual_property", data}` |
+| `header` | none | `{width, height, components}` that the codestream must agree with |
+
+`color` says what the channels are, and converts nothing. The kind of a channel
+is `"color"`, `"opacity"`, `"premultiplied_opacity"`, `"application_defined"` or
+`"unspecified"`. Its association is the number of a colour, from 1, `"image"` or
+nothing. `columns` and a header's `components` have a `{precision, signed}`
+each. `entries` has an array with one value for each column, and `mapping` one
+`{component, column}` for each channel, without `column` where the palette does
+not change the component. A UUID is 16 bytes, and other contents of boxes are
+bytes in any form that the decoder takes; the package parses no XML.
 
 ## Errors
 
@@ -129,7 +359,9 @@ is one of these:
 
 | `name` | Meaning |
 | --- | --- |
-| `InvalidArgumentError` | the options or the type of the data are wrong |
+| `InvalidArgumentError` | the options, or the type or length of the data, are wrong |
+| `SampleRangeError` | a sample to encode is outside its precision; `component`, `x` and `y` say which |
+| `LayerTargetError` | the layer numbered `layer`, from 0, cannot meet its `target`: its headers alone take `needed` bytes, or every coding pass reaches only `reached` thousandths of a decibel; the other is `null` |
 | `InvalidInputError` | the codestream or file is damaged, truncated or not JPEG 2000 |
 | `UnsupportedError` | valid but not supported; `feature` names what, as in the Python binding |
 | `ResourceLimitError` | a limit would be exceeded, or the module or the browser has no memory for the data or the result |
@@ -141,9 +373,10 @@ decoder after `free()` throws a plain `Error`, but do not rely on it: after
 some 8,000 such calls the instance refuses every call. A getter among the
 options may use the package, but must not free the decoder whose call reads it.
 
-The codec reports most storage that it could not have as an `InvalidInputError`
-whose message says that a size overflowed the parser's limits, as it does
-natively. If a valid image fails so, ask for less of it at a time.
+The codec reports most storage that it could not have as an `InvalidInputError`,
+as it does natively. Its message says that a size overflowed the parser's
+limits, or that some bytes could not be allocated. If a valid image fails so,
+decode less of it at a time, or encode it in tiles.
 
 ### After an InternalError
 
@@ -162,14 +395,18 @@ initialise that; `init` on the same import returns the stopped instance.
 
 ## Memory
 
-The module has its own memory, of at most 4 GiB. Only a `Decoder` holds any of
-it between calls: its copy of the data and what inspection found. `free()`
-releases that, as `using` does where the engine has it. Otherwise the garbage
-collector does at some later time, so call `free()` for large inputs.
+The module has its own memory, of at most 4 GiB. Only a `Decoder`, a `JpxFile` and
+a `JpxFrames` hold any of it between calls: the copy of the data, what inspection
+found, and what the [next picture](#jpx-files) needs. `free()` releases that, as
+`using` does where the engine has it. Otherwise the garbage collector does at some
+later time, so call `free()` for large inputs.
 
-Everything that a method returns belongs to JavaScript. It stays valid after
-later calls and `free()`, can be changed, and can be transferred to another
-thread.
+The functions that encode copy their arrays and keep nothing. The caller may
+change the arrays afterwards.
+
+Everything that a method or function returns belongs to JavaScript. It stays
+valid after later calls and `free()`, can be changed, and can be transferred to
+another thread.
 
 A WebAssembly memory never shrinks. The module reuses what earlier calls
 released, so it stays at the size that the largest call needed. To return that
@@ -180,15 +417,29 @@ memory to the system, drop the instance, or its worker.
 | Limit | Value | Beyond it |
 | --- | --- | --- |
 | input | 2,147,483,647 bytes, the most that one allocation can hold | `ResourceLimitError` |
-| `maxOutputSamples` | 134,217,728 samples in all components by default; the facade's own bounds apply above it | `ResourceLimitError` |
+| each array of samples to encode | the same | `ResourceLimitError` |
+| `maxWorkingBytes`, to encode | 2,147,483,648 bytes by default, for all storage but the copy of the arrays and the result | `ResourceLimitError`, before any sample is copied if the image's shape alone needs more |
+| `maxOutputBytes`, to encode | 2,147,483,647 bytes by default | `ResourceLimitError`, before any comment is copied if the comments alone need more |
+| `maxOutputSamples`, to decode | 134,217,728 samples in all components by default; the facade's own bounds apply above it | `ResourceLimitError` |
+| `maxBoxes` and `maxBytes` of a JPX file | 65,536 boxes, and 268,435,456 bytes copied or joined from them, by default | `ResourceLimitError` |
+| `maxFrameInstructions`, `maxFrameSamples` and `maxHeldSamples` of `compose` | 65,536 instructions, 1,073,741,824 samples of work and 268,435,456 samples held, for a picture, by default | `ResourceLimitError` |
 
-The default admits an RGB image of 44 megapixels. It is lower than the native
-default because the address space is 4 GiB. On generated 8-bit RGB images, the
-module's memory, with the input in it, peaked at about 5 bytes for each output
-sample in one tile, 479 MiB for 33 megapixels. In tiles of 1,024 by 1,024,
-`decode` needed a quarter of that and `decodeRgba` a half. The result needs its
-own memory outside the module as well. Set a lower limit for untrusted files on
-small devices, and decode large images by `region` or with `reduce`.
+The default of `maxOutputSamples` admits an RGB image of 44 megapixels. It is
+lower than the native default because the address space is 4 GiB. On generated
+8-bit RGB images, the module's memory, with the input in it, peaked at about 5
+bytes for each output sample in one tile, 479 MiB for 33 megapixels. In tiles of
+1,024 by 1,024, `decode` needed a quarter of that and `decodeRgba` a half. The
+result needs its own memory outside the module as well. Set a lower limit for
+untrusted files on small devices, and decode large images by `region` or with
+`reduce`.
+
+Encoding generated 8-bit RGB images took about 5.5 bytes of the module's memory
+for each sample in one tile, 509 MiB for 33 megapixels, with the copy of the
+samples in it. With a quality target for high-throughput code-blocks it took 9.
+In tiles of 1,024 by 1,024 it took 2.4 for that image. `encodeRequirements`
+gives the `workingBytes` that are known before the samples are coded. They are a
+little fewer than the native facade says for the same image, because pointers
+are half as long here.
 
 ## Left out
 
@@ -197,11 +448,15 @@ small devices, and decode large images by `region` or with `reduce`.
 - WebAssembly SIMD: the scalar code of the native codec runs.
 - Reading a source as needed, and cancelling a call. Terminating the worker
   stops one.
-- Decoding into the caller's array, and the XML, UUID and other metadata boxes
-  of a file.
-- Encoding.
-- JPX and Motion JPEG 2000 files, and JPIP. Raw codestreams that use extensions
-  of Part 2 decode as they do natively, but this page makes no promise of them.
+- Decoding into the caller's array, and reading the XML, UUID and other metadata
+  boxes of a JP2 or JPH file. `JpxFile.metadata()` has those of a JPX file.
+- Reading the [code points](colour-code-points.md) of a JPH file's colour as
+  values, and writing them. Such a file is still rendered.
+- Writing JPX files, and Motion JPEG 2000 files, whose [names here](adapters.md)
+  are settled and not built, and JPIP.
+- Encoding with the [extensions of Part 2](part2-encoding.md): no option chooses
+  one. Raw codestreams that use them decode as they do natively, but this page
+  makes no promise of them.
 
 ## Tests
 
@@ -213,8 +468,27 @@ fixtures of the Python binding are its inputs.
   native facade's: the binding's own cases, every stream that the encoder's
   cases write under several requests, and truncated and altered copies. It works
   out canvas pixels from the native samples in exact arithmetic.
-- `tests/interface.mjs` covers the forms of input and options, sizes beyond 32
-  bits, every kind of refusal and who owns a result.
+- `tests/jpx.mjs` compares the description, codestreams, layers, pictures,
+  broken rules and refusals of JPX files with the native facade's, on the
+  fixtures that the Python binding uses, on truncated and altered copies of them,
+  and on files that say that they hold far more than they do. It also covers who
+  owns a file and its pictures.
+- `tests/encode.mjs` compares encoded bytes, refusals and requirements with the
+  native facade's, on the binding's own cases and on more regions of interest. It
+  also covers the forms of images and options, and sizes beyond 32 bits.
+- `tests/interface.mjs` covers the forms of input and options of the decoder,
+  sizes beyond 32 bits, every kind of refusal and who owns a result.
+- `tests/declarations.mjs` shows that the declarations export what the module
+  does, and that the module takes every property that they offer. Where the
+  machine has `tsc` or Deno, or `EMUELLA_TSC` names a compiler, that also checks
+  `tests/types.mjs` and the example. Otherwise the test prints that this part
+  was skipped.
+- `tests/example.mjs` runs the example's worker and server in Node.
 - `tests/memory.mjs` shows that memory does not grow over repeated calls. It
-  leaves the module little memory and accepts only right samples or an error,
+  leaves the module little memory and accepts only a right result or an error,
   and a build with the `fault-injection` feature panics to show what follows.
+
+No test here runs a browser. The example was tried by hand in headless
+Chromium 151: it encoded a picture with opacity to JP2 and JPH, with and
+without loss, showed the files, reported a damaged one, and went on after a
+cancelled call. No other browser was tried.

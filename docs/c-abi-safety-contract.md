@@ -98,8 +98,9 @@ the facade's in-memory operations. The [encoding amendment](#encoding) admits
 the facade's general encoder and file writer. Later amendments admit
 [cancellation](#cancellation),
 [JP2 and JPH files read on demand](#files-read-on-demand),
-[any ICC profile](#icc-options), [metadata](#metadata) and
-[more encoding parameters](#cinema-profiles-and-regions-of-interest). Direct
+[any ICC profile](#icc-options), [metadata](#metadata),
+[more encoding parameters](#cinema-profiles-and-regions-of-interest) and
+[JPX files](#jpx-files). Direct
 decode into foreign storage, asynchronous work and custom allocators are later additive decisions.
 The C ABI must not describe an input as supported merely because the Rust
 inspector can parse it.
@@ -156,7 +157,9 @@ classifies as JP2 or JPH open; other input, raw codestreams included, fails
 with `UNSUPPORTED` and refers callers to the general decoder. Damaged and
 truncated files fail closed at creation with the facade's typed status. A file
 whose rendering inspection refuses still opens, because its components may
-decode, and the handle reports the refusal.
+decode, and the handle reports the refusal. A JPX file that lists `jp2 ` opens as
+the JP2 file that it is, and nothing says which rules of JPX it
+[breaks](jpx.md#departures). The [JPX reader](#jpx-files) does.
 
 The adapter calls only the facade's safe `inspect`, `decode_shape`, `decode`,
 `decode_partial`, `decode_partial_info`, `decode_partial_component_info`,
@@ -320,7 +323,8 @@ through the positioned-read callback as requests need it, over the facade's
 headers of the file's top-level boxes, the contents of its signature, File Type
 and JP2 Header boxes, and the marker segments of its codestream's headers. A
 decode then reads the packets of the tiles that it needs. The size of the file
-has no ceiling. In its place there are two on what is kept: the number of boxes
+has no ceiling. In its place there are two on what is kept: the number of boxes,
+with those in the JP2 Header box and the compatible brands of the File Type box,
 and the bytes of their contents, and the header bytes, markers and tile-parts of
 the codestream that the general decoder already limits.
 
@@ -357,11 +361,12 @@ which would not use it.
 This amendment authorises reading a file's XML, UUID, UUID Info and Intellectual
 Property boxes through the facade's `read_source_file_metadata`.
 `emuella_j2k_file_metadata_read` returns an immutable handle that owns the
-contents of the boxes, within the same two limits on boxes and bytes. Because the
-handle copies what the facade read before that is released, the call can briefly
-hold about twice `max_bytes`, and up to 30 times the length of a JP2 Header box
-that is made of empty boxes. The handle keeps neither the source nor its
-context. The kinds are the numbers that the encoder
+contents of the boxes, within the same two limits on boxes and bytes.
+`max_boxes` counts every box at the top level of the file and directly in its JP2
+Header box, returned or not, and the compatible brands in its File Type box.
+Because the handle copies what the facade read before that is released, the call
+can briefly hold about twice `max_bytes`. The handle keeps neither the source nor
+its context. The kinds are the numbers that the encoder
 takes, so that boxes that were read can be written, and each box says whether it
 was at the top level or in the JP2 Header box. The contents cross the boundary
 by the existing bounded copy, whole or not at all. They are the file's bytes and
@@ -383,6 +388,61 @@ A mask is one more array of the caller's, borrowed for the call by the rules
 above, with its stride and length checked by the facade. The facade owns the
 admission of both and what they do; [cinema profiles](general-encode.md) and
 regions are described there.
+
+## JPX files
+
+This amendment authorises reading [JPX files](jpx.md) with two nominal handles,
+under the names of the [adapter page](adapters.md#reading-jpx-files). The adapter
+calls only the facade's `read_jpx` and the accessors of what it returns,
+`read_jpx_codestream`, `decode_jpx_layer`, `compose_jpx_thread`,
+`JpxFrames::pause` and `JpxPausedFrames::resume`. Every rule, default, limit and
+refusal is the facade's.
+
+`emuella_j2k_jpx_file_create_positioned` reads the whole source once, into
+storage that is reserved fallibly, after a file above the file-size ceiling is
+refused with `RESOURCE_LIMIT`. The source, its context and its callback are not
+used after that. Two more limits, on boxes and on the joined bytes of boxes, are
+those of `JpxLimits`. A file that breaks a rule of JPX opens, and the
+description that opening it fills in has the number of rules that it breaks. No
+option turns that off.
+
+What `read_jpx` returns borrows the file, and a handle cannot borrow from itself
+without an unsafe operation. The file handle therefore keeps the bytes and the
+limits, behind an `Arc`, and reads the boxes again for each call. That is
+bounded by the limits and by the length of the file, does not read a codestream
+that the call does not ask for, and needs no lock: the handle is immutable, and
+any number of calls may use it at once.
+
+A description is a structure of fixed size, and what varies in length is a list
+beside it. A structure has the counts of its lists. A list function takes the
+first entry and the number of entries, and writes all of them or none. It makes
+no entry that it is not asked for, since a small file can say that it has
+billions of layers. Each entry is a value of the ABI, written by the existing checked write at an address that
+wrapping arithmetic makes from a pointer the caller vouches for, so the adapter
+forms no foreign slice. Bytes cross by the existing bounded copy, whole or not at
+all. A number or a range that a file does not have is `INVALID_ARGUMENT`.
+Contents, labels and addresses are the file's, and are not to be trusted: the
+library parses no XML, resolves no address and follows no link. It does not read
+the parts of a codestream that are in another file, and refuses them.
+
+Decoding a layer gives the existing image, and reading a codestream the existing
+encoded bytes. Either is independent of the file handle.
+
+A frames handle is one presentation of the file. It shares the bytes, so that the
+file handle may be destroyed first, and holds a `JpxPausedFrames` in a mutex.
+`emuella_j2k_jpx_frames_next` takes the lock for the whole call, resumes, draws
+one picture and pauses again. Concurrent calls on one handle therefore wait for
+one another and each gets a picture of its own, in an order that they do not
+choose; calls on different handles do not wait. The end is a success with a null
+image. A refusal while pictures are drawn is reported once, and none follows it.
+A contained panic ends the pictures of its handle, and the other handles are not
+affected, because the paused state is taken out before it is resumed and put back
+only after success. The state holds one picture and the layers that a later one
+uses again, within the limits of `JpxFrameLimits`.
+
+No JPX operation of the facade can be cancelled or gives part of a layer, so no
+function takes a cancellation handle, a region or a reduction. Writing JPX files
+is outside this amendment.
 
 ## Boundary and dependency direction
 
@@ -464,13 +524,15 @@ The initial handle rules are:
 
 | Value | Owner | Lifetime and release |
 |---|---|---|
-| Source context | Consumer | Must remain valid and immutable in identity until every decoder using it is destroyed and all calls have returned; a container decoder made in memory and a metadata handle use it only while they are created; Rust never releases it |
+| Source context | Consumer | Must remain valid and immutable in identity until every decoder using it is destroyed and all calls have returned; a container decoder made in memory, a metadata handle and a JPX file use it only while they are created; Rust never releases it |
 | Decoder | Rust library | Created through the ABI and destroyed exactly once after its operations have quiesced |
 | Workspace | Rust library | Created through the ABI; exclusively borrowed by one active call and destroyed exactly once when idle |
 | Image | Rust library | Immutable after publication; destroyed exactly once after all borrowed observations and copies finish |
 | Error | Rust library | Immutable after publication; destroyed exactly once after diagnostic copies finish |
 | Encoded bytes | Rust library | Immutable after publication; destroyed exactly once after all copies and writes finish |
 | File metadata | Rust library | Immutable after publication; destroyed exactly once after all copies finish |
+| JPX file | Rust library | Immutable after publication; destroyed exactly once after all calls on it have returned, before or after the frames, images and bytes that came from it |
+| JPX frames | Rust library | Created through the ABI; every call on it takes its lock; destroyed exactly once after all calls on it have returned |
 | Cancellation flag | Rust library | Created through the ABI; may be set, cleared and read from any thread, and destroyed exactly once after every call that it was given to has returned |
 | Destination buffer | Consumer | Valid and exclusively writable for the complete synchronous copy call |
 | Encoder input | Consumer | Every structure, plane and array that an encode or wrap call names stays valid and unwritten until that call returns; Rust keeps no pointer to it |
@@ -564,6 +626,9 @@ handle, not inferred from C pointer constness:
 - an encode holds no state between calls, so concurrent encodes may share their
   input, which each only reads; its worker threads end their use of that input
   before it returns;
+- a JPX file is immutable and may serve concurrent calls;
+- calls on one JPX frames handle run one after another, whichever threads make
+  them;
 - a writer callback runs on the calling thread;
 - a cancellation flag is atomic, and any thread may request, reset or observe it
   during any call;
@@ -777,6 +842,16 @@ truncation and each damaged box fails closed, and that the limits hold. They
 compare the ICC options, metadata, cinema profiles and regions with the facade,
 and read encoder structures of each earlier size. Native tests assert the new
 layouts and run each operation.
+For JPX files, one text says what the facade gives for a file: every description,
+list, copied byte, codestream, layer, picture and refusal, with its message. Rust
+tests and the native C11/C++17 tests each write that text from ABI calls alone,
+for project-authored files that have every kind of description and break each rule
+that a file may break, and require the same text. Rust tests require it of
+truncated and altered files too. They also cover each list with ranges that it
+has and has not, copies that do not fit, the limits against the facade's, the
+options, the single read of the source, pictures after the file is destroyed,
+presentations taken by turns, concurrent calls on both handles and panic
+containment.
 Compile-fail Rust consumer tests independently require unsafe calls for each
 pointer-dependent export, with safe version queries as positive controls. The
 reversible-MCT regional regression also checks exact one-plane output through

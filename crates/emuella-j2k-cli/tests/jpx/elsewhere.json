@@ -1,0 +1,95 @@
+{
+  "format": "jpx",
+  "bytes": 301,
+  "brand": "jpx ",
+  "minor_version": 1,
+  "compatible_brands": [
+    "jpx "
+  ],
+  "departures": [],
+  "requirements": {
+    "fully_understand": "0xc0",
+    "display": "0xc0",
+    "standard": [
+      {
+        "feature": 5,
+        "mask": "0x80"
+      },
+      {
+        "feature": 13,
+        "mask": "0x40"
+      }
+    ],
+    "vendor": []
+  },
+  "data_references": [
+    "elsewhere.jpx"
+  ],
+  "top_level_codestreams": 1,
+  "layer_count": 1,
+  "presentation_threads": 0,
+  "codestreams": [
+    {
+      "index": 0,
+      "offset": null,
+      "length": null,
+      "fragments": [
+        {
+          "offset": 152,
+          "length": 40,
+          "data_reference": 1
+        },
+        {
+          "offset": 192,
+          "length": 73,
+          "data_reference": 1
+        }
+      ],
+      "image_header": {
+        "width": 3,
+        "height": 3,
+        "components": 1,
+        "sample_format": {
+          "precision": 8,
+          "signed": false
+        },
+        "compression_type": 7,
+        "unknown_color_space": false,
+        "intellectual_property": false
+      },
+      "component_formats": [
+        {
+          "precision": 8,
+          "signed": false
+        }
+      ],
+      "palette": null,
+      "component_mapping": null
+    }
+  ],
+  "layers": [
+    {
+      "index": 0,
+      "codestreams": [
+        0
+      ],
+      "color_specifications": [
+        {
+          "method": "enumerated",
+          "space": 17,
+          "bytes": 0,
+          "precedence": 0,
+          "approximation": 1
+        }
+      ],
+      "channel_definitions": null,
+      "opacity": null,
+      "registration": null,
+      "resolution": null,
+      "pixel_formats": null
+    }
+  ],
+  "composition": null,
+  "extensions": [],
+  "metadata": []
+}

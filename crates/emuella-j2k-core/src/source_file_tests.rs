@@ -667,25 +667,89 @@ fn limits_hold_before_the_boxes_are_read() {
         limits
     };
     let defaults = Part1SourceIndexLimits::default();
-    // The signature, file type, header and codestream, and four of metadata.
-    open(boxes(8, 1_000), defaults).unwrap();
-    assert_eq!(
-        open(boxes(7, 1_000), defaults),
-        Err(J2kError::LimitExceeded {
-            limit: "max_boxes",
-            requested: 8,
-            maximum: 7,
-        })
-    );
+    // The signature, file type, header and codestream, and four of metadata,
+    // then the compatible brand, and the image header, colour specification and
+    // resolution in the JP2 Header box.
+    let least = 8 + 1 + 3;
+    open(boxes(least, 1_000), defaults).unwrap();
+    for maximum in 0..least {
+        assert!(matches!(
+            open(boxes(maximum, 1_000), defaults),
+            Err(J2kError::LimitExceeded {
+                limit: "max_boxes",
+                requested,
+                maximum: stated,
+            }) if requested > stated && stated == maximum as u64
+        ));
+    }
     assert!(matches!(
-        open(boxes(8, 20), defaults),
+        open(boxes(least, 20), defaults),
         Err(J2kError::LimitExceeded {
             limit: "max_bytes",
             maximum: 20,
             ..
         })
     ));
-    assert!(open(boxes(8, 1_000), defaults.with_header_bytes(16)).is_err());
+    assert!(open(boxes(least, 1_000), defaults.with_header_bytes(16)).is_err());
+}
+
+/// The boxes within the JP2 Header box and the compatible brands count together
+/// with the boxes at the top level.
+#[test]
+fn boxes_in_the_header_and_brands_count_as_boxes() {
+    let file = file(
+        1,
+        &FileWriteOptions::new(FileFormat::Jp2, FileColor::Grayscale),
+        false,
+        1,
+    );
+    // The file with `added` at the end of the contents of its box `kind`.
+    let with = |kind: &[u8; 4], added: &[u8]| {
+        let at = file.windows(4).position(|found| found == kind).unwrap() - 4;
+        let length = u32::from_be_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        let contents = [&file[at + 8..at + length], added].concat();
+        [&file[..at], &boxed(kind, &contents), &file[at + length..]].concat()
+    };
+    let open = |file: &[u8]| SourceFileDecoder::open(SliceSource::new(file)).map(|_| ());
+    let metadata = |file: &[u8]| {
+        read_source_file_metadata(&SliceSource::new(file), &FileMetadataLimits::default())
+            .map(|_| ())
+    };
+    // The four of the top level, the brand, and the two in the header.
+    let most = FileMetadataLimits::default().max_boxes - 7;
+    let long = [&[0, 0, 0, 1][..], b"free", &17_u64.to_be_bytes(), &[0]].concat();
+    for (kind, item) in [
+        (b"jp2h", &boxed(b"free", &[])),
+        (b"jp2h", &long),
+        (b"ftyp", &b"jp2 ".to_vec()),
+    ] {
+        let whole = with(kind, &item.repeat(most));
+        assert_eq!((open(&whole), metadata(&whole)), (Ok(()), Ok(())));
+        for more in [1, 1 << 17] {
+            let hostile = with(kind, &item.repeat(most + more));
+            for refused in [open(&hostile), metadata(&hostile)] {
+                assert!(matches!(
+                    refused,
+                    Err(J2kError::LimitExceeded {
+                        limit: "max_boxes",
+                        requested: 65_537..,
+                        maximum: 65_536,
+                    })
+                ));
+            }
+        }
+    }
+    // Damage among the boxes is the parser's to refuse, as it does in memory.
+    for damage in [&[0, 0, 0, 7][..], &[0; 4], &[0, 0, 0, 9], &[0, 0, 0, 1]] {
+        for tail in [&b"free"[..], b"", b"free\0\0\0\0\0\0\0"] {
+            let damaged = with(b"jp2h", &[damage, tail].concat());
+            assert!(inspect(&damaged, &InspectOptions::default()).is_err());
+            assert!(!matches!(
+                open(&damaged),
+                Ok(()) | Err(J2kError::LimitExceeded { .. })
+            ));
+        }
+    }
 }
 
 #[test]

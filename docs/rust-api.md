@@ -19,6 +19,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Decode many requests from one positioned source, with cancellation and work counts | `SourceDecoder`, `CodestreamSource`, `Part1SourceIndexLimits`, `Part1DecodeWork`, `J2kError::Cancelled` | [Open-once source](general-part1-decode.md#open-once-source-cancellation-and-threading); raw codestreams the general Part 1 path admits |
 | Render a region, tile, reduction or the first quality layers | `decode_rendered_partial`, `decode_rendered_partial_info`, `decode_rendered_partial_into` | [Parts of an image](jp2-presentation.md#parts-of-an-image); this is separate from native partial output |
 | Decode a JP2 or JPH file from one positioned source, without reading it whole | `SourceFileDecoder`, `SourceFileLimits`, `CodestreamSource` | [Files read on demand](jp2-presentation.md#files-read-on-demand); rendered images, and components as `SourceDecoder` gives them |
+| Find the JPIP data-bins of a raw, JP2 or JPH codestream, and those that a view window needs | `DataBinIndex`, `DataBinTiles`, `TileBins`, `DataBinWindow`, `WindowPlan`, `DataBinBoxes` | [The data-bins](jpip.md#the-data-bins); it finds and reads coded bytes and decodes no samples |
 | Stop a decode that is running | `decode_with_stop`, `decode_partial_with_stop`, `decode_rendered_partial_with_stop`, the `_with_stop` methods of `SourceDecoder` and `SourceFileDecoder`, `J2kError::Cancelled` | [Cancellation](general-part1-decode.md#open-once-source-cancellation-and-threading) |
 | Convert decoded components to sRGB with an ICC profile | `apply_icc_profile`, `apply_icc_profile_with_black_point_compensation`, `IccRenderingIntent` | [Any ICC profile](jp2-presentation.md#any-icc-profile) |
 | Encode lossless or target-rate Part 1 | `encode`, `encode_into`, `ImageView`, `Plane`, `EncodeOptions`, `EncodeQuality`, `OutputFormat` | [Getting started](getting-started.md), [precision](part1-precision.md), [rate control](encoder-rate-control-calibration.md) |
@@ -30,7 +31,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file, in memory or from a positioned source | `read_file_metadata`, `read_source_file_metadata`, `SourceFileMetadata`, `FileMetadataBox`, `FileMetadata`, `FileMetadataPlace`, `FileMetadataLimits` | [Reading metadata](file-writing.md#reading-metadata); payloads are borrowed and not parsed |
 | Describe a JPX file, and take any one of its codestreams to decode as a raw one | `read_jpx`, `read_jpx_codestream`, `JpxFile`, `JpxLimits`, `JpxRule`, `JpxDeparture` | [JPX files](jpx.md). `JpxFile::departures` lists [the rules that a file breaks](jpx.md#departures) |
 | Render one compositing layer of a JPX file | `decode_jpx_layer` | [Rendering a compositing layer](jpx.md#rendering-a-compositing-layer) |
-| Compose and animate the layers of a JPX file, one picture at a time | `compose_jpx`, `JpxFrames`, `JpxFrame`, `JpxFrameLimits`, `JpxComposition`, `JpxInstructionSet`, `JpxInstruction`, `JpxCrop`, `JpxRotation` | [Composing the layers](jpx.md#composing-the-layers) |
+| Compose and animate the layers of a JPX file, one picture at a time | `compose_jpx`, `JpxFrames`, `JpxPausedFrames`, `JpxFrame`, `JpxFrameLimits`, `JpxComposition`, `JpxInstructionSet`, `JpxInstruction`, `JpxCrop`, `JpxRotation` | [Composing the layers](jpx.md#composing-the-layers) |
 | Play a presentation thread that layer extensions add to a JPX file | `compose_jpx_thread`, `JpxLayerExtension`, `JpxCompositingGroup` | [Presentation threads](jpx.md#presentation-threads) |
 | Write a JPX file | `write_jpx`, `write_jpx_into`, `JpxContents`, `JpxCodestreamSource`, `JpxCodestreamGroup`, `JpxCodestreamItem`, `JpxVendorFeature` | [Writing a file](jpx.md#writing-a-file) |
 | Read a Motion JPEG 2000 file: decode its frames and fields, find the one shown at a time, and take its audio samples | `Mj2Movie::read`, `Mj2Track::sample_at`, `Mj2Track::frame`, `Mj2Track::samples_from`, `Mj2Frame::decode`, `Mj2Frame::decode_partial`, `Mj2Frame::decode_rendered_partial`, `Mj2Picture` | [Motion JPEG 2000](motion-jpeg-2000.md); audio is not decoded, and nothing that composes tracks is applied |
@@ -218,8 +219,8 @@ changes, quality layers and the optional marker segments, and
 | Field | Meaning |
 |---|---|
 | `max_threads` | The most threads, counting the calling one, at most `GeneralEncodeControl::MAX_THREADS`. Unset, it is the size of rayon's current pool with the `parallel` feature and one without. Their number never changes the codestream. |
-| `max_working_bytes` | The most working storage at once. `general_encode_requirements` tells the least of it before the samples exist; coded data adds to that. |
-| `max_output_bytes` | The longest codestream to return. |
+| `max_working_bytes` | The most working storage at once. `general_encode_requirements` tells the least of it before the samples exist; coded data adds to that, and so do the [tables and arrays of Part 2](part2-encoding.md#bounds) in the main header. |
+| `max_output_bytes` | The longest codestream to return. Comments that alone take more are refused before any is copied. |
 | `stop` | An `AtomicBool` that ends the encode with `J2kError::Cancelled` once set. |
 
 `GeneralEncodeLayers` gives the quality layers by coding

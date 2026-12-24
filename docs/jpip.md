@@ -19,9 +19,10 @@ JPIP program has been tried against it, and conformance to a profile of Annex J
 | Part | Where | State |
 |---|---|---|
 | Messages, requests, response headers, sessions and cache models | `emuella-jpip` | [Exists](#the-protocol-package) |
-| Data-bins: which bytes of a codestream or file are in which bin, and the ordered bins of a view window | `emuella-j2k-core`, through the facade | Planned |
-| Reconstruction: a codestream or file from what a client has received | `emuella-j2k-core`, through the facade | Planned |
-| Server and client over HTTP | `emuella-jpip-http`, a new package on the standard library alone | Planned |
+| Data-bins: which bytes of a codestream or file are in which bin, and the ordered bins of a view window | `emuella-j2k-core`, through the facade | [Exists](#the-data-bins) |
+| Reconstruction: a codestream or file from what a client has received | `emuella-j2k-core`, through the facade | [Exists](#reconstruction) |
+| Server over HTTP | `emuella-jpip-http`, on the standard library alone | [Exists](#the-server) |
+| Client over HTTP | `emuella-jpip-http` | Planned |
 | `serve` and `fetch` | `emuella-j2k-cli` | Planned |
 
 Each part knows only what it must:
@@ -61,10 +62,10 @@ codestream, whose index is 0.
 
 The decoder refuses damaged or truncated codestreams, and JPIP does not change
 that. A partial cache is not a damaged codestream: each bin says how many of its
-bytes have arrived, and its last byte is marked. Reconstruction will use only
-packets that are complete, and will write each absent one as an empty packet,
-which Part 1 allows. The decoder then reads a codestream without faults that
-holds fewer layers or resolutions. Bytes that break the rules of a message, that
+bytes have arrived, and its last byte is marked. [Reconstruction](#reconstruction)
+uses only packets that are complete, and writes each absent one as an empty
+packet, which Part 1 allows. The decoder then reads a codestream without faults
+that holds less of the picture. Bytes that break the rules of a message, that
 contradict bytes received before, or that do not form the packets they are said
 to form, are an error and not a gap.
 
@@ -109,9 +110,9 @@ Also outside JPIP in Emuella are:
   and the server grants a channel over HTTP if the request allows that too, or
   else serves the request as if it had asked for no channel;
 - more than one codestream in a target;
-- encryption and authentication. The server will listen on the local machine
-  unless told otherwise, and one that others can reach needs a reverse proxy in
-  front of it that provides both.
+- encryption and authentication. The server listens on the local machine unless
+  told otherwise, and one that others can reach needs a reverse proxy in front of
+  it that provides both.
 
 ## The protocol package
 
@@ -148,6 +149,8 @@ whatever has happened.
   that could not be read, and `Sessions::refuse` records them. A channel with
   more such numbers in store than it can remember is closed, so that no request
   waits for one that will not come.
+- A channel whose opening request is given up before its turn is closed at once,
+  since no client knows its name.
 - A request for a new channel that there is no room for is served without one,
   on the channel that it names or on its own (C.3.3, pages 40 and 41). Only one
   that names another target than its channel's is refused.
@@ -181,6 +184,10 @@ keeps to `len`, to the server's own limits and, on request, to the natural
 boundaries that `align` asks for (C.7.1, pages 60 and 61). It can write the
 longer headers with an auxiliary value (A.2.2, pages 25 and 26).
 
+A caller that cannot hold the whole plan may hand it over in parts. The response
+ends after each, and `Responder::resume` gives the plan back to be filled again,
+with the same limits for all parts together.
+
 It ends with one of the reasons of D.3 (page 84):
 
 | Reason | Code | When |
@@ -205,6 +212,269 @@ that contradict what it holds.
 for one narrow form of request. They behave as before. The
 [package's README](../crates/emuella-jpip/README.md) describes them.
 
+## The data-bins
+
+`DataBinIndex` opens a raw codestream, or a JP2 or JPH file with one codestream,
+from memory or from any `CodestreamSource`. It takes whatever the general decoder
+reads: every progression order and change of it, tile-parts in any order, packet
+headers in the packets or packed in PPM or PPT marker segments, HTJ2K, and in a
+raw codestream the Part 2 extensions that the decoder has.
+
+It keeps the headers of the codestream and the places of the file's boxes, and
+no packet body. `DataBinTiles::bins` finds the packets of one tile by the walk
+that a decode makes, with the same checks. It reads the tile 4 KiB at a time and
+keeps 16 bytes for each packet, in a `TileBins` that the caller may hold for as
+long as it likes. Damage in a tile is found then, and not when the index opens.
+
+### What each data-bin has
+
+| Data-bin | Clause and page | Contents |
+|---|---|---|
+| Main header | A.3.5, 28 | Everything before the first SOT marker |
+| Tile header | A.3.3, 27 and 28 | The marker segments of the tile's tile-part headers, in order, without SOT and SOD. It exists when it is empty |
+| Tile | A.3.4, 28 | The tile's tile-parts, whole and in order |
+| Precinct | A.3.2, 26 to 28 | The precinct's packets in the order of their layers, with their headers, SOP and EPH where those are in the tile-parts |
+| Metadata | A.3.6, 28 to 34 | Boxes, as below |
+
+`DataBinIndex::read` and `read_precinct` read any part of one.
+`TileBins::layer_end` gives the end of each layer in a precinct, and
+`DataBinIndex::boundary` the ends that a message in another data-bin may stop at
+without cutting a tile-part or a box (C.7.1, pages 60 and 61).
+`TileBins::layers_complete` and `levels_missing` give the auxiliary values of
+A.2.2 (pages 25 and 26).
+
+### What a view window needs
+
+`DataBinTiles::plan` turns a `DataBinWindow` into a `WindowPlan` by the headers
+alone, without reading a tile. For a JPP-stream, `WindowPlan::precinct_steps`
+gives the main header, the header of each tile that the window touches, and then
+the precincts: all of the first layer from the lowest resolution up, then the
+second layer, and so on. A response that is cut short then holds the whole window
+at a lower quality. For a JPT-stream, the plan names the tiles, and
+`TileBins::window_end` says how much of each must be sent.
+
+The plan has each precinct that a sample of the window depends on:
+
+- An edge that falls between two samples of a component moves outwards.
+- Where the image starts before the first sample of a component, that sample
+  shows there too, as it does in a rendered picture.
+- One level of synthesis reaches two places further with the 5-3 transform, and
+  four with the 9-7 transform, on each side. The plan follows that down to the
+  lowest resolution.
+- A window that wants one of the first three components of a tile with a
+  component transform gets all three. With a component transform of Part 2, it
+  gets every component.
+- Where Part 2 gives a tile-component other sub-bands or another kernel, the plan
+  takes every precinct of the resolutions that the window needs.
+
+### Metadata
+
+Metadata-bin 0 has the boxes at the top level of the file, in order. The box of
+the codestream is replaced by a placeholder that names codestream 0. Each other
+box longer than 256 bytes, except the signature and File Type boxes, is replaced
+by a placeholder too, and its contents are a metadata-bin of their own, numbered
+from 1 in the order of the file. No box inside another is replaced. A raw
+codestream has metadata-bin 0 alone, which is empty.
+
+`DataBinIndex::window_boxes` gives what every view window needs of them (C.5.1,
+pages 54 and 55): metadata-bin 0 and the contents of the JP2 Header, Reader
+Requirements and Composition boxes. `box_steps` answers a request for boxes by
+type, depth and amount (C.5.2, pages 56 to 60), with the placeholders that lead to
+them.
+
+## Reconstruction
+
+`rebuild_codestream` makes a raw codestream of the data-bins that a client holds,
+and `rebuild_file` a JP2 or JPH file, or the raw codestream if that is what the
+target was. The caller lends the start of each data-bin, up to the first byte
+that has not come, and says whether that is all of it. `Cache::held` gives
+exactly that. The result is a `RebuiltImage`, or the data-bin that must come
+first:
+
+- A codestream needs the whole main header. A file also needs all of metadata-bin
+  0 and of the boxes that say how to show the image.
+- Everything else may be absent. `RebuiltImage` counts the packets that are in
+  the result, those that are not, the tiles without a header and the boxes left
+  out. `is_complete` says that nothing is missing.
+
+The codestream crate does the work, by the walk that finds the packets for a
+server, with the checks of a decode.
+
+### Why a partial cache is not a guess
+
+The decoder still refuses damaged input, and there is no way to ask it for less.
+What it reads here is a codestream without faults:
+
+- **A packet is copied only when all of it is held**, header and body. Its bytes do
+  not change, but for an SOP marker segment, which is dropped.
+- **An absent packet is written as an empty one**: a zero bit, padded to a byte, and
+  an EPH marker where COD asks for one. It says that no code-block has more data
+  in that layer (ISO/IEC 15444-1 B.9 and B.10.3). It is what an encoder writes
+  that has nothing to add.
+- **After the first absent packet of a precinct, its later ones are absent too.**
+  The header of a packet can be read only after those before it.
+- **A tile without its header gets empty packets alone**, as the main header
+  describes it. Its samples are those of coefficients that are all zero. The header
+  could change how data is coded, and there is no data.
+
+So the picture is exactly the one that the decoder gives for the packets that are
+held. More data may improve it, and never contradicts it.
+
+**Damage is refused.** This is anything that no codestream could have: a packet
+that breaks the rules, a data-bin that is marked whole and ends inside a packet
+or has more than its packets, or a tile-part that is out of place. A data-bin
+that is not whole may end anywhere, but the bytes that it has must be the start of
+sound ones. A tile's header may replace marker segments of the main header. So
+when those do not agree, and the header of a tile has not come, the answer is that
+it must come, and no picture is given.
+
+### What the codestream has
+
+It has the main header and the marker segments of each tile, and so the coding of
+the original. These differ:
+
+- Each tile has one tile-part, in the order of the tiles.
+- Packet headers are in the packets. TLM, PLM, PLT, PPM and PPT are left out,
+  since what they say would be false.
+- A tile's POC marker segments are joined in its one header.
+
+The encoded blocks are the same bytes, so a full cache gives the original
+samples. Marker segments that name a profile stay as they were, though the new
+tile-parts and markers may not keep to that profile's rules.
+
+It takes memory for the result, for the headers once more, and for the packet
+state of one tile at a time.
+
+### What the file has
+
+The boxes are those of the metadata-bins, with each placeholder replaced by the
+box that it stands for, or by the equivalent that it offers when that is what is
+held (A.3.6.3, pages 31 to 33).
+
+- The signature, File Type, JP2 Header, Reader Requirements, Codestream Header,
+  Compositing Layer Header, Composition and Compositing Layer Extensions boxes are
+  waited for, with everything in them.
+- One thing in them may be absent: a Colour Specification box after the first. A
+  reader of JP2 files ignores it (ISO/IEC 15444-1:2024 I.5.3.3), and a server may
+  leave it out. The same is done in the Colour Group box of a JPX file, though a
+  JPX reader may choose among its colour specifications, so `absent_boxes` counts
+  each one that is left out.
+- Any other box at the top level that is not held whole is left out and counted.
+- So are the cross-references and indexes that name places in the original file
+  (ISO/IEC 15444-2, and Annex I of this part), since they would be false.
+- A file with no codestream, or with two, is not supported.
+
+## The server
+
+`Server::start` takes a `Catalogue` and `ServerOptions`, and answers until the
+`Server` is stopped or dropped. One thread accepts connections, and each
+connection has a thread of its own.
+
+### Targets
+
+The caller adds each image with a name, an identifier and a `CodestreamSource`.
+The server never opens a file, and a name from a request is only looked up. A name
+may have `/` in it, but does not start with one.
+
+A request names its target by `target`, or else by the channel in `cid`, by the
+path of the URL, or by `tid`, in that order (C.2.1, pages 38 and 39). The identifier
+is the server's `tid`. Clients keep what they have received under it, so it must
+change when the image does. The source must give the same bytes for as long as the
+server runs.
+
+### Whom it answers
+
+The server listens on `127.0.0.1`, on a port that the system chooses, unless
+`ServerOptions::address` says otherwise. It answers requests for `localhost`, for
+a numeric address and for the names in `ServerOptions::hosts`, and gives any other
+`Host` status 421. A page in a browser could otherwise reach a server on the same
+machine through a name of its own.
+
+There is no encryption, no authentication and no limit on what one client takes of
+the room for all. A server that others can reach needs a reverse proxy in front of
+it for these. Everyone who can reach the port can see every image in the catalogue.
+
+### HTTP
+
+It takes GET with the fields in the URL and POST with them in the body (F.2,
+pages 88 and 89), one request after another on a connection. HEAD and OPTIONS,
+which F.5 leaves to the server, get status 405. A response is sent in chunks, or
+to the end of the connection for a client of HTTP/1.0. It is marked `no-cache`. A
+request whose length could be read in two ways is refused.
+
+`type` chooses the form of the response. Without it, an `Accept` header that lists
+`image/jpt-stream` and not `image/jpp-stream` gets that form, and all others get
+JPP. The parameter `ptype=ext` or `ttype=ext` of a type gets the longer message
+headers (C.7.3, pages 61 and 62).
+
+| Status | When, besides a query that cannot be read |
+|---|---|
+| 202 | A later request on the channel took over before this one had its turn |
+| 404 | The catalogue has no such target |
+| 415 | None of the types asked for can be given, or the channel has the other form |
+| 500 | The image cannot be read, or the memory for packets and plans is too small for the request |
+| 501 | A field that is refused, or a preference with `/r` that cannot be met, which `JPIP-pref` names |
+| 503 | The channel does not exist or has ended, there are too many connections, or time ran out before there was any data |
+
+HTTP's own faults have the statuses that HTTP gives them: 400, 405, 408, 411, 413,
+414, 415, 417, 421, 431, 501 and 505.
+
+### A response
+
+The boxes that every window needs come first, then boxes asked for with priority,
+the main header and the image in the order of the window's plan, and at the end the
+other boxes. The packets of a tile are looked up when the response comes to the
+tile. Not more than 32 KiB and one message are put together before they go out.
+
+What a session holds as sent follows what went out. When a source fails, the
+messages that could not be made are taken back. When a connection breaks in the
+middle of a response, all of that response is, since the server cannot know how
+much of it arrived. A client that has some of it can say so with `model`, and one
+that has lost an earlier response must.
+
+### Limits of the server
+
+`ServerLimits` has them all, with these defaults:
+
+| Quantity | Default |
+|---|---|
+| Connections, and requests on one | 64 and 1,000 |
+| Bytes of a request's line and headers, number of headers, bytes of a body | 32 KiB, 100 and 64 KiB |
+| Time between requests, for a request to arrive, and for its turn on its channel | 60 s, 10 s and 30 s |
+| Time for the client to take one part of a response, and for all of it | 20 s and 60 s |
+| Time for responses to end when the server stops | 2 s |
+| Sessions, channels of one, requests waiting on a channel | 32, 4 and 8 |
+| Bins in the model of a session | 16,384 |
+| Idle time and lifetime of a session | 5 minutes and 12 hours |
+| Body of one message, and bytes of a response | 64 KiB and 256 MiB |
+| Steps of a response: data-bins, and layers of them, that it looks at | 262,144 |
+| Memory for the packets of tiles and the plans of windows | 256 MiB, with a half for each |
+| Tiles whose packets are found at the same time | 1 |
+
+A response that reaches a limit of time, bytes or steps ends with reason 7, or has
+status 503 if time is up before it has any data, and
+the same request on the channel goes on from there. Steps over what the client
+holds count too, so a window with more steps than the limit never ends with reason
+2. It must be asked for in smaller parts. So must one with more data-bins than the
+model of a session has room for, as those over it are forgotten and sent again.
+
+Packets of tiles are kept for as long as there is room, and those used longest ago
+go first. The tile with the most packets must fit in its half, with 16 bytes for
+each packet. Finding them takes more memory for a while, which is why few tiles
+may be at it together. A request that says what it holds of a tile, in layers or by
+place, has the packets of that tile looked up as well, and no request holds on to
+packets while it waits for others or for its client. There is no limit for each
+client: one that keeps asking for tiles that are not at hand slows the others down.
+
+The model of a session stays in memory until the first request after the session
+has expired.
+
+`Server::stop` accepts no more, ends the requests that wait, gives responses the
+time above and then cuts them off. A response that needs the packets of another
+tile, and does not find them at hand, ends with reason 7 before that. It returns
+when every thread has ended, and one that is in the middle of finding the packets
+of a tile finishes that first.
+
 ## Limits
 
 A server takes every client to be hostile, and a client every server. Each
@@ -224,16 +494,29 @@ quantity that the other side chooses has a limit that applies before it is used.
 | Body of a message, number of messages, bytes and steps of a response | `ResponseLimits` | Caller |
 | Body of a message that is received | The argument of `Decoder::for_stream` | Caller |
 | Bytes, bins, runs in a bin and length of a bin in a client's cache | `CacheLimits` | Caller |
+| Headers, markers and tile-parts of an indexed codestream, and boxes of its file at every depth | `SourceFileLimits` | Caller |
+| Packets of a tile | 4,194,304, as in the decoder | Fixed |
+| Bytes of a rebuilt codestream or file, and bytes copied to make its boxes | `DataBinRebuildLimits`: 256 MiB | Caller |
+| Packets of a rebuilt codestream, held or not | `DataBinRebuildLimits`: 2^25 | Caller |
+| Bytes of packet state set up for all tiles of it, one tile at a time | `DataBinRebuildLimits`: 8 GiB | Caller |
+| Headers, markers and tile-parts of it | `DataBinRebuildLimits::codestream` | Caller |
+| Boxes read for a rebuilt file, each time that one is read | `DataBinRebuildLimits`: 65,536 | Caller |
+| Depth of boxes in boxes of a rebuilt file | 32 | Fixed |
+| Resolutions of tile-components in the plan of one window | `WindowPlan::MAX_RUNS`: 1,048,576 | Fixed |
+
+The limit on boxes of an indexed file holds for two counts, each alone: the boxes at
+every depth, and those at the top level and directly in the JP2 Header box together
+with the compatible brands of the File Type box.
 
 Numbers are unsigned and of at most 64 bits. A larger one is refused, and is
 never cut short.
 
-The server and client over HTTP will add limits on connections, on the time that
-a peer may take to send or to receive, and on the length of headers.
+The server over HTTP adds [limits of its own](#limits-of-the-server).
 
 Names of channels are the only thing that keeps one client out of another's
-session, so a server must choose them so that they cannot be guessed. The package
-checks their syntax and that they are not in use, and makes none.
+session, so a server must choose them so that they cannot be guessed. `emuella-jpip`
+checks their syntax and that they are not in use, and makes none. Those of
+`emuella-jpip-http` have 128 random bits.
 
 ## Readings chosen
 
@@ -241,7 +524,9 @@ Where the text leaves something open, or could be read in two ways:
 
 - **First `qid`.** When the request that opens a channel has no `qid`, the first
   one on the channel that has may be 1 or 2, since the opening request may or may
-  not count as the first (C.3.5, page 41). When both wait, 1 goes first.
+  not count as the first (C.3.5, page 41). When both wait, 1 goes first. When 2
+  is refused before 1 arrives, its turn has passed, and 1 is then refused as
+  already passed.
 - **`qid=0`** is the same as none.
 - **`twait`** gives the latest time at which the request should take over
   (C.7.8, page 64). It takes over at once, which is never too late.
@@ -266,6 +551,49 @@ Where the text leaves something open, or could be read in two ways:
   this server does not do.
 - **Another host in `JPIP-cnew`.** `NewChannel` gives a client what the server
   said. Whether to follow it to another host is for the client to decide.
+- **Markers that a precinct or a tile header may have.** SOD may be in a tile
+  header data-bin or not (A.3.3, pages 27 and 28), and here it is not. Marker segments
+  that describe tile-parts, such as TLM, PLM and PLT, stay as the codestream has
+  them, and are of no use to a client that has precincts.
+- **Packets without a byte.** With packed packet headers a packet may have no
+  bytes in its tile-part. It counts as complete in its precinct as soon as the
+  layer before it is, and in its tile as soon as everything before it is there.
+- **A window smaller than the lowest resolution.** A tile-component with fewer
+  decomposition levels than the window discards serves with its lowest
+  resolution, and the region is widened to whole samples of that.
+- **Components that a transform joins.** `comps` counts components as they are
+  before the inverse component transform (C.4.8, page 47), so a request for one
+  of them asks for that one alone. The plan takes the others that the transform
+  joins to it as well. That is more than was asked for, and without it a client
+  could show no component of the picture.
+- **The JP2 Header box** is sent whole with every window, though the text lets a
+  server leave out most of a second Colour Specification box.
+- **A request for the codestream's box** is answered with its placeholder, as its
+  contents are in the other data-bins.
+- **A box that should hold boxes** and does not is one piece, in which no box is
+  found.
+- **Packed packet headers of several tiles.** The text puts PPM in the main header
+  data-bin and SOT in none. Which headers are of which tile then follows only from
+  TLM, which gives the tile of each tile-part. Without TLM, a codestream of several
+  tiles with PPM is refused as not supported in reconstruction, though a server can
+  serve it.
+- **An SOP marker segment** that COD allows and a packet does not have is no fault
+  (ISO/IEC 15444-1 A.8.1). One that is there must have the packet's number.
+- **A placeholder that offers both** a metadata-bin and a codestream for a box, as
+  A.3.6.3 allows, is taken to stand for the codestream.
+- **Components sent for others.** `JPIP-comps` lists the components of the request
+  that exist, when some do not (D.2.11). It does not name those that come with
+  them because a transform joins them, as the client asked for none of these.
+- **A window without a frame size** gets the main header and the boxes that every
+  window needs, as C.4.2 (page 45) gives it no part of the image.
+- **Preferences that are met.** Every response is a start of the whole window at a
+  rising quality, so any preference about windows is met, and so is any on data
+  that a window does not need, since none is sent. Placeholders are those of
+  metadata-bins. The rest cannot be met.
+- **The end of a window** has reason 2 even when the window is the whole image,
+  since the server does not look at whether more could be asked for.
+- **A placeholder in another box** is refused, unless the contents of that box are
+  a metadata-bin. A.3.6.2 (page 30) forbids it.
 
 ## Checks
 
@@ -284,3 +612,50 @@ project's own:
 - clients that drop bins and lose the ends of responses, and must still get
   every byte of what they ask for;
 - random calls to the sessions, whose limits must hold.
+
+The tests of the data-bins were written from the text too:
+
+- a codestream of two tiles written by hand, with every data-bin, auxiliary value
+  and boundary worked out from its packet headers, and files put together box by
+  box with their placeholders;
+- codestreams of every progression order, with packed and other packet headers,
+  several tile-parts, HTJ2K and Part 2 sub-bands, in which each byte must be in
+  exactly one data-bin or be one of the markers that none has;
+- the same for codestreams of the general encoder with point transforms, DC
+  offsets, a deadzone and a trellis of Part 2;
+- lengths of packets against those that a PLT marker segment gives;
+- windows decoded again after the body of every packet that their plan leaves out
+  was overwritten, which must not change a sample;
+- damage at every byte of small codestreams, and every truncation of them.
+
+The tests of reconstruction take the decoder's own answer for the original as the
+expected picture:
+
+- a full cache of each of the codestreams above, in both forms of stream, gives
+  the original samples;
+- a cache with fewer layers, fewer resolutions, one component or what one window
+  needs gives what the decoder gives for that part of the original;
+- a cache with any other packets gives, byte by byte, the codestream put together
+  from those packets and empty ones;
+- a cut after every byte of a tile data-bin, and after bytes all over the others,
+  gives a codestream that the decoder reads;
+- data-bins worked by hand give a codestream worked by hand, and damage to them is
+  refused;
+- a file goes through the messages of `emuella-jpip` a few hundred bytes at a time,
+  and is decoded after each response until it is the original.
+
+The tests of the server use a small client over connections on the loopback
+interface:
+
+- an image that is fetched whole, or a few hundred bytes at a time in a session,
+  in both forms, decodes to the samples of the original, and a window to those of
+  its region;
+- each response header, status and refusal, and requests of a channel that arrive
+  out of order over several connections;
+- malformed and slow requests, clients that take nothing in, sources that fail,
+  and each limit;
+- random changes to a request, after which the server still answers;
+- a stop while clients are idle, are half-way through a request, wait or do not
+  read, and while the packets of many tiles are looked up.
+
+No other JPIP program has read these data-bins or talked to this server.
