@@ -405,7 +405,7 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
             codestream: Some(codestream_info_from_codestream(
                 parsed,
                 codestream.header_bytes(),
-            )),
+            )?),
             container: Some(container_info(&container, &outline.bytes)?),
             support,
             records: Vec::new(),

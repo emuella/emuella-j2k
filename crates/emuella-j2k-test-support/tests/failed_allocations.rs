@@ -3,6 +3,10 @@
 //! The allocator of this test refuses every allocation of at least as many
 //! bytes as the largest that a call makes. The call must then say that storage
 //! was the cause, and succeed again once the storage is there.
+//!
+//! It also refuses one allocation after another, so that no step between takes
+//! the refusal for a property of the input. An allocation that the codec does
+//! not check ends the process, so each of those calls has a process of its own.
 #![allow(unsafe_code)]
 
 use emuella_j2k::{
@@ -21,9 +25,16 @@ struct Refusing;
 static REFUSED: AtomicUsize = AtomicUsize::new(usize::MAX);
 static LARGEST: AtomicUsize = AtomicUsize::new(0);
 
+/// The least number of bytes that is counted, the allocations counted, and the
+/// one of them that is refused.
+static COUNTED: AtomicUsize = AtomicUsize::new(usize::MAX);
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+static TURN: AtomicUsize = AtomicUsize::new(usize::MAX);
+
 fn refuses(bytes: usize) -> bool {
     LARGEST.fetch_max(bytes, SeqCst);
-    bytes >= REFUSED.load(SeqCst)
+    let turn = bytes >= COUNTED.load(SeqCst) && COUNT.fetch_add(1, SeqCst) == TURN.load(SeqCst);
+    turn || bytes >= REFUSED.load(SeqCst)
 }
 
 // SAFETY: Every pointer and layout goes to `System` unchanged, and a null
@@ -85,6 +96,10 @@ fn refused<T: PartialEq>(name: &str, call: impl Fn() -> Result<T, J2kError>) -> 
 // One test, because the allocator serves the whole process.
 #[test]
 fn storage_that_is_refused_is_told_from_damage() {
+    #[cfg(unix)]
+    if let Ok(turn) = std::env::var(in_turn::VARIABLE) {
+        return in_turn::child(&turn);
+    }
     let samples: Vec<u8> = (0..SIDE * SIDE)
         .map(|index| (index.wrapping_mul(2_654_435_761) >> 21) as u8)
         .collect();
@@ -150,4 +165,229 @@ fn storage_that_is_refused_is_told_from_damage() {
     refused("grey: rendered", || {
         decode(&file, &DecodeOptions::default())
     });
+
+    #[cfg(unix)]
+    in_turn::check();
+}
+
+#[cfg(unix)]
+mod in_turn {
+    use super::*;
+    use emuella_j2k::{InspectOptions, Region, decode_component_info, decode_partial, inspect};
+    use std::process::Command;
+
+    /// Holds the scenario of a child process and the allocation it refuses.
+    pub(super) const VARIABLE: &str = "EMUELLA_TEST_REFUSED_ALLOCATION";
+    /// The bytes of one component's samples in the smaller images.
+    const PLANE: usize = (SIDE * SIDE) as usize;
+
+    /// The calls, and the fewest bytes that are refused to each. Smaller
+    /// allocations are let through, to keep the processes few.
+    const SCENARIOS: [(&str, usize); 7] = [
+        ("a window of a tile above the coefficient bound", 1 << 14),
+        ("the components of a large lossless HT tile", 1 << 10),
+        ("inspection of a tiled HT codestream", 1 << 8),
+        ("components", 1 << 10),
+        ("components without coefficients", 1 << 10),
+        ("rendered", 1 << 10),
+        ("a source", 1 << 10),
+    ];
+
+    unsafe extern "C" {
+        fn signal(number: i32, handler: extern "C" fn(i32)) -> usize;
+        fn _exit(status: i32) -> !;
+    }
+
+    /// Ends a child whose unchecked allocation was refused, without a core file.
+    extern "C" fn aborted(_: i32) {
+        // SAFETY: `_exit` may be called from a signal handler.
+        unsafe { _exit(77) }
+    }
+
+    fn encoded(side: u32, count: usize, flat: bool, options: &GeneralEncodeOptions) -> Vec<u8> {
+        let samples: Vec<u8> = (0..side * side)
+            .map(|index| (index.wrapping_mul(2_654_435_761) >> 21) as u8)
+            .map(|sample| if flat { 128 } else { sample })
+            .collect();
+        let components =
+            vec![GeneralEncodeComponent::new(8, false, &samples, side as usize); count];
+        let control = GeneralEncodeControl::default().with_max_threads(1);
+        let image = GeneralEncodeImage::new(side, side, &components);
+        encode_general_with(&image, options, &GeneralEncodeMarkers::default(), &control).unwrap()
+    }
+
+    /// One flat tile whose packets are empty, so that a larger image and tile
+    /// in SIZ still agree with them. Comments keep the state of the packets in
+    /// proportion to the bytes.
+    fn enlarged(
+        side: u32,
+        count: usize,
+        comments: usize,
+        options: &GeneralEncodeOptions,
+    ) -> Vec<u8> {
+        let mut codestream = encoded(256, count, true, options);
+        for at in [8, 12, 24, 28] {
+            assert_eq!(codestream[at..at + 4], 256_u32.to_be_bytes());
+            codestream[at..at + 4].copy_from_slice(&side.to_be_bytes());
+        }
+        let tile_part = codestream
+            .windows(4)
+            .position(|marker| marker == [0xff, 0x90, 0, 10])
+            .unwrap();
+        let mut comment = vec![0xff, 0x64, 0xff, 0xf0, 0, 0];
+        comment.resize(2 + 0xfff0, 0);
+        codestream.splice(tile_part..tile_part, comment.repeat(comments));
+        codestream
+    }
+
+    /// Runs `call` with one allocation refused, or none, and prints how many it
+    /// made and what came of it.
+    fn report<T: std::fmt::Debug>(
+        (turn, least): (usize, usize),
+        call: impl FnOnce() -> Result<T, J2kError>,
+    ) {
+        TURN.store(turn, SeqCst);
+        COUNTED.store(least, SeqCst);
+        let result = call();
+        COUNTED.store(usize::MAX, SeqCst);
+        let outcome = match result {
+            Ok(value) => {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut hasher = DefaultHasher::new();
+                format!("{value:?}").hash(&mut hasher);
+                format!("gave {:x}", hasher.finish())
+            }
+            Err(J2kError::AllocationFailed { .. }) => "refused".to_owned(),
+            Err(error) => format!("{error:?}"),
+        };
+        println!("\noutcome {} {outcome}", COUNT.load(SeqCst));
+    }
+
+    pub(super) fn child(turn: &str) {
+        // SAFETY: The handler calls nothing but `_exit`. 6 is SIGABRT.
+        unsafe { signal(6, aborted) };
+        let (scenario, turn) = turn.split_once(' ').unwrap();
+        let (name, least) = SCENARIOS[scenario.parse::<usize>().unwrap()];
+        let turn = (turn.parse().unwrap(), least);
+        let cleanup = GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Cleanup);
+        let base = GeneralEncodeOptions::default();
+        let ht = base.with_block_coder(cleanup);
+        let parts = DecodeOptions::default().with_mode(DecodeMode::Components);
+        let window = |x, y, width, height| {
+            PartialDecodeOptions::default().with_region(Some(Region {
+                x,
+                y,
+                width,
+                height,
+            }))
+        };
+        match name {
+            "a window of a tile above the coefficient bound" => {
+                let codestream = enlarged(8192, 5, 40, &base);
+                report(turn, || {
+                    decode_partial(&codestream, &window(3000, 3000, 300, 300))
+                });
+            }
+            "the components of a large lossless HT tile" => {
+                let codestream = enlarged(9000, 1, 8, &ht.with_decomposition_levels(3));
+                report(turn, || decode_component_info(&codestream, &parts));
+            }
+            "inspection of a tiled HT codestream" => {
+                let codestream = encoded(SIDE, 3, false, &ht.with_tile_size(150, 150));
+                let options = InspectOptions::default().with_classify_support(true);
+                report(turn, || inspect(&codestream, &options));
+            }
+            "components" => {
+                let codestream = encoded(SIDE, 3, false, &ht);
+                report(turn, || decode(&codestream, &parts));
+            }
+            "components without coefficients" => {
+                let codestream = encoded(SIDE, 3, true, &base);
+                report(turn, || decode(&codestream, &parts));
+            }
+            "rendered" => {
+                let codestream = encoded(SIDE, 3, false, &base);
+                report(turn, || decode(&codestream, &DecodeOptions::default()));
+            }
+            "a source" => {
+                let codestream = encoded(SIDE, 3, false, &base);
+                let options = window(60, 50, 150, 140);
+                report(turn, || {
+                    SourceDecoder::open(SliceSource::new(&codestream))?.decode(&options)
+                });
+            }
+            unknown => panic!("{unknown}"),
+        }
+    }
+
+    /// The allocations that a child made and its outcome, or the size of the
+    /// unchecked allocation that ended it.
+    fn run(scenario: usize, turn: usize) -> Result<(usize, String), usize> {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "storage_that_is_refused_is_told_from_damage",
+                "--nocapture",
+            ])
+            .env(VARIABLE, format!("{scenario} {turn}"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        let failure = String::from_utf8_lossy(&output.stderr);
+        if output.status.code() == Some(77) {
+            let size = failure
+                .split("memory allocation of ")
+                .nth(1)
+                .and_then(|text| text.split(' ').next()?.parse().ok());
+            return Err(size.unwrap_or_else(|| panic!("{failure}")));
+        }
+        let context = || {
+            format!(
+                "{}, allocation {turn}: {text}{failure}",
+                SCENARIOS[scenario].0
+            )
+        };
+        assert!(output.status.success(), "{}", context());
+        let outcome = text.lines().find_map(|line| line.strip_prefix("outcome "));
+        let (count, outcome) = outcome
+            .and_then(|line| line.split_once(' '))
+            .unwrap_or_else(|| panic!("{}", context()));
+        Ok((count.parse().unwrap(), outcome.to_owned()))
+    }
+
+    pub(super) fn check() {
+        for (scenario, (name, _)) in SCENARIOS.into_iter().enumerate() {
+            let (count, whole) = run(scenario, usize::MAX).unwrap();
+            assert!(whole.starts_with("gave "), "{name}: {whole}");
+            let next = AtomicUsize::new(0);
+            let refused = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        loop {
+                            let turn = next.fetch_add(1, SeqCst);
+                            if turn >= count {
+                                break;
+                            }
+                            // A refusal that a fallback makes good is none.
+                            match run(scenario, turn) {
+                                Ok((_, outcome)) if outcome == "refused" => {
+                                    refused.fetch_add(1, SeqCst);
+                                }
+                                Ok((_, outcome)) => {
+                                    assert_eq!(outcome, whole, "{name}, allocation {turn}");
+                                }
+                                // Those of the headers and of one block.
+                                Err(size) => assert!(
+                                    size < PLANE || name.starts_with("a window"),
+                                    "{name}, allocation {turn}: {size} bytes"
+                                ),
+                            }
+                        }
+                    });
+                }
+            });
+            assert_ne!(refused.into_inner(), 0, "{name}: {count}");
+        }
+    }
 }

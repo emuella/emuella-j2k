@@ -4062,6 +4062,16 @@ fn decode_tile(
     Ok((samples, work))
 }
 
+/// `len` zero bytes for the packed samples of a component.
+fn zeroed_samples(len: usize) -> Result<Vec<u8>> {
+    let mut samples = Vec::new();
+    samples
+        .try_reserve_exact(len)
+        .map_err(|_| CodestreamError::allocation_failed())?;
+    samples.resize(len, 0);
+    Ok(samples)
+}
+
 /// Pack one component's reversible samples of at most 16 bits, in runs of
 /// samples shared among `threads`.
 fn reversible_component_samples_to_bytes(
@@ -4074,7 +4084,7 @@ fn reversible_component_samples_to_bytes(
         .len()
         .checked_mul(sample_bytes)
         .ok_or(CodestreamError::SizeOverflow)?;
-    let mut samples = alloc::vec![0_u8; len];
+    let mut samples = zeroed_samples(len)?;
     let wanted = threads.for_samples(coefficients.len());
     let run = coefficients.len().div_ceil(wanted).max(1);
     threads.for_each_part(
@@ -4113,7 +4123,7 @@ fn zero_component_samples(
         zero.get_mut(..sample_bytes)
             .ok_or(CodestreamError::SizeOverflow)?,
     )?;
-    let mut packed = alloc::vec![0_u8; len];
+    let mut packed = zeroed_samples(len)?;
     if zero != [0, 0] {
         let wanted = threads.for_samples(samples);
         let run = samples.div_ceil(wanted).max(1) * sample_bytes;
@@ -4274,19 +4284,17 @@ impl TileLayout {
     }
 
     /// Why a slot that holds bands cannot synthesise its window from them.
-    /// A tile whose whole planes exceed the decode bound holds bands whatever
+    /// Storage that could not be had is the error of the synthesis itself. A
+    /// tile whose whole planes exceed the decode bound holds bands whatever
     /// its coefficients, and theirs are too large. Any other slot's
-    /// coefficients were proved small enough before it held bands, so the
-    /// window's own storage could not be reserved.
+    /// coefficients were proved small enough before it held bands.
     fn window_refusal(&self) -> CodestreamError {
-        if self.one_by_one {
-            tile_planes_unsupported()
-        } else {
-            #[cfg(test)]
-            panic!("bands that may be a whole plane are held only where they suffice");
-            #[cfg(not(test))]
-            CodestreamError::allocation_failed()
-        }
+        #[cfg(test)]
+        assert!(
+            self.one_by_one,
+            "bands that may be a whole plane are held only where they suffice"
+        );
+        tile_planes_unsupported()
     }
 }
 
@@ -6060,7 +6068,7 @@ fn reconstruct_reversible(
                     plan,
                     transform::inverse_reversible_5_3_window,
                     storage,
-                )
+                )?
             {
                 work.windowed(&report);
                 continue;
@@ -6404,7 +6412,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
             if let Some(plan) = &plans[slot]
                 && irreversible_synthesis_fits(&peaks[slot])
                 && let Some(report) =
-                    synthesise_window(plane, stride, bands, plan, T::synthesise_window, storage)
+                    synthesise_window(plane, stride, bands, plan, T::synthesise_window, storage)?
             {
                 work.windowed(&report);
                 continue;
@@ -6750,9 +6758,11 @@ type WindowSynthesis<T> =
 /// `plane` holds those bands instead of the whole layout. Return `None`,
 /// leaving `plane` unchanged, when the bounded synthesis cannot run: when
 /// its storage would exceed [`window_storage_allowance`] of a whole `plane`,
-/// or cannot be reserved. The caller then synthesises the whole plane. The
-/// storage lives in `storage`, the tile thread's workspace, which the next
-/// windowed tile-component of the same sample type reuses: reversible
+/// or cannot be reserved beside one. The caller then synthesises the whole
+/// plane. With `held` there is no whole plane to fall back on, so storage
+/// that cannot be reserved is the error. The storage lives in `storage`, the
+/// tile thread's workspace, which the next windowed tile-component of the
+/// same sample type reuses: reversible
 /// (`i32`) and irreversible (`f32`) windows keep separate storage. Each
 /// buffer of that storage grows to the largest that any window has needed of
 /// it, so windows of different shapes could together keep more than any one
@@ -6769,23 +6779,44 @@ fn synthesise_window<T: Pooled>(
     plan: &transform::WindowSynthesisPlan,
     synthesise: WindowSynthesis<T>,
     storage: &mut Part1ComponentDecodeWorkspace,
-) -> Option<transform::WindowSynthesisReport> {
+) -> Result<Option<transform::WindowSynthesisReport>> {
+    match window_synthesis(plane, stride, held, plan, synthesise, storage) {
+        Err(error) if held.is_some() && error.is_allocation_failure() => {
+            Err(CodestreamError::allocation_failed())
+        }
+        synthesised => Ok(synthesised.unwrap_or(None)),
+    }
+}
+
+/// [`synthesise_window`], with the error of a synthesis that failed.
+fn window_synthesis<T: Pooled>(
+    plane: &mut Vec<T>,
+    stride: usize,
+    held: Option<&BandPlane>,
+    plan: &transform::WindowSynthesisPlan,
+    synthesise: WindowSynthesis<T>,
+    storage: &mut Part1ComponentDecodeWorkspace,
+) -> core::result::Result<Option<transform::WindowSynthesisReport>, transform::TransformError> {
     let samples = window_storage(plan);
     if held.is_none() && samples > window_storage_allowance(plane.len()) {
-        return None;
+        return Ok(None);
     }
     storage.largest_window_storage = storage.largest_window_storage.max(samples);
     let largest = storage.largest_window_storage;
-    let (kept_coefficients, workspace) = T::window(storage)?;
+    let Some((kept_coefficients, workspace)) = T::window(storage) else {
+        return Ok(None);
+    };
     #[cfg(test)]
     let fresh = kept_coefficients.is_none() && workspace.retained_heap_bytes() == 0;
     // Resetting zeroes every band, as a new plane starts.
     if let Some(coefficients) = kept_coefficients.as_mut() {
-        coefficients.reset_for_plan(plan).ok()?;
+        coefficients.reset_for_plan(plan)?;
     } else {
-        *kept_coefficients = Some(transform::WindowCoefficientPlane::new(plan).ok()?);
+        *kept_coefficients = Some(transform::WindowCoefficientPlane::new(plan)?);
     }
-    let coefficients = kept_coefficients.as_mut()?;
+    let Some(coefficients) = kept_coefficients.as_mut() else {
+        return Ok(None);
+    };
     let bands = core::iter::once((0, transform::WindowSubband::LowLow)).chain(
         plan.levels.iter().flat_map(|level| {
             [
@@ -6797,19 +6828,22 @@ fn synthesise_window<T: Pooled>(
         }),
     );
     for (resolution, subband) in bands {
-        let band = coefficients.band_mut(resolution, subband).ok()?;
-        match held {
+        let band = coefficients.band_mut(resolution, subband)?;
+        let copied = match held {
             Some(bands) => {
-                bands.copy_band(plane, resolution, subband, band.region, &mut band.values)?;
+                bands.copy_band(plane, resolution, subband, band.region, &mut band.values)
             }
-            None => copy_band(plane, stride, band.region, &mut band.values)?,
+            None => copy_band(plane, stride, band.region, &mut band.values),
+        };
+        if copied.is_none() {
+            return Ok(None);
         }
     }
-    let report = synthesise(coefficients, plan, workspace, false).ok()?;
+    let report = synthesise(coefficients, plan, workspace, false)?;
     if workspace.output_region() != plan.output_region
         || u64::try_from(workspace.output().len()).ok() != Some(plan.output_region.sample_count())
     {
-        return None;
+        return Ok(None);
     }
     // The storage a first synthesis holds is within the bound it was
     // admitted by.
@@ -6846,7 +6880,7 @@ fn synthesise_window<T: Pooled>(
     );
     #[cfg(test)]
     WINDOWED_SYNTHESES.with(|count| count.set(count.get() + 1));
-    Some(report)
+    Ok(Some(report))
 }
 
 /// Fraction of a slot's coefficient plane, as a divisor, that window storage

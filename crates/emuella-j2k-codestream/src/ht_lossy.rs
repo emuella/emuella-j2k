@@ -519,7 +519,7 @@ fn prepare(
     }
     validate_part15_packet_signalling(input, &parsed)?;
     classify_htj2k_profile_markers(&parsed, true, false)
-        .map_err(|d| unsupported(None, None, d.construct, d.detail))?;
+        .map_err(Htj2kLosslessProfileDiagnostic::into_error)?;
     let style = uniform_effective_coding_style(&parsed)?;
     ht_decode_candidate_with_transform_permission(&parsed, true)
         .and_then(core::result::Result::ok)
@@ -527,7 +527,7 @@ fn prepare(
     let (tile_rect, payload) = single_part1_profile_tile(input, &parsed)?;
     let contributions = parse_default_precinct_lrcp_packets(input, &parsed, tile_rect, payload)?;
     classify_htonly_native_packet_mechanisms(&contributions)
-        .map_err(|d| unsupported(None, None, d.construct, d.detail))?;
+        .map_err(Htj2kLosslessProfileDiagnostic::into_error)?;
     if contributions.iter().any(|c| {
         c.coding_passes != 1
             || c.expanded_ht_coding_sets
@@ -621,6 +621,21 @@ pub fn prepare_reduced_component_decode(
 pub fn is_profile(input: &[u8], parsed: &Codestream) -> bool {
     envelope(input, parsed).is_ok_and(|admitted| admitted)
         && prepare(input, parsed.clone()).is_ok_and(|plan| plan.is_some())
+}
+
+/// [`is_profile`], except that storage that could not be had while
+/// classifying is an error and not a refusal.
+///
+/// # Errors
+/// [`CodestreamError::is_allocation_failure`] alone.
+pub fn try_is_profile(input: &[u8], parsed: &Codestream) -> Result<bool> {
+    match envelope(input, parsed).and_then(|admitted| match admitted {
+        true => prepare(input, parsed.clone()),
+        false => Ok(None),
+    }) {
+        Ok(None) => Ok(false),
+        prepared => admits(prepared),
+    }
 }
 
 #[cfg(test)]

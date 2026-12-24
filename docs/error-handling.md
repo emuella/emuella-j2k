@@ -107,15 +107,23 @@ A size taken from a damaged header can lead to any of them. `AllocationFailed`
 is therefore no proof that the input is sound, only that the input was not the
 reason for the failure.
 
-The codec checks the allocations that grow with the picture: samples,
-coefficients, the records of tiles, precincts and blocks, and the coded data
-that it copies or writes. Some allocations are not checked. They are mostly
-small, such as the working storage of one code-block, a message or a plan. The
-encoders other than the [general one](general-encode.md), `encode` among them,
-also leave some of those for their samples unchecked. Where storage for one of
-these cannot be had, the Rust runtime ends the process, or in WebAssembly the
-module. On a system that promises more memory than it has, no allocation may be
-refused, and the system may end the process later.
+The codec checks the allocations that hold a decoded picture: its samples and
+coefficients, the state of its precincts and code-blocks, and the coded data
+that it copies. The [general encoder](general-encode.md) checks those for its
+samples, coefficients and output. The main allocations that are not checked are:
+
+- the working storage of one code-block or of one line of a transform;
+- the lists of the markers, tiles and tile-parts of a header, which grow with
+  the number of tiles;
+- a request to the allocator to make an allocation smaller;
+- small ones, such as those of a message or a plan; and
+- some for the samples and coded data of the other encoders, `encode` among
+  them.
+
+Where storage for one of these cannot be had, the Rust runtime ends the
+process, or in WebAssembly the module. On a system that promises more memory
+than it has, no allocation may be refused, and the system may end the process
+later.
 
 To keep an untrusted file from asking for much, set budgets; do not wait for
 `AllocationFailed`.

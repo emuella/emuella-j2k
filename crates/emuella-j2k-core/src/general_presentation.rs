@@ -128,16 +128,16 @@ fn resolve<'a>(
     metadata: &Metadata,
     any_icc: Option<icc::Request>,
     general: GeneralPart1Inspection,
-    bounded: impl Fn(&[u8], &codestream::Codestream) -> bool,
+    bounded: impl Fn(&[u8], &codestream::Codestream) -> Result<bool>,
 ) -> Result<Option<Plan<'a>>> {
     match metadata.format {
         InputFormat::J2kCodestream | InputFormat::Htj2kCodestream => {
-            let Some((parsed, admission)) = general
-                .into_admitted(input)?
-                .filter(|(parsed, _)| bounded(input, parsed))
-            else {
+            let Some((parsed, admission)) = general.into_admitted(input)? else {
                 return Ok(None);
             };
+            if !bounded(input, &parsed)? {
+                return Ok(None);
+            }
             let count = parsed.siz.component_count();
             refuse_raw_count(count)?;
             let outputs = (0..count)
@@ -183,7 +183,7 @@ fn resolve<'a>(
                 }
                 GeneralPart1Inspection::NotAttempted => {
                     let parsed = codestream::parse(bytes).map_err(map_codestream_error)?;
-                    (bounded(bytes, &parsed) && presents(&container, bytes, &parsed))
+                    (bounded(bytes, &parsed)? && presents(&container, bytes, &parsed)?)
                         .then(|| admit_general_part1_codestream(bytes, &parsed))
                         .transpose()?
                         .flatten()
@@ -212,7 +212,7 @@ pub(crate) fn classify_jp2(
     codestream_bytes: &[u8],
     parsed: &codestream::Codestream,
 ) -> Result<GeneralPart1Inspection> {
-    if !presents(container, codestream_bytes, parsed) {
+    if !presents(container, codestream_bytes, parsed)? {
         return Ok(GeneralPart1Inspection::NotAttempted);
     }
     let Some(admission) = admit_general_part1_codestream(codestream_bytes, parsed)? else {
@@ -309,6 +309,20 @@ pub(crate) fn check_file(
     check_grid(headers, parsed, &outputs, upsamples(converted.as_ref()))
 }
 
+/// A plane that the caller keeps, copied when it is borrowed.
+fn owned_plane(plane: Cow<'_, [u8]>) -> Result<Vec<u8>> {
+    let borrowed = match plane {
+        Cow::Owned(plane) => return Ok(plane),
+        Cow::Borrowed(plane) => plane,
+    };
+    let mut owned = Vec::new();
+    owned
+        .try_reserve_exact(borrowed.len())
+        .map_err(|_| allocation_failed())?;
+    owned.extend_from_slice(borrowed);
+    Ok(owned)
+}
+
 /// Whether the general presentation applies to a file's codestream: a Part 1
 /// codestream in a JP2 file, or an HTJ2K codestream in a JP2 or JPH file
 /// (ISO/IEC 15444-15:2019 D.5). Support classification already refuses a
@@ -320,12 +334,13 @@ fn presents(
     container: &container::Container,
     bytes: &[u8],
     parsed: &codestream::Codestream,
-) -> bool {
-    match parsed.kind {
+) -> Result<bool> {
+    Ok(match parsed.kind {
         codestream::CodestreamKind::J2k => container.kind == container::ContainerKind::Jp2,
         #[cfg(feature = "std")]
         codestream::CodestreamKind::Htj2k => {
-            !codestream::is_htj2k_native_component_grid_profile(bytes, parsed)
+            !codestream::try_is_htj2k_native_component_grid_profile(bytes, parsed)
+                .map_err(map_codestream_error)?
         }
         // Without `std` the HTJ2K native component-grid admission is not
         // built, so no wrapped codestream has a refusal of that admission to
@@ -335,7 +350,7 @@ fn presents(
             let _ = bytes;
             true
         }
-    }
+    })
 }
 
 fn direct_output(parsed: &codestream::Codestream, source: u16) -> Result<Output> {
@@ -476,6 +491,7 @@ fn resolve_jp2<'a>(
                 // the option.
                 (Ok(profile), _) => Colourspace::RestrictedIcc(Box::new(profile)),
                 (Err(refusal), None) => return Err(refusal),
+                (Err(error @ J2kError::AllocationFailed { .. }), _) => return Err(error),
                 (Err(_), Some(request)) => {
                     Colourspace::AnyIcc(Box::new(icc::transform(profile, request)?))
                 }
@@ -1250,7 +1266,7 @@ impl<'a> Plan<'a> {
             let native =
                 held(output.source)?.show(&decoded.components[position].samples, native_bytes)?;
             let Some(table) = &output.table else {
-                planes.push(native.into_owned());
+                planes.push(owned_plane(native)?);
                 continue;
             };
             let bytes = output.format.bytes_per_sample();

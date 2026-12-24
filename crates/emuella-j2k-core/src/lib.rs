@@ -8346,7 +8346,7 @@ impl GeneralPart1Inspection {
             return Ok(self);
         };
         if !self.admits_unbounded_components()
-            || general_part1_whole_image_is_bounded(codestream_bytes()?, &admitted.0)
+            || general_part1_whole_image_is_bounded(codestream_bytes()?, &admitted.0)?
         {
             Ok(self)
         } else {
@@ -8387,23 +8387,25 @@ impl GeneralPart1Inspection {
         self,
         codestream_bytes: &[u8],
     ) -> Result<Option<(codestream::Codestream, codestream::GeneralPart1Admission)>> {
-        Ok(self.into_admitted(codestream_bytes)?.filter(|(parsed, _)| {
-            general_part1_whole_image_is_bounded(Some(codestream_bytes), parsed)
-        }))
+        let Some(admitted) = self.into_admitted(codestream_bytes)? else {
+            return Ok(None);
+        };
+        let bounded = general_part1_whole_image_is_bounded(Some(codestream_bytes), &admitted.0)?;
+        Ok(bounded.then_some(admitted))
     }
 
     /// Whether the general path decodes the codestream's whole image,
     /// admitting `codestream_bytes` here only when inspection did not.
     fn admits_whole_image(&self, codestream_bytes: &[u8]) -> Result<bool> {
         match self {
-            Self::Admitted(admitted) | Self::Unpresentable(admitted) => Ok(
-                general_part1_whole_image_is_bounded(Some(codestream_bytes), &admitted.0),
-            ),
+            Self::Admitted(admitted) | Self::Unpresentable(admitted) => {
+                general_part1_whole_image_is_bounded(Some(codestream_bytes), &admitted.0)
+            }
             Self::Refused => Ok(false),
             Self::NotAttempted => {
                 let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
                 Ok(
-                    general_part1_whole_image_is_bounded(Some(codestream_bytes), &parsed)
+                    general_part1_whole_image_is_bounded(Some(codestream_bytes), &parsed)?
                         && admit_general_part1_codestream(codestream_bytes, &parsed)?.is_some(),
                 )
             }
@@ -8421,25 +8423,31 @@ impl GeneralPart1Inspection {
 fn general_part1_whole_image_is_bounded(
     codestream_bytes: Option<&[u8]>,
     parsed: &codestream::Codestream,
-) -> bool {
-    codestream::general_part1_components_are_bounded(&parsed.siz)
-        || codestream_bytes.is_some_and(|bytes| single_tile_lossless_htj2k(bytes, parsed))
+) -> Result<bool> {
+    if codestream::general_part1_components_are_bounded(&parsed.siz) {
+        return Ok(true);
+    }
+    codestream_bytes.map_or(Ok(false), |bytes| single_tile_lossless_htj2k(bytes, parsed))
 }
 
 /// Whether `parsed`, the parse of `codestream_bytes`, is one tile of the
 /// HTJ2K lossless profile that the retired native lossless HTJ2K route, R8,
 /// admitted.
 #[cfg(feature = "std")]
-fn single_tile_lossless_htj2k(codestream_bytes: &[u8], parsed: &codestream::Codestream) -> bool {
-    parsed.kind == codestream::CodestreamKind::Htj2k
+fn single_tile_lossless_htj2k(
+    codestream_bytes: &[u8],
+    parsed: &codestream::Codestream,
+) -> Result<bool> {
+    Ok(parsed.kind == codestream::CodestreamKind::Htj2k
         && parsed.siz.tile_count_x().is_ok_and(|count| count == 1)
         && parsed.siz.tile_count_y().is_ok_and(|count| count == 1)
-        && codestream::is_htj2k_lossless_profile(codestream_bytes, parsed)
+        && codestream::try_is_htj2k_lossless_profile(codestream_bytes, parsed)
+            .map_err(map_codestream_error)?)
 }
 
 #[cfg(not(feature = "std"))]
-fn single_tile_lossless_htj2k(_: &[u8], _: &codestream::Codestream) -> bool {
-    false
+fn single_tile_lossless_htj2k(_: &[u8], _: &codestream::Codestream) -> Result<bool> {
+    Ok(false)
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -9688,10 +9696,12 @@ fn retired_full_ht_route_admits(input: &[u8], metadata: &Metadata) -> Result<boo
         return Ok(false);
     };
     let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
-    Ok(
-        codestream::is_htj2k_lossless_profile(codestream_bytes, &parsed)
-            || codestream::ht_lossy::is_profile(codestream_bytes, &parsed),
-    )
+    if codestream::try_is_htj2k_lossless_profile(codestream_bytes, &parsed)
+        .map_err(map_codestream_error)?
+    {
+        return Ok(true);
+    }
+    codestream::ht_lossy::try_is_profile(codestream_bytes, &parsed).map_err(map_codestream_error)
 }
 
 /// The image of a component request for a raw HTJ2K codestream or a JPH
@@ -10496,9 +10506,14 @@ fn large_planar_write_is_available(
     if !exceeds_whole_image_component_bound(metadata) {
         return Ok(false);
     }
-    Ok(primary_part1_codestream_bytes(input, metadata)?
-        .is_some_and(codestream::is_algorithmic_baseline_profile)
-        && direct_component_request_takes_general_path(input, metadata, options)?)
+    let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
+        return Ok(false);
+    };
+    Ok(
+        codestream::try_is_algorithmic_baseline_profile(codestream_bytes)
+            .map_err(map_codestream_error)?
+            && direct_component_request_takes_general_path(input, metadata, options)?,
+    )
 }
 
 /// Whether the image has more samples per component than the whole-image
@@ -10521,9 +10536,8 @@ fn native_full_decode_is_available(input: &[u8], metadata: &Metadata) -> Result<
     #[cfg(feature = "std")]
     {
         let parsed = codestream::parse(input).map_err(map_codestream_error)?;
-        Ok(codestream::is_htj2k_native_component_grid_profile(
-            input, &parsed,
-        ))
+        codestream::try_is_htj2k_native_component_grid_profile(input, &parsed)
+            .map_err(map_codestream_error)
     }
     #[cfg(not(feature = "std"))]
     {
@@ -10711,28 +10725,30 @@ fn decoded_image_on_threads(
     }
 }
 
-fn is_direct_selective_part1_component_profile(codestream_bytes: &[u8]) -> bool {
-    codestream::parse(codestream_bytes).is_ok_and(|parsed| {
-        let native_subsampled =
-            codestream::is_supported_part1_native_subsampled_component_profile(&parsed);
-        (native_subsampled
-            && parsed
-                .uniform_effective_coding_style()
-                .is_some_and(|style| style.transform == codestream::WaveletTransform::Reversible53))
-            || (!native_subsampled
-                && (codestream::is_algorithmic_baseline_profile(codestream_bytes)
-                    || codestream::is_supported_part1_selective_reversible_mct_region_profile(
-                        &parsed,
-                    )
-                    || codestream::is_supported_part1_bounded_poc_component_profile(
-                        codestream_bytes,
-                        &parsed,
-                    )
-                    || codestream::is_supported_part1_selective_irreversible97_component_profile(
-                        codestream_bytes,
-                        &parsed,
-                    )))
-    })
+fn is_direct_selective_part1_component_profile(codestream_bytes: &[u8]) -> Result<bool> {
+    let parsed = match codestream::parse(codestream_bytes) {
+        Ok(parsed) => parsed,
+        Err(error) if error.is_allocation_failure() => return Err(map_codestream_error(error)),
+        Err(_) => return Ok(false),
+    };
+    if codestream::is_supported_part1_native_subsampled_component_profile(&parsed) {
+        return Ok(parsed
+            .uniform_effective_coding_style()
+            .is_some_and(|style| style.transform == codestream::WaveletTransform::Reversible53));
+    }
+    Ok(
+        codestream::try_is_algorithmic_baseline_profile(codestream_bytes)
+            .map_err(map_codestream_error)?
+            || codestream::is_supported_part1_selective_reversible_mct_region_profile(&parsed)
+            || codestream::is_supported_part1_bounded_poc_component_profile(
+                codestream_bytes,
+                &parsed,
+            )
+            || codestream::is_supported_part1_selective_irreversible97_component_profile(
+                codestream_bytes,
+                &parsed,
+            ),
+    )
 }
 
 fn is_native_multitile_partial_profile(
@@ -11392,7 +11408,7 @@ fn direct_component_request_takes_general_path(
     let Some(codestream_bytes) = primary_part1_codestream_bytes(input, metadata)? else {
         return Ok(false);
     };
-    if !is_direct_selective_part1_component_profile(codestream_bytes) {
+    if !is_direct_selective_part1_component_profile(codestream_bytes)? {
         return Ok(false);
     }
     let parsed = codestream::parse(codestream_bytes).map_err(map_codestream_error)?;
@@ -11922,7 +11938,7 @@ fn refuse_profile_scoped_partial<T>(
             ResolutionLevel::Full | ResolutionLevel::Reduced { discard_levels: 0 }
         )
         && primary_part1_codestream_bytes(input, metadata)?
-            .is_some_and(is_direct_selective_part1_component_profile);
+            .map_or(Ok(false), is_direct_selective_part1_component_profile)?;
     if selective_component_profile {
         validate_partial_options_without_support(metadata, options)?;
         partial_component_indices(metadata, &options.components)?;
@@ -14046,8 +14062,8 @@ pub fn decode_partial_into_with_workspace(
     } else if matches!(target, ImageViewMut::Planar { .. }) {
         let metadata = inspect(input, &InspectOptions::default())?;
         primary_part1_codestream_bytes(input, &metadata)?
-            .filter(|bytes| is_direct_selective_part1_component_profile(bytes))
-            .map(|_| decode_partial_component_info(input, &owned_options))
+            .map_or(Ok(false), is_direct_selective_part1_component_profile)?
+            .then(|| decode_partial_component_info(input, &owned_options))
             .transpose()?
     } else {
         None
@@ -16424,9 +16440,15 @@ fn metadata_from_container(
         Metadata {
             format,
             image,
-            codestream: parsed_codestream.as_ref().map(|codestream| {
-                codestream_info_from_codestream(codestream, primary_codestream.unwrap_or_default())
-            }),
+            codestream: parsed_codestream
+                .as_ref()
+                .map(|codestream| {
+                    codestream_info_from_codestream(
+                        codestream,
+                        primary_codestream.unwrap_or_default(),
+                    )
+                })
+                .transpose()?,
             container: Some(info),
             support,
             records,
@@ -16877,7 +16899,7 @@ fn metadata_from_codestream(
     let metadata = Metadata {
         format,
         image,
-        codestream: Some(codestream_info_from_codestream(&codestream, input)),
+        codestream: Some(codestream_info_from_codestream(&codestream, input)?),
         container: None,
         support,
         records: Vec::new(),
@@ -16895,9 +16917,9 @@ fn metadata_from_codestream(
 fn codestream_info_from_codestream(
     codestream: &codestream::Codestream,
     bytes: &[u8],
-) -> CodestreamInfo {
+) -> Result<CodestreamInfo> {
     let coding_style = codestream.uniform_effective_coding_style();
-    CodestreamInfo {
+    Ok(CodestreamInfo {
         kind: CodestreamKind::from_codestream(codestream.kind),
         tile_grid: Some(TileGrid {
             tile_width: codestream.siz.tile_width,
@@ -16912,8 +16934,8 @@ fn codestream_info_from_codestream(
             codestream::CodestreamKind::J2k => EntropyCoder::ClassicTier1,
             codestream::CodestreamKind::Htj2k => EntropyCoder::HtBlockCoding,
         }),
-        part2: part2_inspection::declared_info(codestream, bytes),
-    }
+        part2: part2_inspection::declared_info(codestream, bytes)?,
+    })
 }
 
 fn support_from_codestream(
@@ -16936,7 +16958,9 @@ fn support_from_codestream_with_general(
     if codestream.kind == codestream::CodestreamKind::Htj2k
         && let Some(bytes) = bytes
     {
-        if codestream::is_htj2k_native_component_grid_profile(bytes, codestream) {
+        if codestream::try_is_htj2k_native_component_grid_profile(bytes, codestream)
+            .map_err(map_codestream_error)?
+        {
             return Ok(if raw_codestream {
                 SupportStatus::Supported
             } else {
@@ -16960,7 +16984,9 @@ fn support_from_codestream_with_general(
             }
         }
         return Ok(
-            match codestream::htj2k_lossless_profile_unsupported_construct(bytes, codestream) {
+            match codestream::try_htj2k_lossless_profile_unsupported_construct(bytes, codestream)
+                .map_err(map_codestream_error)?
+            {
                 Some((construct, detail)) => SupportStatus::Unsupported {
                     feature: unsupported_feature_from_construct(construct),
                     detail,
@@ -16976,7 +17002,9 @@ fn support_from_codestream_with_general(
     }
 
     if codestream.kind == codestream::CodestreamKind::J2k
-        && bytes.is_some_and(codestream::is_algorithmic_baseline_profile)
+        && bytes
+            .map_or(Ok(false), codestream::try_is_algorithmic_baseline_profile)
+            .map_err(map_codestream_error)?
     {
         return Ok(SupportStatus::Supported);
     }
@@ -22045,7 +22073,7 @@ mod effective_coding_style_tests {
             .position(|bytes| bytes == [0xff, 0x52])
             .unwrap();
         irreversible[cod + 13] = 0;
-        assert!(!is_direct_selective_part1_component_profile(&irreversible));
+        assert!(!is_direct_selective_part1_component_profile(&irreversible).unwrap());
         super::general_part1_tests::prepared_follows_general_part1(
             &irreversible,
             prepare_part1_decode(&irreversible, &options),
@@ -24196,7 +24224,7 @@ mod general_part1_tests {
         spec.component_transform = true;
         spec.layers = 2;
         let input = encode(&spec, &spec_components(&spec, 3));
-        assert!(is_direct_selective_part1_component_profile(&input));
+        assert!(is_direct_selective_part1_component_profile(&input).unwrap());
         for resolution in [
             ResolutionLevel::Full,
             ResolutionLevel::Reduced { discard_levels: 0 },

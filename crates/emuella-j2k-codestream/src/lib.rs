@@ -16337,6 +16337,28 @@ pub fn is_algorithmic_baseline_profile(input: &[u8]) -> bool {
     parse(input).is_ok_and(|codestream| is_algorithmic_baseline_codestream(input, &codestream))
 }
 
+/// [`is_algorithmic_baseline_profile`], except that storage that could not be
+/// had while classifying is an error and not a refusal.
+///
+/// # Errors
+/// [`CodestreamError::is_allocation_failure`] alone.
+pub fn try_is_algorithmic_baseline_profile(input: &[u8]) -> Result<bool> {
+    match parse(input) {
+        Ok(codestream) => Ok(is_algorithmic_baseline_codestream(input, &codestream)),
+        refused => admits(refused),
+    }
+}
+
+/// Whether a profile's validation passed. Storage that could not be had
+/// refuses nothing, so it stays an error.
+fn admits<T>(validated: Result<T>) -> Result<bool> {
+    match validated {
+        Ok(_) => Ok(true),
+        Err(error) if error.is_allocation_failure() => Err(error),
+        Err(_) => Ok(false),
+    }
+}
+
 /// [`is_algorithmic_baseline_profile`] of a parsed codestream. Only marker
 /// segments are read from `input`, so the retained headers of a positioned
 /// source serve in place of the codestream's bytes.
@@ -19468,6 +19490,9 @@ fn walk_tile_packets(
                                     quantiser.quantiser,
                                 );
                             }
+                            packet_contributions
+                                .try_reserve(1)
+                                .map_err(|_| CodestreamError::allocation_failed())?;
                             packet_contributions.push(PendingPacketContribution {
                                 component_index: component_state.component_index,
                                 subband_index: subband.index,
@@ -22985,7 +23010,11 @@ fn push_default_precinct_contribution(
     pending: PendingPacketContribution,
     segment_offset: usize,
 ) -> Result<()> {
-    contributions.push(new_default_precinct_contribution(pending, segment_offset)?);
+    let contribution = new_default_precinct_contribution(pending, segment_offset)?;
+    contributions
+        .try_reserve(1)
+        .map_err(|_| CodestreamError::allocation_failed())?;
+    contributions.push(contribution);
     Ok(())
 }
 
@@ -26149,7 +26178,10 @@ impl TagTree {
         // One level more than halvings of the longer side take to reach one,
         // allocated exactly: a tile may hold millions of trees.
         let count = 1 + u16::BITS - (width.max(height) - 1).leading_zeros();
-        let mut levels = Vec::with_capacity(count as usize);
+        let mut levels = Vec::new();
+        levels
+            .try_reserve_exact(count as usize)
+            .map_err(|_| CodestreamError::allocation_failed())?;
         let mut level_width = width;
         let mut level_height = height;
         loop {
@@ -26159,13 +26191,13 @@ impl TagTree {
             levels.push(TagTreeLevel {
                 width: level_width,
                 height: level_height,
-                nodes: alloc::vec![
+                nodes: filled(
+                    nodes,
                     TagTreeNode {
                         low: 0,
-                        value: None
-                    };
-                    nodes
-                ],
+                        value: None,
+                    },
+                )?,
             });
             if level_width == 1 && level_height == 1 {
                 break;
@@ -27382,6 +27414,16 @@ fn bounded_maxshift_available_bitplanes(base: u8, shift: Option<u8>) -> Result<u
     Ok(available)
 }
 
+/// `len` copies of `value`.
+fn filled<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(len)
+        .map_err(|_| CodestreamError::allocation_failed())?;
+    values.resize(len, value);
+    Ok(values)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_default_precinct_subband(
     subbands: &mut Vec<DefaultPrecinctSubband>,
@@ -27527,12 +27569,12 @@ fn push_default_precinct_subband(
         available_bitplanes,
         irreversible_quantization_step,
         precincts,
-        included: alloc::vec![false; code_blocks],
-        l_block: alloc::vec![3; code_blocks],
-        coding_passes: alloc::vec![0; code_blocks],
-        first_non_empty_ht_set: alloc::vec![None; code_blocks],
-        mixed_ht_coded: alloc::vec![None; code_blocks],
-        missing_most_significant_bitplanes: alloc::vec![0; code_blocks],
+        included: filled(code_blocks, false)?,
+        l_block: filled(code_blocks, 3)?,
+        coding_passes: filled(code_blocks, 0)?,
+        first_non_empty_ht_set: filled(code_blocks, None)?,
+        mixed_ht_coded: filled(code_blocks, None)?,
+        missing_most_significant_bitplanes: filled(code_blocks, 0)?,
     });
     Ok(())
 }
@@ -29598,11 +29640,42 @@ fn map_ht_cleanup_encode_error(_error: ht::HtCleanupEncodeError) -> CodestreamEr
 struct Htj2kLosslessProfileDiagnostic {
     construct: UnsupportedConstruct,
     detail: &'static str,
+    /// Classification stopped because storage could not be had, so the
+    /// codestream may fit the profile.
+    #[cfg_attr(not(feature = "std"), allow(dead_code))]
+    storage: bool,
 }
 
 impl Htj2kLosslessProfileDiagnostic {
     const fn new(construct: UnsupportedConstruct, detail: &'static str) -> Self {
-        Self { construct, detail }
+        Self {
+            construct,
+            detail,
+            storage: false,
+        }
+    }
+
+    /// The refusal that `error` stands for, unless it is of storage.
+    #[cfg(feature = "std")]
+    fn of_error(
+        error: &CodestreamError,
+        construct: UnsupportedConstruct,
+        detail: &'static str,
+    ) -> Self {
+        Self {
+            construct,
+            detail,
+            storage: error.is_allocation_failure(),
+        }
+    }
+
+    #[cfg(feature = "std")]
+    fn into_error(self) -> CodestreamError {
+        if self.storage {
+            CodestreamError::allocation_failed()
+        } else {
+            unsupported(None, None, self.construct, self.detail)
+        }
     }
 
     fn from_marker_reason(reason: ht::HtUnsupportedReason) -> Self {
@@ -30074,18 +30147,25 @@ fn classify_htj2k_lossless_profile(
     let mut budget = packet_state::SignallingBudget::new(input.len());
     let scope = CodestreamPacketScope::new(input, codestream, None);
     for tile_rect in tile_rects {
-        let payload = scope.tile_payload_spans(tile_rect).map_err(|_| {
-            Htj2kLosslessProfileDiagnostic::new(
+        let payload = scope.tile_payload_spans(tile_rect).map_err(|error| {
+            Htj2kLosslessProfileDiagnostic::of_error(
+                &error,
                 UnsupportedConstruct::MarkerSegment,
                 "native HTJ2K lossless decode requires retained payload state for every tile",
             )
         })?;
-        // Where the state cannot be counted the parser refuses the tile.
-        if matches!(budget.take(&codestream.siz, tile_rect, &styles), Ok(false)) {
-            return Err(Htj2kLosslessProfileDiagnostic::new(
+        let refusal = |storage| Htj2kLosslessProfileDiagnostic {
+            storage,
+            ..Htj2kLosslessProfileDiagnostic::new(
                 UnsupportedConstruct::PacketDecode,
                 "native HTJ2K lossless decode requires packet state in proportion to the codestream",
-            ));
+            )
+        };
+        match budget.take(&codestream.siz, tile_rect, &styles) {
+            Ok(false) => return Err(refusal(false)),
+            Err(error) if error.is_allocation_failure() => return Err(refusal(true)),
+            // Where the state cannot be counted the parser refuses the tile.
+            Ok(true) | Err(_) => {}
         }
         let contributions = parse_default_precinct_packets_in_scope(
             &scope,
@@ -30097,8 +30177,9 @@ fn classify_htj2k_lossless_profile(
             PacketOrganisationConfig::DEFAULT,
             HtCodingSetRetention::NativeAdmission,
         )
-        .map_err(|_| {
-            Htj2kLosslessProfileDiagnostic::new(
+        .map_err(|error| {
+            Htj2kLosslessProfileDiagnostic::of_error(
+                &error,
                 UnsupportedConstruct::PacketDecode,
                 "native HTJ2K lossless packet parsing failed for the admitted marker profile",
             )
@@ -31427,13 +31508,13 @@ pub fn prepare_htj2k_native_component_grid_decode(
     }
     validate_part15_packet_signalling(input, &codestream)?;
     if !classify_htj2k_native_component_grid_markers(&codestream)
-        .map_err(|diagnostic| unsupported(None, None, diagnostic.construct, diagnostic.detail))?
+        .map_err(Htj2kLosslessProfileDiagnostic::into_error)?
     {
         return Ok(None);
     }
     // Geometry and the output allocation limit precede the packet walker.
     classify_htj2k_profile_markers(&codestream, false, true)
-        .map_err(|diagnostic| unsupported(None, None, diagnostic.construct, diagnostic.detail))?;
+        .map_err(Htj2kLosslessProfileDiagnostic::into_error)?;
     validate_htonly_permission_effective_packet_mechanisms(input, &codestream)?;
     let coding_style = uniform_effective_coding_style(&codestream)?;
     let quantization = parse_component_quantization(input, &codestream, 10)?;
@@ -31494,9 +31575,8 @@ pub fn prepare_htj2k_native_component_grid_decode(
         let payload = tile_payload(input, tile_part)?;
         let contributions =
             parse_default_precinct_lrcp_packets_in_scope(&scope, tile_rect, payload)?;
-        classify_htonly_native_packet_mechanisms(&contributions).map_err(|diagnostic| {
-            unsupported(None, None, diagnostic.construct, diagnostic.detail)
-        })?;
+        classify_htonly_native_packet_mechanisms(&contributions)
+            .map_err(Htj2kLosslessProfileDiagnostic::into_error)?;
         component_tile_rect(&codestream, tile_rect, &codestream.siz.components[0])?;
     }
     let native = codestream.siz.image_reference_rect()?.to_component_grid(
@@ -32230,7 +32310,7 @@ fn admit_ht_six_level_reduced_component(
     }
     validate_part15_packet_signalling(input, codestream)?;
     classify_htj2k_reduced_component_profile_markers(codestream)
-        .map_err(|diagnostic| unsupported(None, None, diagnostic.construct, diagnostic.detail))?;
+        .map_err(Htj2kLosslessProfileDiagnostic::into_error)?;
     uniform_effective_coding_style(codestream)?;
     let quantization = parse_component_quantization(input, codestream, 19)?;
     if quantization
@@ -32260,7 +32340,7 @@ fn admit_ht_six_level_reduced_component(
     )?
     .contributions;
     classify_htonly_native_packet_mechanisms(&contributions)
-        .map_err(|diagnostic| unsupported(None, None, diagnostic.construct, diagnostic.detail))?;
+        .map_err(Htj2kLosslessProfileDiagnostic::into_error)?;
     ht_decode_candidate_with_transform_permission(codestream, true)
         .ok_or(CodestreamError::SizeOverflow)?
         .map_err(|classification| {
@@ -32315,7 +32395,7 @@ pub fn prepare_htj2k_reduced_component_decode(
     )?;
     validate_part15_packet_signalling(input, &codestream)?;
     classify_htj2k_reduced_component_profile_markers(&codestream)
-        .map_err(|diagnostic| unsupported(None, None, diagnostic.construct, diagnostic.detail))?;
+        .map_err(Htj2kLosslessProfileDiagnostic::into_error)?;
     validate_htonly_permission_effective_packet_mechanisms(input, &codestream)?;
 
     let coding_style = uniform_effective_coding_style(&codestream)?;
@@ -32469,7 +32549,7 @@ pub fn prepare_htj2k_reduced_component_decode(
     let contributions =
         parse_default_precinct_lrcp_packets(input, &codestream, tile_rect, payload)?;
     classify_htonly_native_packet_mechanisms(&contributions)
-        .map_err(|diagnostic| unsupported(None, None, diagnostic.construct, diagnostic.detail))?;
+        .map_err(Htj2kLosslessProfileDiagnostic::into_error)?;
     Ok(Some(Htj2kReducedComponentAdmission::CodestreamDomain))
 }
 
@@ -32949,12 +33029,44 @@ pub fn is_htj2k_lossless_profile(input: &[u8], codestream: &Codestream) -> bool 
     classify_htj2k_lossless_profile(input, codestream).is_ok()
 }
 
+/// [`is_htj2k_lossless_profile`], except that storage that could not be had
+/// while classifying is an error and not a refusal.
+///
+/// # Errors
+/// [`CodestreamError::is_allocation_failure`] alone.
+#[cfg(feature = "std")]
+pub fn try_is_htj2k_lossless_profile(input: &[u8], codestream: &Codestream) -> Result<bool> {
+    admits(
+        classify_htj2k_lossless_profile(input, codestream)
+            .map_err(Htj2kLosslessProfileDiagnostic::into_error),
+    )
+}
+
 /// Return whether the codestream fits either native component-grid
 /// admission, including structural and effective packet admission.
 #[cfg(feature = "std")]
 pub fn is_htj2k_native_component_grid_profile(input: &[u8], codestream: &Codestream) -> bool {
     codestream.kind == CodestreamKind::Htj2k
         && prepare_htj2k_native_component_grid_decode(input).is_ok_and(|plan| plan.is_some())
+}
+
+/// [`is_htj2k_native_component_grid_profile`], except that storage that could
+/// not be had while classifying is an error and not a refusal.
+///
+/// # Errors
+/// [`CodestreamError::is_allocation_failure`] alone.
+#[cfg(feature = "std")]
+pub fn try_is_htj2k_native_component_grid_profile(
+    input: &[u8],
+    codestream: &Codestream,
+) -> Result<bool> {
+    if codestream.kind != CodestreamKind::Htj2k {
+        return Ok(false);
+    }
+    match prepare_htj2k_native_component_grid_decode(input) {
+        Ok(None) => Ok(false),
+        prepared => admits(prepared),
+    }
 }
 
 /// Return the first native lossless-profile support gate that rejects an
@@ -32973,6 +33085,23 @@ pub fn htj2k_lossless_profile_unsupported_construct(
     classify_htj2k_lossless_profile(input, codestream)
         .err()
         .map(|diagnostic| (diagnostic.construct, diagnostic.detail.into()))
+}
+
+/// [`htj2k_lossless_profile_unsupported_construct`], except that storage that
+/// could not be had while classifying is an error and not a refusal.
+///
+/// # Errors
+/// [`CodestreamError::is_allocation_failure`] alone.
+#[cfg(feature = "std")]
+pub fn try_htj2k_lossless_profile_unsupported_construct(
+    input: &[u8],
+    codestream: &Codestream,
+) -> Result<Option<(UnsupportedConstruct, String)>> {
+    match classify_htj2k_lossless_profile(input, codestream) {
+        Ok(()) => Ok(None),
+        Err(diagnostic) if diagnostic.storage => Err(diagnostic.into_error()),
+        Err(diagnostic) => Ok(Some((diagnostic.construct, diagnostic.detail.into()))),
+    }
 }
 
 /// Validate packet-level declarations whose truth cannot be established from
@@ -33077,12 +33206,15 @@ fn validate_part15_packet_signalling_within(
         return Ok(());
     };
     for tile_rect in tile_rects {
-        let Ok(payload) = scope.tile_payload_spans(tile_rect) else {
-            continue;
+        let payload = match scope.tile_payload_spans(tile_rect) {
+            Ok(payload) => payload,
+            Err(error) if error.is_allocation_failure() => return Err(error),
+            Err(_) => continue,
         };
         match budget.take(&codestream.siz, tile_rect, &styles) {
             Ok(true) => {}
             Ok(false) => break,
+            Err(error) if error.is_allocation_failure() => return Err(error),
             Err(_) => continue,
         }
         if let Err(error) = parse_default_precinct_packets_in_scope(
@@ -33094,13 +33226,15 @@ fn validate_part15_packet_signalling_within(
             None,
             packet_organisation,
             HtCodingSetRetention::Complete,
-        ) && matches!(
-            &error,
-            CodestreamError::InvalidMarker {
-                marker: Some(Marker::Cap),
-                ..
-            }
-        ) {
+        ) && (error.is_allocation_failure()
+            || matches!(
+                &error,
+                CodestreamError::InvalidMarker {
+                    marker: Some(Marker::Cap),
+                    ..
+                }
+            ))
+        {
             return Err(error);
         }
     }
@@ -33177,9 +33311,8 @@ fn validate_htonly_permission_effective_packet_mechanisms(
             HtCodingSetRetention::NativeAdmission,
         )?
         .contributions;
-        classify_htonly_native_packet_mechanisms(&contributions).map_err(|diagnostic| {
-            unsupported(None, None, diagnostic.construct, diagnostic.detail)
-        })?;
+        classify_htonly_native_packet_mechanisms(&contributions)
+            .map_err(Htj2kLosslessProfileDiagnostic::into_error)?;
     }
     Ok(())
 }
