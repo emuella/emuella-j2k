@@ -330,6 +330,20 @@ fn several_codestreams_make_a_layer() {
     reader.next_frame(&mut read).unwrap();
     let [red, green, blue] = planes();
     assert!(read == interleaved(&[red, green, blue, plane(3)]));
+
+    // A layer is as large as the smallest of its codestreams.
+    let line = "--layer 0 --codestreams 0,1 --channels 0=color:1,1=opacity --time 1 \
+                grey.pgm small.pgm";
+    succeed(&folder, &format!("encode {line} b.jpx"));
+    let file = fs::read(folder.join("b.jpx")).unwrap();
+    let file = read_jpx(&file, &JpxLimits::default()).unwrap();
+    let composition = file.composition.as_ref().unwrap();
+    assert_eq!((composition.width, composition.height), (12, 8));
+    succeed(&folder, "decode b.jpx b.png --frame 0");
+    let error = fail(&folder, &format!("encode --crop 5,0,8,8 {line} c.jpx"));
+    assert!(error.contains("layer 0 is of 12x8"), "{error}");
+    succeed(&folder, &format!("encode --crop 4,0,8,8 {line} c.jpx"));
+    succeed(&folder, "decode c.jpx c.png --frame 0");
 }
 
 #[test]
@@ -437,6 +451,12 @@ fn the_colours_of_a_png_file_are_kept() {
     expected.layer_headers = vec![JpxLayerHeader::default(), opaque];
     expected.baseline = true;
     check(&folder, "--baseline clear.png color.ppm a.jpx", &expected);
+    for inputs in ["color.ppm clear.png", "clear.png color.ppm"] {
+        let line = format!("encode --layer 0 --codestreams 0,1 {inputs} b.jpx");
+        let error = fail(&folder, &line);
+        assert!(error.contains("clear.png has opacity"), "{error}");
+        assert!(!folder.join("b.jpx").exists());
+    }
 
     let mut header = JpxCodestreamHeader::default();
     header.palette = Some(JpxPalette::new(
@@ -566,16 +586,24 @@ fn what_makes_no_file_is_refused_and_leaves_none() {
 fn advice_on_jpx_files_is_given_where_it_helps() {
     let folder = with_pictures("jpx-write-advice");
     succeed(&folder, "encode grey.pgm a.jpx");
-    let error = fail(&folder, "decode a.jpx a.png");
-    assert!(error.contains("--codestream, --layer or"), "{error}");
+    let advised = |line: &str| fail(&folder, line).contains("--codestream, --layer or");
+    assert!(advised("decode a.jpx a.png"));
     // The same file, which says that it is a JP2 file too.
-    let file = fs::read(folder.join("a.jpx")).unwrap();
-    let end = 12 + u32::from_be_bytes(*file[12..].first_chunk().unwrap()) as usize;
-    let mut both = [&file[..end], b"jp2 ", &file[end..]].concat();
-    both[12..16].copy_from_slice(&(end as u32 - 12 + 4).to_be_bytes());
-    fs::write(folder.join("both.jpx"), both).unwrap();
-    succeed(&folder, "decode both.jpx a.png");
-    let error = fail(&folder, "decode both.jpx b.png --max-output-samples 5");
-    assert!(error.contains("sample"), "{error}");
-    assert!(!error.contains("--layer or"), "{error}");
+    let both = |name: &str| {
+        let file = fs::read(folder.join(name)).unwrap();
+        let end = 12 + u32::from_be_bytes(*file[12..].first_chunk().unwrap()) as usize;
+        let mut both = [&file[..end], b"jp2 ", &file[end..]].concat();
+        both[12..16].copy_from_slice(&(end as u32 - 12 + 4).to_be_bytes());
+        fs::write(folder.join(name), both).unwrap();
+    };
+    both("a.jpx");
+    succeed(&folder, "decode a.jpx a.png");
+    assert!(!advised("decode a.jpx b.png --max-output-samples 5"));
+    // Nor is a file of several codestreams rendered as a JP2 file.
+    succeed(&folder, "encode grey.pgm small.pgm two.jpx");
+    both("two.jpx");
+    assert!(advised("decode two.jpx b.png"));
+    assert!(!advised("decode two.jpx b.png --max-output-samples 5"));
+    succeed(&folder, "decode two.jpx b.png --components 0");
+    succeed(&folder, "decode two.jpx c.png --layer 1");
 }

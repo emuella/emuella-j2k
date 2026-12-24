@@ -172,9 +172,11 @@ emuella-j2k decode --frame all slides.jpx picture.png  # picture_0.png and so on
 
 A JPX file can be a JP2 file too. Without one of these options it is read as that
 JP2 file: `info` and `decode` give its first image, and do not say which rules of
-JPX it breaks. Ask for the JPX file to be told. A file that is a JPX file alone is
-refused without them, and the message names the options. It does not when they
-would not help, as when a file goes beyond a limit.
+JPX it breaks. Ask for the JPX file to be told. `decode` gives only the components
+of that image, with `--components`, when the file has several codestreams. A
+picture of such a file, and a file that is a JPX file alone, are refused without
+these options, and the message names them. It does not when they would not help,
+as when a file goes beyond a limit.
 
 ### Broken rules
 
@@ -423,7 +425,7 @@ before it, except where the table says otherwise:
 
 | Option | Meaning |
 |---|---|
-| `--codestreams N,...` | After `--layer` alone: make the layer of these inputs, whose channels follow one another. Then every layer from 0 on has to say its own, and an input can be in several |
+| `--codestreams N,...` | After `--layer` alone: make the layer of these inputs, whose channels follow one another. The layer is as large as the smallest of them. Every layer from 0 on then has to say its own. An input can be in several layers, or in none, which leaves it in the file without being shown |
 | `--label TEXT` | Name the layer, or before `--layer` the picture that they make together |
 | `--baseline` | Of the file: list `jpxb`, which says that a baseline reader can show the first layer, and refuse what such a reader need not know |
 

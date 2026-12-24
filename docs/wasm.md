@@ -183,8 +183,9 @@ codestream, layer or picture. Look at the list before the samples: nothing else
 says that a rule is broken.
 
 `Decoder` also takes a JPX file that lists `jp2 `, as the JP2 file that it is. It
-gives the first image and does not say which rules of JPX the file breaks. Choose
-`JpxFile` to have the list and everything else in the file.
+gives the first image, in `components` mode alone when the file has several
+codestreams, and does not say which rules of JPX the file breaks. Choose `JpxFile`
+to have the list and everything else in the file.
 
 | Member | Facade operation | Result |
 | --- | --- | --- |

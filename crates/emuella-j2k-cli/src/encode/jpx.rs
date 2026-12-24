@@ -321,10 +321,12 @@ impl JpxOptions {
                 .describe(&first.source, contents)
                 .and_then(|description| Layer::new(&description))
                 .map_err(|error| format!("layer {index}, of {}: {error}", first.path.display()))?;
-            if numbers.len() > 1 && first.source.opacity && !file.has_channels() {
+            let mut all = numbers.iter().map(|number| &inputs[usize::from(*number)]);
+            let opacity = all.find(|input| input.source.opacity);
+            if let Some(input) = opacity.filter(|_| numbers.len() > 1 && !file.has_channels()) {
                 return Err(format!(
                     "layer {index} has several codestreams, and {} has opacity; say with --channels what each channel is",
-                    first.path.display()
+                    input.path.display()
                 ));
             }
             described_layer.count = numbers
@@ -461,18 +463,19 @@ impl JpxOptions {
         for (index, numbers) in codestreams.iter().enumerate() {
             let own = self.layers.get(&index).map_or(&none, |one| &one.0.placing);
             let placing = own.over(&self.every.placing);
-            let input = &inputs[usize::from(numbers[0])];
+            // A layer is what all of its codestreams cover.
+            let all = numbers.iter().map(|number| &inputs[usize::from(*number)]);
+            let (width, height) = all.fold((u32::MAX, u32::MAX), |(width, height), input| {
+                (width.min(input.width), height.min(input.height))
+            });
             let part = placing.crop;
-            let part = part.unwrap_or(JpxCrop::new(0, 0, input.width, input.height));
+            let part = part.unwrap_or(JpxCrop::new(0, 0, width, height));
             let within = |start: u32, length, whole| {
                 length != 0 && start.checked_add(length).is_some_and(|end| end <= whole)
             };
-            if !within(part.x, part.width, input.width)
-                || !within(part.y, part.height, input.height)
-            {
+            if !within(part.x, part.width, width) || !within(part.y, part.height, height) {
                 return Err(format!(
-                    "--crop: layer {index} is of {}x{}, which does not have all of that part",
-                    input.width, input.height
+                    "--crop: layer {index} is of {width}x{height}, which does not have all of that part"
                 ));
             }
             let turn = placing.turn.unwrap_or_default();
