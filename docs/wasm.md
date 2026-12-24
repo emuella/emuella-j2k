@@ -84,6 +84,8 @@ binding](python-binding.md#requests) in camel case, with the same meanings.
 | `anyIccProfile` | none | an intent with which to render any ICC profile: `"perceptual"`, `"media_relative_colorimetric"`, `"saturation"` or `"icc_absolute_colorimetric"` |
 | `iccBlackPointCompensation` | `false` | whether that rendering compensates for the profile's black point |
 
+As in the facade, a component request does not use the two ICC options.
+
 An unknown name, a value of the wrong type, and a number that is not an integer
 in range each throw an `InvalidArgumentError`. Nothing is rounded, wrapped or
 parsed from a string.
@@ -135,7 +137,8 @@ is one of these:
 
 Choose by `name` and `feature`, not by the message. An exception that the
 caller's own object throws while it is read passes through unchanged. Calling a
-decoder after `free()` throws a plain `Error`.
+decoder after `free()` throws a plain `Error`. A getter among the options may
+use the package, but must not free the decoder whose call reads it.
 
 The codec reports most storage that it could not have as an `InvalidInputError`
 whose message says that a size overflowed the parser's limits, as it does
@@ -145,12 +148,13 @@ natively. If a valid image fails so, ask for less of it at a time.
 
 A panic in the codec, or memory or stack running out where the codec cannot
 report it, stops the module in the middle of its work. The call throws an
-`InternalError` whose `cause` is the engine's error. If no memory is left even
-for that, the engine's `WebAssembly.RuntimeError` emerges itself, and means the
-same.
+`InternalError` whose `cause` is the engine's error. The instance never gives
+another picture: every later call on it throws as well.
 
-The instance never gives another picture: every later call on it throws as
-well. Drop its decoders and load a new instance. The simplest way is to
+If memory runs out where no `InternalError` can be made, the engine's
+`WebAssembly.RuntimeError` emerges itself. Treat it in the same way.
+
+After either, drop its decoders and load a new instance. The simplest way is to
 terminate the worker and start another. Without one, import the JavaScript again
 under another query string, such as `import("./emuella_j2k_wasm.js?2")`, and
 initialise that; `init` on the same import returns the stopped instance.
@@ -180,8 +184,8 @@ memory to the system, drop the instance, or its worker.
 The default admits an RGB image of 44 megapixels. It is lower than the native
 default because the address space is 4 GiB. On generated 8-bit RGB images, the
 module's memory, with the input in it, peaked at about 5 bytes for each output
-sample in one tile, 479 MiB for 33 megapixels, and at a quarter of that in tiles
-of 1,024 by 1,024. The result needs its own memory outside the module as well. Set a lower limit for
+sample in one tile, 479 MiB for 33 megapixels. In tiles of 1,024 by 1,024,
+`decode` needed a quarter of that and `decodeRgba` a half. The result needs its own memory outside the module as well. Set a lower limit for
 untrusted files on small devices, and decode large images by `region` or with
 `reduce`.
 

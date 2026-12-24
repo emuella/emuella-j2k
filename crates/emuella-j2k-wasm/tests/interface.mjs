@@ -170,6 +170,7 @@ await run({
         { tile: { x: 0, y: 0 } },
         { components: 0 },
         { components: { length: 1, 0: 0 } },
+        { components: new Proxy([0], { get: () => 2 ** 32 }) },
         { components: [, 0] },
         { components: new Array(16385).fill(0) },
         { anyIccProfile: "relative" },
@@ -245,16 +246,53 @@ await run({
   },
 
   "an exception of the caller's own passes through"() {
-    withDecoder(codec, bytes, (decoder) => {
-      const mine = new RangeError("mine");
-      const options = {
-        get reduce() {
-          throw mine;
-        },
-      };
-      assert.equal(thrown(() => decoder.decode(options)), mine);
-      assert.deepEqual(decoder.decode(), whole);
-    });
+    const mine = new RangeError("mine");
+    const raise = () => {
+      throw mine;
+    };
+    const trap = (name, target) => new Proxy(target, { [name]: raise });
+    const element = Object.defineProperty([0], 0, { get: raise });
+    const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const cases = [
+      [{ get reduce() { return raise(); } }, mine],
+      [{ region: { get x() { return raise(); }, y: 0, width: 1, height: 1 } }, mine],
+      [{ components: element }, mine],
+      [{ components: trap("get", [0]) }, mine],
+      [trap("ownKeys", {}), mine],
+      [{ tile: trap("getOwnPropertyDescriptor", { tileX: 0 }) }, mine],
+      [revoked, undefined],
+      [{ region: revoked }, undefined],
+      [{ components: revoked }, undefined],
+    ];
+    const large = new Uint8Array(4 << 20);
+    large.set(raw);
+    let warm;
+    // More rounds than the module has places for borrowed arguments.
+    for (let round = 0; round < 1200; round += 1) {
+      // Many calls on one small decoder, or a few on ones that a leak would show.
+      withDecoder(codec, round % 100 === 0 ? large : raw, (decoder) => {
+        for (const [options, expected] of cases) {
+          for (const method of ["decode", "describe", "decodeRgba"]) {
+            const error = thrown(() => decoder[method](options));
+            assert.ok(expected ? error === expected : error instanceof TypeError, String(error));
+          }
+        }
+      });
+      if (round === 100) {
+        warm = codec.memory.buffer.byteLength;
+      }
+    }
+    assert.equal(codec.memory.buffer.byteLength, warm);
+    for (const view of [Uint8Array, DataView]) {
+      class Raising extends view {
+        get byteOffset() {
+          return raise();
+        }
+      }
+      assert.equal(thrown(() => new codec.Decoder(new Raising(bytes.slice().buffer))), mine);
+    }
+    withDecoder(codec, bytes, (decoder) => assert.deepEqual(decoder.decode(), whole));
   },
 
   "input may call the package while it is read"() {
@@ -306,7 +344,10 @@ await run({
   "a freed decoder throws"() {
     const decoder = new codec.Decoder(bytes);
     decoder[Symbol.dispose]();
-    assert.ok(thrown(() => decoder.decode()) instanceof Error);
+    for (let call = 0; call < 1200; call += 1) {
+      assert.equal(thrown(() => decoder.decode({})).name, "Error");
+      assert.equal(thrown(() => decoder.info).name, "Error");
+    }
     withDecoder(codec, bytes, (next) => assert.deepEqual(next.decode(), whole));
   },
 });

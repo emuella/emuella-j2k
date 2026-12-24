@@ -10,10 +10,21 @@ use emuella_j2k::{
     ComponentDomain, ComponentLayout, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions,
     IccRenderingIntent, PartialDecodeOptions, Region, ResolutionLevel, TileSelection,
 };
-use js_sys::{Array, JsString, Number, Object, Reflect};
+use js_sys::{Array, JsString, Number, Reflect};
 use wasm_bindgen::prelude::*;
 
 use crate::errors::{invalid, invalid_quoting, resource_limit};
+
+// These run the caller's code when they are given a proxy, so they must catch:
+// an exception that crosses Rust frames leaves a decoder borrowed for ever.
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = Object, js_name = keys, catch)]
+    fn own_names(object: &JsValue) -> Result<Array, JsValue>;
+
+    #[wasm_bindgen(js_namespace = Array, js_name = isArray, catch)]
+    fn is_array(value: &JsValue) -> Result<bool, JsValue>;
+}
 
 /// The default for `maxOutputSamples`. The facade's own default allows
 /// intermediate storage that a 32-bit address space may not have.
@@ -147,21 +158,24 @@ fn components(fields: &Fields<'_>) -> Result<ComponentSelection, JsValue> {
     let Some(value) = fields.get("components")? else {
         return Ok(ComponentSelection::All);
     };
-    if !Array::is_array(&value) {
+    if !is_array(&value)? {
         return Err(invalid("components must be an array"));
     }
-    let array: Array = value.unchecked_into();
-    if array.length() > MAX_COMPONENTS {
+    let length: u32 = narrow(
+        "components.length",
+        &Reflect::get(&value, &JsValue::from_str("length"))?,
+    )?;
+    if length > MAX_COMPONENTS {
         return Err(invalid(&format!(
             "components must have at most {MAX_COMPONENTS} entries"
         )));
     }
     let mut indices = Vec::new();
     indices
-        .try_reserve_exact(array.length() as usize)
+        .try_reserve_exact(length as usize)
         .map_err(|_| resource_limit("the module has no memory for the component list"))?;
-    for index in 0..array.length() {
-        indices.push(narrow("components[]", &array.get(index))?);
+    for index in 0..length {
+        indices.push(narrow("components[]", &Reflect::get_u32(&value, index)?)?);
     }
     Ok(ComponentSelection::Indices(indices))
 }
@@ -205,10 +219,10 @@ impl<'name> Fields<'name> {
         if value.is_undefined() || value.is_null() {
             return Ok(Self { path, object: None });
         }
-        if !value.is_object() || Array::is_array(value) {
+        if !value.is_object() || is_array(value)? {
             return Err(invalid(&format!("{path} must be an object")));
         }
-        let keys = Object::keys(value.unchecked_ref::<Object>());
+        let keys = own_names(value)?;
         for index in 0..keys.length() {
             let key = keys.get(index);
             if !known

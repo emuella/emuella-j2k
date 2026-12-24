@@ -39,6 +39,8 @@ pub struct Decoder {
     metadata: Metadata,
 }
 
+// Options are taken by value: wasm-bindgen keeps a borrowed argument in one of
+// 1,024 places, and a call on a freed decoder throws without giving it back.
 #[wasm_bindgen]
 impl Decoder {
     /// Copy and inspect a whole codestream or file.
@@ -64,10 +66,10 @@ impl Decoder {
     #[wasm_bindgen(js_name = renderedShape, unchecked_return_type = "RenderedShape")]
     pub fn rendered_shape(
         &self,
-        #[wasm_bindgen(unchecked_optional_param_type = "IccOptions | null")] options: &JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "IccOptions | null")] options: JsValue,
     ) -> Result<JsValue, JsValue> {
         guard::check()?;
-        let options = options::shape_options(options)?;
+        let options = options::shape_options(&options)?;
         guard::run(|| {
             let shape = decode_shape(&self.bytes, &options).map_err(errors::codec)?;
             Ok(description::shape(&shape))
@@ -81,10 +83,10 @@ impl Decoder {
     #[wasm_bindgen(unchecked_return_type = "RequestDescription")]
     pub fn describe(
         &self,
-        #[wasm_bindgen(unchecked_optional_param_type = "DecodeOptions | null")] options: &JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "DecodeOptions | null")] options: JsValue,
     ) -> Result<JsValue, JsValue> {
         guard::check()?;
-        let request = Request::read(options)?;
+        let request = Request::read(&options)?;
         guard::run(|| {
             let bytes = self.bytes.as_slice();
             match &request {
@@ -113,10 +115,10 @@ impl Decoder {
     #[wasm_bindgen(unchecked_return_type = "DecodedImage")]
     pub fn decode(
         &self,
-        #[wasm_bindgen(unchecked_optional_param_type = "DecodeOptions | null")] options: &JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "DecodeOptions | null")] options: JsValue,
     ) -> Result<JsValue, JsValue> {
         guard::check()?;
-        let request = Request::read(options)?;
+        let request = Request::read(&options)?;
         guard::run(|| output::typed_arrays(self.decoded(&request)?))
     }
 
@@ -124,10 +126,10 @@ impl Decoder {
     #[wasm_bindgen(js_name = decodeRgba, unchecked_return_type = "RgbaImage")]
     pub fn decode_rgba(
         &self,
-        #[wasm_bindgen(unchecked_optional_param_type = "RenderOptions | null")] options: &JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "RenderOptions | null")] options: JsValue,
     ) -> Result<JsValue, JsValue> {
         guard::check()?;
-        let request = Request::read_rendered(options)?;
+        let request = Request::read_rendered(&options)?;
         guard::run(|| output::rgba(self.decoded(&request)?))
     }
 
