@@ -10,7 +10,7 @@ struct ContainerFixture {
   uint8_t rendered_model;
 };
 
-static const struct ContainerFixture CONTAINER_FIXTURES[7] = {
+static const struct ContainerFixture CONTAINER_FIXTURES[8] = {
     {"container-grey", "jp2", EMUELLA_J2K_COLOR_MODEL_GRAYSCALE},
     {"container-rgb", "jp2", EMUELLA_J2K_COLOR_MODEL_RGB},
     {"container-palette", "jp2", EMUELLA_J2K_COLOR_MODEL_RGB},
@@ -18,6 +18,7 @@ static const struct ContainerFixture CONTAINER_FIXTURES[7] = {
     {"container-premultiplied", "jp2", EMUELLA_J2K_COLOR_MODEL_RGBA_PREMULTIPLIED},
     {"container-jph", "jph", EMUELLA_J2K_COLOR_MODEL_RGB},
     {"container-icc", "jp2", EMUELLA_J2K_COLOR_MODEL_UNKNOWN},
+    {"container-code-points", "jph", EMUELLA_J2K_COLOR_MODEL_RGB},
 };
 
 struct ContainerCase {

@@ -6,9 +6,9 @@
 
 use super::*;
 use emuella_j2k::{
-    FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
-    FileFormat, FileImageHeader, FileMetadata, FilePalette, FileWriteOptions,
-    GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
+    ColorCodePoints, FileChannelAssociation, FileChannelDefinition, FileChannelKind,
+    FileChannelSource, FileColor, FileFormat, FileImageHeader, FileMetadata, FilePalette,
+    FileWriteOptions, GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
     GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
     GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
     GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
@@ -135,6 +135,9 @@ pub const EMUELLA_J2K_FILE_COLOR_RESTRICTED_ICC: u8 = 3;
 pub const EMUELLA_J2K_FILE_COLOR_ANY_ICC: u8 = 4;
 /// No colour specification, which only a JPH file may lack.
 pub const EMUELLA_J2K_FILE_COLOR_UNSPECIFIED: u8 = 5;
+/// The code points of Rec. ITU-T H.273 | ISO/IEC 23091-2 given, which only a
+/// JPH file may hold.
+pub const EMUELLA_J2K_FILE_COLOR_PARAMETERIZED: u8 = 6;
 
 /// A channel is a component as it is.
 pub const EMUELLA_J2K_CHANNEL_SOURCE_COMPONENT: u8 = 0;
@@ -410,6 +413,9 @@ pub struct EmuellaJ2kEncodeMarkersV0 {
     /// An `EMUELLA_J2K_PACKET_HEADERS_*` value.
     pub packet_headers: u8,
     pub reserved_bytes: [u8; 2],
+    /// The extensions of Part 2, or null for none. A structure that ends before
+    /// this field, as the first version did, is accepted and has none.
+    pub part2: *const EmuellaJ2kEncodePart2V0,
 }
 
 #[repr(C)]
@@ -570,6 +576,16 @@ pub struct EmuellaJ2kFileOptionsV0 {
     pub capture: EmuellaJ2kGridResolutionV0,
     /// The display resolution; all zero without `has_display_resolution`.
     pub display: EmuellaJ2kGridResolutionV0,
+    /// ColourPrimaries, for a colour of code points. This and the fields after
+    /// it are zero for any other.
+    pub primaries: u16,
+    /// TransferCharacteristics, for a colour of code points.
+    pub transfer: u16,
+    /// MatrixCoefficients, for a colour of code points.
+    pub matrix: u16,
+    /// VideoFullRangeFlag, zero or one, for a colour of code points.
+    pub full_range: u8,
+    pub color_reserved_byte: u8,
 }
 
 /// A writer callback takes `length` bytes that belong at `offset`, all of them.
@@ -659,7 +675,7 @@ impl ForeignCall {
     ///
     /// # Safety
     /// As [`Self::slice`] where `count` is within `maximum`.
-    unsafe fn bounded<T: ForeignData>(
+    pub(crate) unsafe fn bounded<T: ForeignData>(
         &self,
         pointer: *const T,
         count: u32,
@@ -812,6 +828,58 @@ first_version! {
     profile_reserved_bytes: [0; 7],
 }
 
+first_version! {
+    EncodeMarkersFirst of EmuellaJ2kEncodeMarkersV0 {
+        struct_size: usize,
+        abi_version: u32,
+        reserved: u32,
+        progression_volumes: *const EmuellaJ2kEncodeVolumeV0,
+        tile_progressions: *const EmuellaJ2kEncodeTileProgressionV0,
+        comments: *const EmuellaJ2kEncodeCommentV0,
+        layer_values: *const u64,
+        progression_volume_count: u32,
+        tile_progression_count: u32,
+        comment_count: u32,
+        layer_count: u32,
+        layers: u8,
+        start_of_packet: u8,
+        end_of_packet_header: u8,
+        tile_part_lengths: u8,
+        packet_lengths: u8,
+        packet_headers: u8,
+        reserved_bytes: [u8; 2],
+    }
+    then part2: ptr::null(),
+}
+
+first_version! {
+    FileOptionsFirst of EmuellaJ2kFileOptionsV0 {
+        struct_size: usize,
+        abi_version: u32,
+        reserved: u32,
+        format: u8,
+        color: u8,
+        has_capture_resolution: u8,
+        has_display_resolution: u8,
+        channel_count: u32,
+        icc_profile: *const u8,
+        icc_profile_bytes: usize,
+        header: *const EmuellaJ2kFileImageHeaderV0,
+        palette: *const EmuellaJ2kFilePaletteV0,
+        channels: *const EmuellaJ2kFileChannelDefinitionV0,
+        metadata: *const EmuellaJ2kFileMetadataV0,
+        metadata_count: u32,
+        reserved_word: u32,
+        capture: EmuellaJ2kGridResolutionV0,
+        display: EmuellaJ2kGridResolutionV0,
+    }
+    then primaries: 0,
+    transfer: 0,
+    matrix: 0,
+    full_range: 0,
+    color_reserved_byte: 0,
+}
+
 input_structure!(EmuellaJ2kEncodeCodingV0, "coding", |_value| true);
 input_structure!(
     EmuellaJ2kEncodeComponentV0,
@@ -828,9 +896,12 @@ input_structure!(
     "options",
     |value| value.reserved_bytes == [0; 5] && value.profile_reserved_bytes == [0; 7]
 );
-input_structure!(EmuellaJ2kEncodeMarkersV0, "markers", |value| {
-    value.reserved_bytes == [0; 2]
-});
+input_structure!(
+    EmuellaJ2kEncodeMarkersV0,
+    EncodeMarkersFirst,
+    "markers",
+    |value| value.reserved_bytes == [0; 2]
+);
 input_structure!(EmuellaJ2kEncodeControlV0, "control", |value| {
     value.reserved_word == 0
 });
@@ -840,9 +911,12 @@ input_structure!(EmuellaJ2kFileImageHeaderV0, "header", |value| {
 input_structure!(EmuellaJ2kFilePaletteV0, "palette", |value| {
     value.reserved_word == 0
 });
-input_structure!(EmuellaJ2kFileOptionsV0, "file", |value| {
-    value.reserved_word == 0
-});
+input_structure!(
+    EmuellaJ2kFileOptionsV0,
+    FileOptionsFirst,
+    "file",
+    |value| value.reserved_word == 0 && value.color_reserved_byte == 0
+);
 input_structure!(EmuellaJ2kWriterV0, "writer", |_value| true);
 
 /// # Safety
@@ -885,6 +959,42 @@ pub(crate) unsafe fn optional<T: Versioned>(pointer: *const T) -> Result<Option<
     }
     // SAFETY: The caller supplies the structure of a non-null pointer.
     unsafe { versioned(pointer) }.map(Some)
+}
+
+/// Read `count` structures that lie one after another, each as large as the
+/// first says.
+///
+/// # Safety
+/// Where `count` is within `maximum`, the caller supplies that many structures,
+/// each as [`versioned`] and `struct_size` bytes after the one before.
+pub(crate) unsafe fn versioned_array<T: Versioned>(
+    pointer: *const T,
+    count: u32,
+    maximum: u32,
+    name: &'static str,
+) -> Result<Vec<T>, AbiFailure> {
+    let count = admitted(count, maximum, name)?;
+    let mut values = Vec::with_capacity(count);
+    let mut stride = 0;
+    for index in 0..count {
+        // The first structure's size, which its own read checks, says how far
+        // apart they are.
+        if index == 1 {
+            check_extent(pointer as usize, count, stride, name)?;
+        }
+        let pointer = pointer.wrapping_byte_add(index * stride);
+        // SAFETY: The caller supplies `count` structures, each as large as the first says, and
+        // their extent fits the address space.
+        let value = unsafe { versioned(pointer) }?;
+        if index == 0 {
+            stride = value.stated_size();
+        }
+        require(value.stated_size() == stride, || {
+            format!("{name} must have one struct_size")
+        })?;
+        values.push(value);
+    }
+    Ok(values)
 }
 
 pub(crate) fn require(condition: bool, message: impl FnOnce() -> String) -> Result<(), AbiFailure> {
@@ -1164,29 +1274,17 @@ pub(crate) unsafe fn read_image<'call>(
 ) -> Result<ImageInput<'call>, AbiFailure> {
     // SAFETY: The caller supplies the image structure.
     let raw = unsafe { versioned(pointer) }?;
-    let count = admitted(
-        raw.component_count,
-        EMUELLA_J2K_ENCODE_MAX_COMPONENTS,
-        "components",
-    )?;
-    let mut components = Vec::with_capacity(count);
-    let mut stride = 0;
-    for index in 0..count {
-        // The first component's size, which its own read checks, says how far
-        // apart they are.
-        if index == 1 {
-            check_extent(raw.components as usize, count, stride, "components")?;
-        }
-        let pointer = raw.components.wrapping_byte_add(index * stride);
-        // SAFETY: The caller supplies `component_count` structures, each as large as the first
-        // says, and their extent fits the address space.
-        let component = unsafe { versioned(pointer) }?;
-        if index == 0 {
-            stride = component.struct_size;
-        }
-        require(component.struct_size == stride, || {
-            "components must have one struct_size".into()
-        })?;
+    // SAFETY: The caller supplies `component_count` structures, each as large as the first says.
+    let given = unsafe {
+        versioned_array(
+            raw.components,
+            raw.component_count,
+            EMUELLA_J2K_ENCODE_MAX_COMPONENTS,
+            "components",
+        )
+    }?;
+    let mut components = Vec::with_capacity(given.len());
+    for component in given {
         let samples = if with_samples {
             // SAFETY: The caller supplies `sample_bytes` initialised bytes for the call.
             unsafe { call.slice(component.samples, component.sample_bytes, "samples") }?
@@ -1201,9 +1299,15 @@ pub(crate) unsafe fn read_image<'call>(
                 "region_mask",
             )
         }?;
-        // SAFETY: The caller supplies the steps that the component counts. A component has at
-        // most three sub-bands at each of 32 levels and one more.
-        let steps = unsafe { call.bounded(component.steps, component.step_count, 97, "steps") }?;
+        // SAFETY: The caller supplies the steps that the component counts.
+        let steps = unsafe {
+            call.bounded(
+                component.steps,
+                component.step_count,
+                EMUELLA_J2K_ENCODE_MAX_SUB_BANDS,
+                "steps",
+            )
+        }?;
         components.push(ComponentInput {
             raw: component,
             samples,
@@ -1321,6 +1425,7 @@ pub(crate) struct MarkersInput<'call> {
     tiles: Vec<(u16, Vec<GeneralEncodeVolume>)>,
     comments: Vec<GeneralEncodeComment<'call>>,
     layers: LayersInput<'call>,
+    part2: Part2Input<'call>,
 }
 
 impl MarkersInput<'_> {
@@ -1338,27 +1443,26 @@ impl MarkersInput<'_> {
             .iter()
             .map(|(tile, volumes)| GeneralEncodeTileProgression::new(*tile, volumes))
             .collect();
-        operation(
-            &GeneralEncodeMarkers::default()
-                .with_progression_volumes(&input.volumes)
-                .with_tile_progressions(&tiles)
-                .with_comments(&input.comments)
-                .with_quality_layers(input.layers.layers())
-                .with_start_of_packet(flag(raw.start_of_packet, "start_of_packet")?)
-                .with_end_of_packet_header(flag(raw.end_of_packet_header, "end_of_packet_header")?)
-                .with_tile_part_lengths(flag(raw.tile_part_lengths, "tile_part_lengths")?)
-                .with_packet_lengths(flag(raw.packet_lengths, "packet_lengths")?)
-                .with_packet_headers(match raw.packet_headers {
-                    EMUELLA_J2K_PACKET_HEADERS_BIT_STREAM => GeneralEncodePacketHeaders::BitStream,
-                    EMUELLA_J2K_PACKET_HEADERS_MAIN_HEADER => {
-                        GeneralEncodePacketHeaders::MainHeader
-                    }
-                    EMUELLA_J2K_PACKET_HEADERS_TILE_PART_HEADERS => {
-                        GeneralEncodePacketHeaders::TilePartHeaders
-                    }
-                    _ => return Err(unknown("packet_headers")),
-                }),
-        )
+        let markers = GeneralEncodeMarkers::default()
+            .with_progression_volumes(&input.volumes)
+            .with_tile_progressions(&tiles)
+            .with_comments(&input.comments)
+            .with_quality_layers(input.layers.layers())
+            .with_start_of_packet(flag(raw.start_of_packet, "start_of_packet")?)
+            .with_end_of_packet_header(flag(raw.end_of_packet_header, "end_of_packet_header")?)
+            .with_tile_part_lengths(flag(raw.tile_part_lengths, "tile_part_lengths")?)
+            .with_packet_lengths(flag(raw.packet_lengths, "packet_lengths")?)
+            .with_packet_headers(match raw.packet_headers {
+                EMUELLA_J2K_PACKET_HEADERS_BIT_STREAM => GeneralEncodePacketHeaders::BitStream,
+                EMUELLA_J2K_PACKET_HEADERS_MAIN_HEADER => GeneralEncodePacketHeaders::MainHeader,
+                EMUELLA_J2K_PACKET_HEADERS_TILE_PART_HEADERS => {
+                    GeneralEncodePacketHeaders::TilePartHeaders
+                }
+                _ => return Err(unknown("packet_headers")),
+            });
+        input
+            .part2
+            .with(|part2| operation(&markers.with_part2(*part2)))
     }
 }
 
@@ -1444,6 +1548,8 @@ pub(crate) unsafe fn read_markers<'call>(
         tiles,
         comments,
         layers: LayersInput::new(raw.layers, values)?,
+        // SAFETY: The caller supplies the extensions of a non-null pointer and what they name.
+        part2: unsafe { read_part2(call, raw.part2) }?,
     }))
 }
 
@@ -1518,6 +1624,12 @@ impl FileInput<'_> {
             EMUELLA_J2K_FILE_COLOR_RESTRICTED_ICC => FileColor::RestrictedIccProfile(profile),
             EMUELLA_J2K_FILE_COLOR_ANY_ICC => FileColor::AnyIccProfile(profile),
             EMUELLA_J2K_FILE_COLOR_UNSPECIFIED => FileColor::Unspecified,
+            EMUELLA_J2K_FILE_COLOR_PARAMETERIZED => FileColor::CodePoints(ColorCodePoints::new(
+                raw.primaries,
+                raw.transfer,
+                raw.matrix,
+                flag(raw.full_range, "full_range")?,
+            )),
             _ => return Err(unknown("color")),
         };
         let has_profile = matches!(
@@ -1526,6 +1638,11 @@ impl FileInput<'_> {
         );
         require(has_profile || profile.is_empty(), || {
             "icc_profile is only for a colour that has one".into()
+        })?;
+        let points = (raw.primaries, raw.transfer, raw.matrix, raw.full_range);
+        let has_points = matches!(color, FileColor::CodePoints(_));
+        require(has_points || points == (0, 0, 0, 0), || {
+            "code points are only for a colour that has them".into()
         })?;
         let mut options = FileWriteOptions::new(format, color)
             .with_channels(&self.channels)

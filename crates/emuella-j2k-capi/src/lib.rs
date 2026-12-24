@@ -32,6 +32,7 @@ use emuella_j2k::{
 
 mod cancel;
 mod encode;
+mod encode_part2;
 mod files;
 mod jpx;
 mod jpx_frames;
@@ -40,6 +41,7 @@ mod mj2;
 mod mj2_write;
 pub use cancel::*;
 pub use encode::*;
+pub use encode_part2::*;
 pub use files::*;
 pub use jpx::*;
 pub use jpx_frames::*;

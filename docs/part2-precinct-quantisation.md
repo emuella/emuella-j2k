@@ -45,7 +45,6 @@ request for codestream components is served as it is under Part 1.
 | Derived quantisation where [arbitrary decomposition](part2-arbitrary-decomposition.md#refused-by-name) gives no exponent | The same rule as for QCD and QCC |
 | Another Part 2 extension that is [not decoded](part2-signalling.md#not-decoded) | Not implemented; the refusal names the other extension |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
-| `decode_rendered_partial` and `decode_rendered_partial_into` | Not implemented for a codestream that needs Part 2; `decode` renders the whole image |
 
 These are invalid input:
 

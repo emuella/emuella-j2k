@@ -132,8 +132,7 @@ picture, and only what it needs is decoded.
 
 A picture with a palette holds numbers of colours rather than colours. At a lower
 resolution, or from fewer layers, those numbers can name colours that have
-nothing to do with the picture, or none, which is refused. A raw codestream that
-needs Part 2 extensions gives a part of its picture only with `--components`. See
+nothing to do with the picture, or none, which is refused. See
 [parts of an image](jp2-presentation.md#parts-of-an-image).
 
 ### Formats
@@ -558,8 +557,12 @@ channels. The file has these once, so a frame that differs is refused. A movie
 has no place for metadata, and is refused the options for it.
 
 Each frame is written before the next is read, so a movie may be longer than
-memory is large. Sound, edits, a second track and what else such a file can tell,
-such as its date, its language or the size to show it at, are for a
+memory is large. No part of one can be read before its end is written: a command
+that is killed without `--force` can leave an OUTPUT that is not complete, which
+may be deleted.
+
+Sound, edits, a second track and what else such a file can tell, such as its
+date, its language or the size to show it at, are for a
 [program](adapters.md#motion-jpeg-2000) to write.
 
 `--coder high-throughput` and `mixed` go beyond ISO/IEC 15444-3:2007, which was
@@ -780,17 +783,15 @@ gives it the name of OUTPUT once everything is written. A file that replaces
 another is made for its owner's eyes alone, then takes the read, write and
 execute permissions of the other before anything is written to it. It belongs to
 whoever runs the command. Other names of a replaced file, or the file that a
-symbolic link led to, keep what they held. An OUTPUT that is a device or a pipe
-is written to directly, and so is one that leads to the file that standard
-output or standard error goes to, as `/dev/stdout` does after `> image.png`.
+symbolic link led to, keep what they held. An OUTPUT that is a device or a pipe is
+written to directly, and so is one that leads to the file that standard output or
+standard error goes to, as `/dev/stdout` does after `> image.png`.
 
 When writing fails, the files that it made are removed and those that it was to
 replace are as they were. Two cases are different. The files of a PGX set get
 their names one after another, so if that fails for one, those before it are
 already replaced. A command that is killed can leave `.emuella-j2k-*.tmp` files
-behind, which may be deleted, or without `--force` an OUTPUT that is not
-complete. This matters most for a movie, which takes long to write and cannot be
-read before its end is there.
+behind, which may be deleted.
 
 On Windows a new file has the permissions that its folder gives, also when it
 replaces another. A file that is marked as read-only is not replaced, nor is one
