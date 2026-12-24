@@ -651,3 +651,10 @@ already replaced. A command that is killed can leave `.emuella-j2k-*.tmp` files
 behind, which may be deleted, or without `--force` an OUTPUT that is not
 complete. This matters most for a movie, which takes long to write and cannot be
 read before its end is there.
+
+On Windows a new file has the permissions that its folder gives, also when it
+replaces another. A file that is marked as read-only is not replaced, nor is one
+that another program has opened without letting others delete it. The name of a
+device, such as `NUL`, is a file that exists, and `--force` writes to it directly.
+Names that differ only in case are the same file, and text ends its lines with a
+line feed alone, as on other systems.

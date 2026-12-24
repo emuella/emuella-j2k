@@ -5,7 +5,7 @@ use common::*;
 use emuella_jpip::{Decoder, EndReason, Event, StreamKind};
 use emuella_jpip_http::{Catalogue, CatalogueError, Server, ServerOptions};
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::{Shutdown, TcpStream},
     sync::atomic::Ordering,
     time::{Duration, Instant},
@@ -240,8 +240,13 @@ fn a_client_that_does_not_read_is_let_go() {
     // What did go out is here, and the last response has no end. Each has
     // everything, so only the last counts.
     let mut bytes = Vec::new();
-    // The requests that were not read come back as an error at the end.
-    let _ = idle.stream.read_to_end(&mut bytes);
+    // The requests that were not read come back as an error at the end. Windows
+    // then drops what has come and was not taken yet.
+    let ended = idle.stream.read_to_end(&mut bytes);
+    let lost = cfg!(windows) && bytes.is_empty();
+    if lost {
+        assert_eq!(ended.unwrap_err().kind(), ErrorKind::ConnectionReset);
+    }
     let (mut rest, mut responses, mut ended) = (&bytes[..], 0, true);
     let mut cache = empty_cache(StreamKind::Jpp);
     let mut decoder = Decoder::for_stream(StreamKind::Jpp, 1 << 20);
@@ -268,9 +273,15 @@ fn a_client_that_does_not_read_is_let_go() {
         decoder.push(&rest[..end], take).unwrap();
         rest = &rest[end..];
     }
-    assert!((1..REPEATS).contains(&responses), "{responses}");
+    assert!(lost || (1..REPEATS).contains(&responses), "{responses}");
+    // Nothing is known of what was lost, so another channel starts anew.
+    let channel = if lost {
+        "cnew=http".into()
+    } else {
+        format!("cid={cid}")
+    };
     let next = loop {
-        let next = Client::new(&server).get(&format!("{NOISE}&cid={cid}"));
+        let next = Client::new(&server).get(&format!("{NOISE}&{channel}"));
         // The one connection that there may be is that of the loop before.
         if next.status != 503 {
             break next;

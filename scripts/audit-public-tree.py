@@ -306,11 +306,11 @@ def main() -> int:
         ROOT / "crates/emuella-j2k-python/tests/requirements.txt"
     ).read_text(encoding="utf-8")
     if not re.fullmatch(
-        r"(?:#.*\n)*numpy==2\.1\.0 \\\n    --hash=sha256:[0-9a-f]{64}\n",
+        r"(?:#.*\n)*numpy==2\.1\.0(?: \\\n    --hash=sha256:[0-9a-f]{64}){2}\n",
         binding_requirements,
     ):
         errors.append(
-            "binding test requirements are not the oldest admitted numpy with its hash"
+            "binding test requirements are not the oldest admitted numpy with its two hashes"
         )
     if python.get("project", {}).get("license") != "Apache-2.0 AND BSD-2-Clause":
         errors.append("Python distribution does not declare its combined SPDX licence")
@@ -380,6 +380,14 @@ def main() -> int:
         or "PYTHON: ${{ runner.temp }}/binding-python/bin/python" not in ci_workflow
     ):
         errors.append("hosted CI does not test the Python binding with pinned numpy")
+    windows_jobs = ci_workflow.partition("\n  windows-tests:\n")[2]
+    for command in (
+        "run: python scripts/run-nextest.py workspace --workspace",
+        "run: python scripts/check-c-api-windows.py",
+        "run: sh scripts/check-python-binding.sh",
+    ):
+        if command not in windows_jobs:
+            errors.append(f"hosted CI does not run on Windows: {command}")
     if "python3 scripts/generate-binary-dependency-notices.py --check" not in ci_contract:
         errors.append("hosted CI does not verify binary dependency notices")
     if (
