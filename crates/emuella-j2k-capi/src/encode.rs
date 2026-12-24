@@ -429,7 +429,8 @@ pub struct EmuellaJ2kEncodeControlV0 {
     /// output, or zero for no ceiling.
     pub max_working_bytes: u64,
     /// Most bytes of codestream, or zero for no ceiling. The boxes of a file
-    /// are not counted.
+    /// are not counted. Comments that alone take more are refused before any
+    /// of them is copied into the codestream.
     pub max_output_bytes: u64,
     /// Most threads, counting the calling one, or zero for the build's
     /// default. More than 64 act as 64.

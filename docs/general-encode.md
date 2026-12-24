@@ -1048,8 +1048,9 @@ above bound the rest.
   growth.
 - `max_output_bytes` is the longest codestream to return. Storage for it never
   grows past that, and the old storage counts as working bytes while a larger
-  one takes its place. Storage that the caller's own vector already has is used
-  first.
+  one takes its place. The comments are added up first, and refused before any is
+  copied where they alone take more: many may borrow the same bytes. Storage
+  that the caller's own vector already has is used first.
 
 Layers of a target size or quality are chosen once the whole image is coded, so
 then the coded data of every tile is held at once, all of its passes, with a

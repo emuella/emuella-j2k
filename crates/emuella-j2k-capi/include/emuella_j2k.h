@@ -659,16 +659,14 @@ typedef struct EmuellaJ2kBoxLimitsV0 {
   uint32_t reserved;
   /**
    * Most bytes in the contents of the boxes that are kept, together, or zero
-   * for 256 MiB. The contents of a codestream box are never kept. Those of a
-   * JP2 Header box can take up to 30 times their length in memory, if they
-   * are nothing but empty boxes.
+   * for 256 MiB. The contents of a codestream box are never kept.
    */
   uint64_t max_bytes;
   /**
-   * Most boxes at the top level of the file, and most that
-   * `emuella_j2k_file_metadata_read` returns, or zero for 65536. The other
-   * boxes in the JP2 Header box are not counted, nor are the brands in the
-   * File Type box.
+   * Most boxes at the top level of the file and directly in its JP2 Header
+   * box, with the compatible brands in its File Type box, all together, or
+   * zero for 65536. Each takes up to 400 bytes of memory besides its
+   * contents.
    */
   uint32_t max_boxes;
   uint32_t reserved_word;
@@ -1189,7 +1187,8 @@ typedef struct EmuellaJ2kEncodeControlV0 {
   uint64_t max_working_bytes;
   /**
    * Most bytes of codestream, or zero for no ceiling. The boxes of a file
-   * are not counted.
+   * are not counted. Comments that alone take more are refused before any
+   * of them is copied into the codestream.
    */
   uint64_t max_output_bytes;
   /**

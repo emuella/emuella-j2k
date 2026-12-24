@@ -307,7 +307,8 @@ does more.
 
 `--max-input-samples N` refuses a picture of more samples before their storage is
 taken; without it, the limit is 268,435,456. `--max-working-bytes N` and
-`--max-output-bytes N` bound the storage and the codestream of the encoder.
+`--max-output-bytes N` bound the storage and the codestream of the encoder, its
+comments included.
 `--max-threads N` bounds the threads of a program that was built with the
 `parallel` feature, which otherwise uses as many as the machine runs at once. The
 result does not depend on it.
