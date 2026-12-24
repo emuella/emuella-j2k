@@ -675,3 +675,435 @@ unsafe {
     emuella_j2k_encode_cancellable(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
 }
 ```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_create_positioned;
+emuella_j2k_jpx_file_create_positioned(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_create_positioned;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_create_positioned(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_info;
+emuella_j2k_jpx_file_info(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_info;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_info(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_departure;
+emuella_j2k_jpx_file_departure(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_departure;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_departure(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_departure_message;
+emuella_j2k_jpx_file_copy_departure_message(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_departure_message;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_copy_departure_message(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_compatible_brands;
+emuella_j2k_jpx_file_copy_compatible_brands(std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_compatible_brands;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_copy_compatible_brands(std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_requirement;
+emuella_j2k_jpx_file_requirement(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_requirement;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_requirement(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_data_reference;
+emuella_j2k_jpx_file_data_reference(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_data_reference;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_data_reference(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_data_reference;
+emuella_j2k_jpx_file_copy_data_reference(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_data_reference;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_copy_data_reference(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_extension;
+emuella_j2k_jpx_file_extension(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_extension;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_extension(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_group;
+emuella_j2k_jpx_file_group(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_group;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_group(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_instruction_set;
+emuella_j2k_jpx_file_instruction_set(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_instruction_set;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_instruction_set(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_reserved_message;
+emuella_j2k_jpx_file_copy_reserved_message(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_reserved_message;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_copy_reserved_message(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_instruction;
+emuella_j2k_jpx_file_instruction(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_instruction;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_instruction(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_codestream;
+emuella_j2k_jpx_file_codestream(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_codestream;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_codestream(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_fragment;
+emuella_j2k_jpx_file_fragment(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_fragment;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_fragment(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_component_format;
+emuella_j2k_jpx_file_component_format(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_component_format;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_component_format(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_palette_column;
+emuella_j2k_jpx_file_palette_column(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_palette_column;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_palette_column(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_palette;
+emuella_j2k_jpx_file_copy_palette(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_palette;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_copy_palette(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_component_mapping;
+emuella_j2k_jpx_file_component_mapping(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_component_mapping;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_component_mapping(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_layer;
+emuella_j2k_jpx_file_layer(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_layer;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_layer(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_layer_codestream;
+emuella_j2k_jpx_file_layer_codestream(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_layer_codestream;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_layer_codestream(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_color;
+emuella_j2k_jpx_file_color(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_color;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_color(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_color;
+emuella_j2k_jpx_file_copy_color(std::ptr::null(), 0, 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_color;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_copy_color(std::ptr::null(), 0, 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_channel_definition;
+emuella_j2k_jpx_file_channel_definition(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_channel_definition;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_channel_definition(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_chroma_key;
+emuella_j2k_jpx_file_copy_chroma_key(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_chroma_key;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_copy_chroma_key(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_registration;
+emuella_j2k_jpx_file_registration(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_registration;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_registration(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_pixel_format;
+emuella_j2k_jpx_file_pixel_format(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_pixel_format;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_pixel_format(std::ptr::null(), 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_metadata;
+emuella_j2k_jpx_file_metadata(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_metadata;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_metadata(std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_metadata;
+emuella_j2k_jpx_file_copy_metadata(std::ptr::null(), 0, 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_copy_metadata;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_copy_metadata(std::ptr::null(), 0, 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_entities;
+emuella_j2k_jpx_file_entities(std::ptr::null(), 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_entities;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_entities(std::ptr::null(), 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_destroy;
+emuella_j2k_jpx_file_destroy(std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_destroy;
+// SAFETY: null pointers are accepted for destruction.
+unsafe {
+    emuella_j2k_jpx_file_destroy(std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_read_codestream;
+emuella_j2k_jpx_file_read_codestream(std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_read_codestream;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_read_codestream(std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_file_decode_layer;
+emuella_j2k_jpx_file_decode_layer(std::ptr::null(), 0, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_file_decode_layer;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_file_decode_layer(std::ptr::null(), 0, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_frames_create;
+emuella_j2k_jpx_frames_create(std::ptr::null(), 0, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_frames_create;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_frames_create(std::ptr::null(), 0, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_frames_next;
+emuella_j2k_jpx_frames_next(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_frames_next;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_jpx_frames_next(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_jpx_frames_destroy;
+emuella_j2k_jpx_frames_destroy(std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_jpx_frames_destroy;
+// SAFETY: null pointers are accepted for destruction.
+unsafe {
+    emuella_j2k_jpx_frames_destroy(std::ptr::null_mut());
+}
+```

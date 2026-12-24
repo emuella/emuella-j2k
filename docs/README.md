@@ -75,7 +75,7 @@ requests remain bounded while the project prepares its first release.
   [rate control](encoder-rate-control-calibration.md) and
   [lossy HTJ2K](ht-lossy-public-api.md) contain encoder limits and evidence.
 - [C ABI safety contract](c-abi-safety-contract.md) covers the experimental
-  native interface, for decoding and encoding.
+  native interface, for decoding, encoding and reading JPX files.
 - [Python binding](python-binding.md) covers the experimental
   inspection, decode to numpy arrays from memory or as needed from a path or
   file object, metadata reading, the layers and pictures of JPX files, encode

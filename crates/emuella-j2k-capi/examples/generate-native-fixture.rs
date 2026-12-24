@@ -1,13 +1,16 @@
 //! Materialise the project-authored RGB oracle and codestream for native tests,
 //! the general-path codestreams with the Rust facade's decoded planes, the JP2
-//! and JPH files with the facade's rendered and component results, and the bytes
-//! that the facade encodes the images of the native encoding tests to.
+//! and JPH files with the facade's rendered and component results, the bytes that
+//! the facade encodes the images of the native encoding tests to, and the JPX
+//! files with what the facade says of each.
 use std::path::PathBuf;
 
 include!("../tests/native/general_fixtures.rs");
 include!("../tests/native/container_fixtures.rs");
 include!("../tests/native/encode_fixtures.rs");
 include!("../tests/native/file_fixtures.rs");
+include!("../tests/native/jpx_fixtures.rs");
+include!("../tests/native/jpx_answers.rs");
 
 fn main() {
     let destination = PathBuf::from(std::env::args_os().nth(1).expect("fixture directory"));
@@ -102,4 +105,14 @@ fn main() {
     };
     std::fs::write(destination.join("described.jph"), &described).unwrap();
     std::fs::write(destination.join("described.planes"), planes.concat()).unwrap();
+
+    let shared = jpx_fixtures(&grey_icc_profile());
+    for fixture in shared
+        .iter()
+        .chain(&jpx_color_fixtures(&described_icc_profile()))
+    {
+        let file = |kind| destination.join(format!("jpx-{}.{kind}", fixture.name));
+        std::fs::write(file("jpx"), &fixture.bytes).unwrap();
+        std::fs::write(file("answers"), jpx_answers(&fixture.bytes)).unwrap();
+    }
 }

@@ -210,7 +210,9 @@ type IccOptions = (Option<IccRenderingIntent>, bool);
 /// # Safety
 /// The caller supplies null, or a readable options structure of the size that
 /// its prefix states.
-unsafe fn icc_options(icc: *const EmuellaJ2kIccOptionsV0) -> Result<IccOptions, AbiFailure> {
+pub(crate) unsafe fn icc_options(
+    icc: *const EmuellaJ2kIccOptionsV0,
+) -> Result<IccOptions, AbiFailure> {
     // SAFETY: The caller supplies the options structure of a non-null pointer.
     let Some(icc) = unsafe { optional(icc) }? else {
         return Ok((None, false));
@@ -435,7 +437,7 @@ struct FileMetadataState {
     boxes: Vec<MetadataEntry>,
 }
 
-fn owned(bytes: &[u8]) -> Result<Vec<u8>, AbiFailure> {
+pub(crate) fn owned(bytes: &[u8]) -> Result<Vec<u8>, AbiFailure> {
     let mut owned = Vec::new();
     owned
         .try_reserve_exact(bytes.len())
@@ -634,7 +636,7 @@ pub unsafe extern "C" fn emuella_j2k_file_metadata_info(
 
 /// # Safety
 /// The caller supplies exclusive writable storage of `capacity` bytes.
-unsafe fn copy_whole(
+pub(crate) unsafe fn copy_whole(
     destination: *mut u8,
     capacity: usize,
     bytes: &[u8],

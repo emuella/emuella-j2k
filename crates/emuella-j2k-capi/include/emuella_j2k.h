@@ -8,12 +8,12 @@
  * exactly once after all calls using it have quiesced; destroy accepts null.
  *
  * A decoder borrows the source context until decoder destruction. Only
- * emuella_j2k_container_decoder_create and emuella_j2k_file_metadata_read need
- * it no longer than their one call. The source bytes, length and context
- * identity must remain unchanged, and read_at must be safe for concurrent
- * invocation, fill the requested range completely, retain no destination
- * pointer, use no related handle but to request cancellation, and return
- * without unwinding.
+ * emuella_j2k_container_decoder_create, emuella_j2k_file_metadata_read and
+ * emuella_j2k_jpx_file_create_positioned need it no longer than their one call.
+ * The source bytes, length and context identity must remain unchanged, and
+ * read_at must be safe for concurrent invocation, fill the requested range
+ * completely, retain no destination pointer, use no related handle but to
+ * request cancellation, and return without unwinding.
  *
  * Any thread may request or reset cancellation at any time until the
  * cancellation handle is destroyed, which must follow every call that has it.
@@ -131,6 +131,11 @@
  * Code-block style bit: vertically causal contexts.
  */
 #define EMUELLA_J2K_CODE_BLOCK_VERTICALLY_CAUSAL 8
+
+/**
+ * Cyan, magenta, yellow and black, as a layer of a JPX file has them.
+ */
+#define EMUELLA_J2K_COLOR_MODEL_CMYK 6
 
 #define EMUELLA_J2K_COLOR_MODEL_GRAYSCALE 1
 
@@ -320,6 +325,228 @@
  * Render any ICC profile with the saturation intent.
  */
 #define EMUELLA_J2K_ICC_INTENT_SATURATION 3
+
+/**
+ * A codestream in one box of the file.
+ */
+#define EMUELLA_J2K_JPX_CODESTREAM_CONTIGUOUS 0
+
+/**
+ * A codestream in fragments.
+ */
+#define EMUELLA_J2K_JPX_CODESTREAM_FRAGMENTED 1
+
+/**
+ * A colour specification by any ICC profile, which is its data.
+ */
+#define EMUELLA_J2K_JPX_COLOR_ANY_ICC 2
+
+/**
+ * A colour specification by the number of a colourspace. Its data are the
+ * parameters of the colourspace, if any.
+ */
+#define EMUELLA_J2K_JPX_COLOR_ENUMERATED 0
+
+/**
+ * A colour specification by code points of Rec. ITU-T H.273.
+ */
+#define EMUELLA_J2K_JPX_COLOR_PARAMETERIZED 4
+
+/**
+ * A colour specification by an ICC profile of the kind that Part 1 defines,
+ * which is its data.
+ */
+#define EMUELLA_J2K_JPX_COLOR_RESTRICTED_ICC 1
+
+/**
+ * A colour specification by the method of a vendor, whose parameters are its
+ * data.
+ */
+#define EMUELLA_J2K_JPX_COLOR_VENDOR 3
+
+/**
+ * The codestream of the number.
+ */
+#define EMUELLA_J2K_JPX_ENTITY_CODESTREAM 1
+
+/**
+ * The compositing layer of the number.
+ */
+#define EMUELLA_J2K_JPX_ENTITY_LAYER 2
+
+/**
+ * All that the file shows.
+ */
+#define EMUELLA_J2K_JPX_ENTITY_RENDERED_RESULT 0
+
+/**
+ * An Association box: the boxes that have it as their parent are associated
+ * with the first of them.
+ */
+#define EMUELLA_J2K_JPX_METADATA_ASSOCIATION 0
+
+/**
+ * Any other metadata box, whose data are its contents.
+ */
+#define EMUELLA_J2K_JPX_METADATA_CONTENTS 5
+
+/**
+ * A Grouping box: the boxes that have it as their parent are as if they were
+ * beside it.
+ */
+#define EMUELLA_J2K_JPX_METADATA_GROUP 1
+
+/**
+ * A box that begins with a UUID. Its data are what follows that.
+ */
+#define EMUELLA_J2K_JPX_METADATA_IDENTIFIED 4
+
+/**
+ * A Label box, whose data are its text in UTF-8.
+ */
+#define EMUELLA_J2K_JPX_METADATA_LABEL 3
+
+/**
+ * A Number List box, whose entities `emuella_j2k_jpx_file_entities` gives.
+ */
+#define EMUELLA_J2K_JPX_METADATA_NUMBER_LIST 2
+
+/**
+ * Samples of one colour of a layer are transparent.
+ */
+#define EMUELLA_J2K_JPX_OPACITY_CHROMA_KEY 3
+
+/**
+ * The last channel of a layer is opacity.
+ */
+#define EMUELLA_J2K_JPX_OPACITY_LAST_CHANNEL 1
+
+/**
+ * A layer without an Opacity box.
+ */
+#define EMUELLA_J2K_JPX_OPACITY_NONE 0
+
+/**
+ * The last channel of a layer is opacity, and its colours are premultiplied.
+ */
+#define EMUELLA_J2K_JPX_OPACITY_PREMULTIPLIED_LAST_CHANNEL 2
+
+/**
+ * Whatever a later release adds to a list of values for JPX files, where this
+ * ABI has no value for it yet.
+ */
+#define EMUELLA_J2K_JPX_OTHER 255
+
+/**
+ * A channel of exponents.
+ */
+#define EMUELLA_J2K_JPX_PIXEL_EXPONENT 2
+
+/**
+ * A channel of fixed-point numbers.
+ */
+#define EMUELLA_J2K_JPX_PIXEL_FIXED_POINT 3
+
+/**
+ * A channel of floating-point numbers.
+ */
+#define EMUELLA_J2K_JPX_PIXEL_FLOATING_POINT 4
+
+/**
+ * A channel of integers.
+ */
+#define EMUELLA_J2K_JPX_PIXEL_INTEGER 0
+
+/**
+ * A channel of the mantissas of numbers whose exponents are another channel.
+ */
+#define EMUELLA_J2K_JPX_PIXEL_MANTISSA 1
+
+/**
+ * In the Codestream Header box of the number that `place_index` has.
+ */
+#define EMUELLA_J2K_JPX_PLACE_CODESTREAM_HEADER 2
+
+/**
+ * In Codestream Header box `place_header` of layer extension `place_index`.
+ */
+#define EMUELLA_J2K_JPX_PLACE_EXTENSION_CODESTREAM_HEADER 7
+
+/**
+ * In Compositing Layer Header box `place_header` of layer extension
+ * `place_index`.
+ */
+#define EMUELLA_J2K_JPX_PLACE_EXTENSION_LAYER_HEADER 8
+
+/**
+ * At the top level of the file.
+ */
+#define EMUELLA_J2K_JPX_PLACE_FILE 0
+
+/**
+ * In the Fragment Table box of the codestream that `place_index` has.
+ */
+#define EMUELLA_J2K_JPX_PLACE_FRAGMENT_TABLE 4
+
+/**
+ * In the JP2 Header box.
+ */
+#define EMUELLA_J2K_JPX_PLACE_JP2_HEADER 1
+
+/**
+ * In the layer extension that `place_index` has, and in no header there.
+ */
+#define EMUELLA_J2K_JPX_PLACE_LAYER_EXTENSION 6
+
+/**
+ * In the Compositing Layer Header box of the number that `place_index` has.
+ */
+#define EMUELLA_J2K_JPX_PLACE_LAYER_HEADER 3
+
+/**
+ * In a Multiple Codestream box.
+ */
+#define EMUELLA_J2K_JPX_PLACE_MULTIPLE_CODESTREAMS 5
+
+/**
+ * The fragments of the first codestream are out of order in a JPX baseline
+ * file (clause M.9.2.5).
+ */
+#define EMUELLA_J2K_JPX_RULE_BASELINE_FRAGMENT_ORDER 4
+
+/**
+ * The JP2 Header box is too late in a JPX baseline file (clause M.9.2.7).
+ */
+#define EMUELLA_J2K_JPX_RULE_BASELINE_HEADER_POSITION 5
+
+/**
+ * A Cross-Reference box is in a Colour Group or Composition box (clause
+ * M.11.4).
+ */
+#define EMUELLA_J2K_JPX_RULE_CROSS_REFERENCE_PLACE 6
+
+/**
+ * Metadata is before or among the groups of a Compositing Layer Extensions box
+ * (clause M.11.21).
+ */
+#define EMUELLA_J2K_JPX_RULE_EXTENSION_METADATA_PLACE 7
+
+/**
+ * The Reader Requirements box does not list how codestreams are fragmented
+ * (clause M.11.1).
+ */
+#define EMUELLA_J2K_JPX_RULE_FRAGMENTS_LISTED 3
+
+/**
+ * The minor version of a file of the `jpx ` brand is not 1 (clause M.8).
+ */
+#define EMUELLA_J2K_JPX_RULE_MINOR_VERSION 1
+
+/**
+ * The Reader Requirements box does not follow the File Type box immediately
+ * (clause M.11.1).
+ */
+#define EMUELLA_J2K_JPX_RULE_REQUIREMENTS_AFTER_FILE_TYPE 2
 
 /**
  * Each layer value is the bytes of the codestream up to the layer.
@@ -534,7 +761,8 @@ typedef struct EmuellaJ2kContainerDecoder EmuellaJ2kContainerDecoder;
 typedef struct EmuellaJ2kDecoder EmuellaJ2kDecoder;
 
 /**
- * An encoded codestream or file, immutable and owned by the library.
+ * A codestream or file that was encoded, or read from a JPX file, immutable and
+ * owned by the library.
  */
 typedef struct EmuellaJ2kEncoded EmuellaJ2kEncoded;
 
@@ -550,6 +778,16 @@ typedef struct EmuellaJ2kGeneralDecoder EmuellaJ2kGeneralDecoder;
 typedef struct EmuellaJ2kImage EmuellaJ2kImage;
 
 typedef struct EmuellaJ2kInspection EmuellaJ2kInspection;
+
+/**
+ * A JPX file that is open, immutable and owned by the library.
+ */
+typedef struct EmuellaJ2kJpxFile EmuellaJ2kJpxFile;
+
+/**
+ * The pictures of one presentation thread of a JPX file, made one at a time.
+ */
+typedef struct EmuellaJ2kJpxFrames EmuellaJ2kJpxFrames;
 
 typedef struct EmuellaJ2kWorkspace EmuellaJ2kWorkspace;
 
@@ -1602,6 +1840,684 @@ typedef struct EmuellaJ2kImageInfoV0 {
   uint8_t byte_order;
   uint8_t reserved_bytes[7];
 } EmuellaJ2kImageInfoV0;
+
+/**
+ * Where a codestream is, and the headers that apply to it.
+ */
+typedef struct EmuellaJ2kJpxCodestreamV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The position in the file and the length of one in a box of its own.
+   */
+  uint64_t offset;
+  uint64_t length;
+  /**
+   * The fragments of a fragmented one.
+   */
+  size_t fragment_count;
+  /**
+   * Bytes that `emuella_j2k_jpx_file_copy_palette` gives.
+   */
+  size_t palette_bytes;
+  /**
+   * Channels that `emuella_j2k_jpx_file_component_mapping` gives.
+   */
+  size_t component_mapping_count;
+  /**
+   * The fields of the Image Header box, when `has_image_header` is one.
+   */
+  uint32_t width;
+  uint32_t height;
+  uint16_t component_count;
+  /**
+   * Entries in each column of the palette.
+   */
+  uint16_t palette_entry_count;
+  uint16_t palette_column_count;
+  /**
+   * An `EMUELLA_J2K_JPX_CODESTREAM_*` value, or `EMUELLA_J2K_JPX_OTHER`.
+   */
+  uint8_t kind;
+  uint8_t has_image_header;
+  /**
+   * The format of every component, or zero bits when it is not one for all.
+   * `emuella_j2k_jpx_file_component_format` gives that of each.
+   */
+  struct EmuellaJ2kSampleFormatV0 sample_format;
+  /**
+   * 7 for JPEG 2000.
+   */
+  uint8_t compression_type;
+  uint8_t unknown_color_space;
+  uint8_t intellectual_property;
+  uint8_t has_palette;
+  /**
+   * Without a component mapping, each component is a channel.
+   */
+  uint8_t has_component_mapping;
+  uint8_t reserved_byte;
+} EmuellaJ2kJpxCodestreamV0;
+
+/**
+ * A colour specification of a layer.
+ */
+typedef struct EmuellaJ2kJpxColorV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Bytes that `emuella_j2k_jpx_file_copy_color` gives.
+   */
+  size_t data_bytes;
+  /**
+   * The UUID of the method of a vendor.
+   */
+  uint8_t vendor_id[16];
+  /**
+   * The number of an enumerated colourspace.
+   */
+  uint32_t space;
+  /**
+   * The code points of a parameterised one.
+   */
+  uint16_t primaries;
+  uint16_t transfer;
+  uint16_t matrix;
+  /**
+   * An `EMUELLA_J2K_JPX_COLOR_*` value, or `EMUELLA_J2K_JPX_OTHER`.
+   */
+  uint8_t method;
+  /**
+   * The specification of the highest precedence is to be preferred.
+   */
+  int8_t precedence;
+  /**
+   * From 1, exact, to 4, poor, or 0 when it is unstated.
+   */
+  uint8_t approximation;
+  /**
+   * One for a parameterised colourspace with the full range of samples.
+   */
+  uint8_t full_range;
+  uint8_t reserved_bytes[2];
+} EmuellaJ2kJpxColorV0;
+
+/**
+ * Limits on the reading of a JPX file. A null pointer to this structure is as
+ * one with every field after `reserved` zero.
+ */
+typedef struct EmuellaJ2kJpxFileOptionsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Most bytes in the file, or zero for 256 MiB.
+   */
+  uint64_t max_file_bytes;
+  /**
+   * Most bytes that are copied or joined from its boxes at a time, or zero
+   * for 256 MiB.
+   */
+  uint64_t max_bytes;
+  /**
+   * Most boxes that are read, or zero for 65536.
+   */
+  uint32_t max_boxes;
+  uint32_t reserved_word;
+} EmuellaJ2kJpxFileOptionsV0;
+
+/**
+ * What a JPX file has. Each count is of a list that a function of its own
+ * describes.
+ */
+typedef struct EmuellaJ2kJpxFileInfoV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The Fully Understand Aspects mask of the Reader Requirements box.
+   */
+  uint64_t fully_understand;
+  /**
+   * Its Decode Completely mask.
+   */
+  uint64_t display;
+  /**
+   * The rules of the standard that the file breaks: 0 for one without fault.
+   * See `emuella_j2k_jpx_file_departure`.
+   */
+  size_t departure_count;
+  size_t compatible_brand_count;
+  size_t requirement_count;
+  size_t codestream_count;
+  /**
+   * How many of the codestreams, the first ones, are at the top level of the
+   * file.
+   */
+  size_t top_level_codestream_count;
+  /**
+   * All compositing layers.
+   */
+  size_t layer_count;
+  /**
+   * How many of the layers, the first ones, no layer extension defines. The
+   * composition is of these.
+   */
+  size_t base_layer_count;
+  /**
+   * The presentation threads beside the composition alone, which is thread
+   * 0.
+   */
+  size_t presentation_thread_count;
+  /**
+   * The layer extensions.
+   */
+  size_t extension_count;
+  /**
+   * All instruction sets: those of the composition, then those of each group
+   * of each layer extension.
+   */
+  size_t instruction_set_count;
+  /**
+   * How many of the instruction sets, the first ones, are the composition's.
+   */
+  size_t composition_instruction_set_count;
+  size_t data_reference_count;
+  size_t metadata_count;
+  /**
+   * The minor version of the File Type box.
+   */
+  uint32_t minor_version;
+  /**
+   * The size of the pictures of the composition. Zero, as the other fields
+   * of the composition, in a file without one.
+   */
+  uint32_t composition_width;
+  uint32_t composition_height;
+  /**
+   * The brand of the File Type box.
+   */
+  uint8_t brand[4];
+  /**
+   * One when the file has a composition.
+   */
+  uint8_t has_composition;
+  /**
+   * How many times the composition is repeated once it has been shown.
+   */
+  uint8_t composition_repeats;
+  /**
+   * One when it is repeated without end, and `composition_repeats` is zero.
+   */
+  uint8_t composition_repeats_forever;
+  uint8_t reserved_bytes[5];
+} EmuellaJ2kJpxFileInfoV0;
+
+/**
+ * A URL of the Data Reference box.
+ */
+typedef struct EmuellaJ2kJpxDataReferenceV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Bytes that `emuella_j2k_jpx_file_copy_data_reference` gives.
+   */
+  size_t data_bytes;
+} EmuellaJ2kJpxDataReferenceV0;
+
+/**
+ * Options for decoding a compositing layer or the pictures of a JPX file. A
+ * null pointer to this structure is as one with every field after `reserved`
+ * zero.
+ */
+typedef struct EmuellaJ2kJpxDecodeOptionsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Most samples in the layer or picture, and in all the codestream
+   * components that a layer uses. Zero is the built-in ceiling.
+   */
+  uint64_t max_output_samples;
+  /**
+   * Most threads for one codestream, or zero for the library's default.
+   */
+  uint32_t max_threads;
+  uint32_t reserved_word;
+} EmuellaJ2kJpxDecodeOptionsV0;
+
+/**
+ * A rule of ISO/IEC 15444-2 that a JPX file breaks.
+ */
+typedef struct EmuellaJ2kJpxDepartureV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Bytes that `emuella_j2k_jpx_file_copy_departure_message` gives.
+   */
+  size_t message_bytes;
+  /**
+   * The position in the file of the first box that breaks the rule.
+   */
+  uint64_t offset;
+  /**
+   * The position of the first box that breaks it in a way that leaves a
+   * picture in doubt, when `has_doubt` is one.
+   */
+  uint64_t doubt;
+  /**
+   * An `EMUELLA_J2K_JPX_RULE_*` value, or `EMUELLA_J2K_JPX_OTHER`.
+   */
+  uint8_t rule;
+  /**
+   * One when a picture is in doubt. The file then gives no codestream, layer
+   * or picture.
+   */
+  uint8_t has_doubt;
+  uint8_t reserved_bytes[6];
+} EmuellaJ2kJpxDepartureV0;
+
+/**
+ * What a number of a Number List box stands for.
+ */
+typedef struct EmuellaJ2kJpxEntityV0 {
+  /**
+   * The number of a codestream or a layer.
+   */
+  uint32_t number;
+  /**
+   * An `EMUELLA_J2K_JPX_ENTITY_*` value, or `EMUELLA_J2K_JPX_OTHER`.
+   */
+  uint8_t kind;
+  uint8_t reserved_bytes[3];
+} EmuellaJ2kJpxEntityV0;
+
+/**
+ * A Compositing Layer Extensions box: codestreams and layers that repeat, and
+ * what presentation threads do with them.
+ */
+typedef struct EmuellaJ2kJpxExtensionV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The number of the first codestream that has a header here.
+   */
+  size_t first_codestream;
+  /**
+   * The number of the first layer that has a header here.
+   */
+  size_t first_layer;
+  /**
+   * Codestreams in each repetition.
+   */
+  size_t codestream_header_count;
+  /**
+   * Layers in each repetition.
+   */
+  size_t layer_header_count;
+  /**
+   * The groups that `emuella_j2k_jpx_file_group` describes.
+   */
+  size_t group_count;
+  /**
+   * How many of the groups, the first ones, have instructions. Each makes a
+   * presentation thread.
+   */
+  size_t thread_count;
+  uint32_t repetitions;
+  /**
+   * The pictures that each thread adds, when `has_frames` is one.
+   */
+  uint32_t frames;
+  /**
+   * When the first picture of each thread is to be shown, in milliseconds
+   * from the first of the composition, when `has_start` is one.
+   */
+  uint32_t start;
+  uint8_t has_frames;
+  uint8_t has_start;
+  uint8_t reserved_bytes[2];
+} EmuellaJ2kJpxExtensionV0;
+
+/**
+ * A fragment of a codestream.
+ */
+typedef struct EmuellaJ2kJpxFragmentV0 {
+  /**
+   * The position of its first byte in the file that has it.
+   */
+  uint64_t offset;
+  uint32_t length;
+  /**
+   * 0 for a fragment in the JPX file itself. Otherwise the number of a data
+   * reference, from 1.
+   */
+  uint16_t data_reference;
+  uint16_t reserved_half;
+} EmuellaJ2kJpxFragmentV0;
+
+/**
+ * A compositing group of a layer extension.
+ */
+typedef struct EmuellaJ2kJpxGroupV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The first layer header of the group, counted from the first of the
+   * extension.
+   */
+  size_t first_layer_header;
+  size_t layer_header_count;
+  /**
+   * The first instruction set of the group, as
+   * `emuella_j2k_jpx_file_instruction_set` numbers them.
+   */
+  size_t first_instruction_set;
+  size_t instruction_set_count;
+} EmuellaJ2kJpxGroupV0;
+
+/**
+ * What an instruction does with one compositing layer: it is cropped, turned,
+ * scaled and drawn.
+ */
+typedef struct EmuellaJ2kJpxInstructionV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Where the top left corner goes in the picture.
+   */
+  uint32_t x;
+  uint32_t y;
+  /**
+   * The size that the layer is scaled to, when `has_size` is one.
+   */
+  uint32_t width;
+  uint32_t height;
+  /**
+   * The part of the layer to use, in its samples, when `has_crop` is one.
+   */
+  uint32_t crop_x;
+  uint32_t crop_y;
+  uint32_t crop_width;
+  uint32_t crop_height;
+  /**
+   * The ticks until the next instruction: 0 to execute both together.
+   */
+  uint32_t life;
+  /**
+   * The instruction that has the same layer again, counted from this one, or
+   * 0 when none has.
+   */
+  uint32_t next_use;
+  uint8_t has_size;
+  uint8_t has_crop;
+  /**
+   * One when the layer stays in the picture for the instructions after this
+   * one.
+   */
+  uint8_t persists;
+  /**
+   * One to wait for the user before the next instruction. `life` is zero
+   * then.
+   */
+  uint8_t waits;
+  /**
+   * Quarters of a turn clockwise, 0 to 3.
+   */
+  uint8_t quarter_turns;
+  /**
+   * One when left and right are exchanged after that.
+   */
+  uint8_t flipped;
+  /**
+   * One when the instruction has a rotation that the standard reserves. The
+   * fields before this one are zero then.
+   */
+  uint8_t is_reserved;
+  uint8_t reserved_byte;
+} EmuellaJ2kJpxInstructionV0;
+
+/**
+ * An Instruction Set box.
+ */
+typedef struct EmuellaJ2kJpxInstructionSetV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Its instructions, without repetitions.
+   */
+  size_t instruction_count;
+  /**
+   * Bytes that `emuella_j2k_jpx_file_copy_reserved_message` gives. They say
+   * what the set has that the standard reserves, so that no picture is made
+   * of it. Zero for a set without such a thing.
+   */
+  size_t reserved_message_bytes;
+  /**
+   * The milliseconds that the `life` of an instruction counts.
+   */
+  uint32_t tick;
+  /**
+   * How many times the set is repeated once it has been executed.
+   */
+  uint16_t repeats;
+  /**
+   * One when it is repeated without end, and `repeats` is zero.
+   */
+  uint8_t repeats_forever;
+  uint8_t reserved_byte;
+} EmuellaJ2kJpxInstructionSetV0;
+
+/**
+ * What applies to a compositing layer.
+ */
+typedef struct EmuellaJ2kJpxLayerV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The codestreams of the layer. None when the boxes contradict one another
+   * on it: decoding it then gives the reason.
+   */
+  size_t codestream_count;
+  size_t color_count;
+  size_t channel_definition_count;
+  size_t registration_count;
+  size_t pixel_format_count;
+  /**
+   * Bytes that `emuella_j2k_jpx_file_copy_chroma_key` gives.
+   */
+  size_t chroma_key_bytes;
+  /**
+   * When `has_capture_resolution` is one.
+   */
+  struct EmuellaJ2kGridResolutionV0 capture_resolution;
+  /**
+   * When `has_default_display_resolution` is one.
+   */
+  struct EmuellaJ2kGridResolutionV0 default_display_resolution;
+  /**
+   * Fractional points in one step of the layer's grid, when
+   * `has_registration` is one.
+   */
+  uint16_t grid_x;
+  uint16_t grid_y;
+  /**
+   * An `EMUELLA_J2K_JPX_OPACITY_*` value, or `EMUELLA_J2K_JPX_OTHER`.
+   */
+  uint8_t opacity;
+  /**
+   * The channels of the colour that is transparent, for a chroma key.
+   */
+  uint8_t chroma_key_channels;
+  /**
+   * Without channel definitions and opacity, the channels are the colours.
+   */
+  uint8_t has_channel_definitions;
+  uint8_t has_registration;
+  uint8_t has_pixel_formats;
+  uint8_t has_capture_resolution;
+  uint8_t has_default_display_resolution;
+  uint8_t reserved_bytes[5];
+} EmuellaJ2kJpxLayerV0;
+
+/**
+ * A metadata box.
+ */
+typedef struct EmuellaJ2kJpxMetadataV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Bytes that `emuella_j2k_jpx_file_copy_metadata` gives.
+   */
+  size_t data_bytes;
+  /**
+   * Entities that `emuella_j2k_jpx_file_entities` gives.
+   */
+  size_t entity_count;
+  /**
+   * The number of the metadata box that this one is in, when `has_parent` is
+   * one. It is less than that of this box.
+   */
+  size_t parent;
+  size_t place_index;
+  size_t place_header;
+  /**
+   * The UUID of an identified box.
+   */
+  uint8_t id[16];
+  uint8_t box_type[4];
+  /**
+   * An `EMUELLA_J2K_JPX_METADATA_*` value, or `EMUELLA_J2K_JPX_OTHER`, which
+   * says what the data are.
+   */
+  uint8_t contents;
+  /**
+   * An `EMUELLA_J2K_JPX_PLACE_*` value, or `EMUELLA_J2K_JPX_OTHER`.
+   */
+  uint8_t place;
+  uint8_t has_parent;
+  uint8_t reserved_byte;
+} EmuellaJ2kJpxMetadataV0;
+
+/**
+ * What the samples of a channel are.
+ */
+typedef struct EmuellaJ2kJpxPixelFormatV0 {
+  uint16_t channel;
+  /**
+   * The bits after the binary point of a fixed-point number, or those of the
+   * mantissa of a floating-point one.
+   */
+  uint16_t bits;
+  /**
+   * An `EMUELLA_J2K_JPX_PIXEL_*` value, or `EMUELLA_J2K_JPX_OTHER`.
+   */
+  uint8_t format;
+  uint8_t reserved_byte;
+} EmuellaJ2kJpxPixelFormatV0;
+
+/**
+ * How a codestream lies on the grid of its layer, as the file has it.
+ */
+typedef struct EmuellaJ2kJpxRegistrationV0 {
+  uint16_t codestream;
+  /**
+   * Fractional points in one step of the codestream's reference grid.
+   */
+  uint8_t resolution_x;
+  uint8_t resolution_y;
+  /**
+   * Fractional points to its first grid point.
+   */
+  uint8_t offset_x;
+  uint8_t offset_y;
+} EmuellaJ2kJpxRegistrationV0;
+
+/**
+ * A feature that the Reader Requirements box lists.
+ */
+typedef struct EmuellaJ2kJpxRequirementV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  uint64_t mask;
+  /**
+   * The UUID of a feature of a vendor.
+   */
+  uint8_t vendor_id[16];
+  /**
+   * The number of a standard feature.
+   */
+  uint16_t feature;
+  /**
+   * One for a feature of a vendor, and zero for a standard one.
+   */
+  uint8_t is_vendor;
+  uint8_t reserved_bytes[5];
+} EmuellaJ2kJpxRequirementV0;
+
+/**
+ * Limits on the making of pictures. A null pointer to this structure is as one
+ * with every field after `reserved` zero.
+ */
+typedef struct EmuellaJ2kJpxFrameOptionsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Most instructions for one picture, those that show nothing included, or
+   * zero for 65536.
+   */
+  uint64_t max_frame_instructions;
+  /**
+   * Most samples that are worked on for one picture, or zero for 2^30.
+   */
+  uint64_t max_frame_samples;
+  /**
+   * Most samples of layers that are held because a later instruction has them
+   * again, or zero for 2^28.
+   */
+  uint64_t max_held_samples;
+} EmuellaJ2kJpxFrameOptionsV0;
+
+/**
+ * When a picture is to be shown.
+ */
+typedef struct EmuellaJ2kJpxFrameInfoV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The milliseconds until the next picture, when `has_duration` is one.
+   * Zero for a last picture that the file gives no time.
+   */
+  uint64_t duration;
+  /**
+   * The milliseconds from the start of the first picture to that of this
+   * one, when `has_start` is one. A picture stays until the next one starts,
+   * which can be later than its duration says.
+   */
+  uint64_t start;
+  /**
+   * Zero for a picture that waits for the user.
+   */
+  uint8_t has_duration;
+  /**
+   * Zero after a picture that waits for the user.
+   */
+  uint8_t has_start;
+  uint8_t reserved_bytes[6];
+} EmuellaJ2kJpxFrameInfoV0;
 
 /**
  * The operation was given a cancellation handle, and saw its request.
@@ -2862,6 +3778,574 @@ void emuella_j2k_inspection_destroy(struct EmuellaJ2kInspection *inspection);
 EmuellaJ2kStatus emuella_j2k_inspection_image_info(const struct EmuellaJ2kInspection *inspection,
                                                    struct EmuellaJ2kImageInfoV0 *output,
                                                    struct EmuellaJ2kError **error_output);
+
+/**
+ * Give channel definitions of layer `layer`, with the numbers that the file
+ * has.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_channel_definition(const struct EmuellaJ2kJpxFile *file,
+                                                         size_t layer,
+                                                         size_t first,
+                                                         size_t count,
+                                                         struct EmuellaJ2kFileChannelDefinitionV0 *output,
+                                                         struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe where codestreams are, and the image header, palette and component
+ * mapping that apply to each.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_codestream(const struct EmuellaJ2kJpxFile *file,
+                                                 size_t first,
+                                                 size_t count,
+                                                 struct EmuellaJ2kJpxCodestreamV0 *output,
+                                                 struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe colour specifications of layer `layer`.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_color(const struct EmuellaJ2kJpxFile *file,
+                                            size_t layer,
+                                            size_t first,
+                                            size_t count,
+                                            struct EmuellaJ2kJpxColorV0 *output,
+                                            struct EmuellaJ2kError **error_output);
+
+/**
+ * Give the format of each of `component_count` components of codestream
+ * `codestream`, as its headers state it. One of zero bits is not stated.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_component_format(const struct EmuellaJ2kJpxFile *file,
+                                                       size_t codestream,
+                                                       size_t first,
+                                                       size_t count,
+                                                       struct EmuellaJ2kSampleFormatV0 *output,
+                                                       struct EmuellaJ2kError **error_output);
+
+/**
+ * Give where each channel of codestream `codestream` comes from, in channel
+ * order.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_component_mapping(const struct EmuellaJ2kJpxFile *file,
+                                                        size_t codestream,
+                                                        size_t first,
+                                                        size_t count,
+                                                        struct EmuellaJ2kFileChannelSourceV0 *output,
+                                                        struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy the colour of layer `layer` that is transparent: the value of each of
+ * `chroma_key_channels`, in as many bytes as the channel's precision needs.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_copy_departure_message`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_copy_chroma_key(const struct EmuellaJ2kJpxFile *file,
+                                                      size_t layer,
+                                                      uint8_t *destination,
+                                                      size_t capacity,
+                                                      struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy the ICC profile or the parameters of colour specification `index` of
+ * layer `layer`.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_copy_departure_message`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_copy_color(const struct EmuellaJ2kJpxFile *file,
+                                                 size_t layer,
+                                                 size_t index,
+                                                 uint8_t *destination,
+                                                 size_t capacity,
+                                                 struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy the brands that a file is compatible with, 4 bytes for each of its
+ * `compatible_brand_count`.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_copy_departure_message`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_copy_compatible_brands(const struct EmuellaJ2kJpxFile *file,
+                                                             uint8_t *destination,
+                                                             size_t capacity,
+                                                             struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy the URL of data reference `index`, counted from zero. The library does
+ * not follow it.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_copy_departure_message`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_copy_data_reference(const struct EmuellaJ2kJpxFile *file,
+                                                          size_t index,
+                                                          uint8_t *destination,
+                                                          size_t capacity,
+                                                          struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy what a file does that breaks rule `index` of
+ * `emuella_j2k_jpx_file_departure`, with the clause that has the rule, in
+ * English.
+ *
+ * Every function that copies bytes of a JPX file takes a `capacity` below what
+ * it copies as `INVALID_ARGUMENT`, before a byte is written. Bytes beyond what
+ * it copies are left as they are, and text is UTF-8 without a terminating NUL.
+ *
+ * # Safety
+ * `file` must be null or an exact live handle from this library, kept alive for
+ * the call. `destination` must provide `capacity` writable bytes, exclusively
+ * accessible during the call and disjoint from the handle. A non-null
+ * `error_output` must provide writable, disjoint storage for one error pointer.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_copy_departure_message(const struct EmuellaJ2kJpxFile *file,
+                                                             size_t index,
+                                                             uint8_t *destination,
+                                                             size_t capacity,
+                                                             struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy the data of `count` metadata boxes from number `first`, one after
+ * another, each of its `data_bytes`.
+ *
+ * The data are the file's, and are not to be trusted: the library parses no XML
+ * and follows no URL.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_copy_departure_message`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_copy_metadata(const struct EmuellaJ2kJpxFile *file,
+                                                    size_t first,
+                                                    size_t count,
+                                                    uint8_t *destination,
+                                                    size_t capacity,
+                                                    struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy the values of the palette of codestream `codestream`, entry by entry,
+ * each big-endian in as few bytes as its column's precision needs.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_copy_departure_message`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_copy_palette(const struct EmuellaJ2kJpxFile *file,
+                                                   size_t codestream,
+                                                   uint8_t *destination,
+                                                   size_t capacity,
+                                                   struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy what instruction set `index` has that the standard reserves, in
+ * English.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_copy_departure_message`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_copy_reserved_message(const struct EmuellaJ2kJpxFile *file,
+                                                            size_t index,
+                                                            uint8_t *destination,
+                                                            size_t capacity,
+                                                            struct EmuellaJ2kError **error_output);
+
+/**
+ * Open a JPX file, any file whose File Type box lists `jpx `, and describe it.
+ *
+ * The library reads the whole file with one call of the source callback, once
+ * its length is known to be within `max_file_bytes`, and keeps the bytes. It
+ * does not read or parse the codestreams any further. Every operation on the
+ * handle reads the boxes again from those bytes, within the same limits, so
+ * ask for the entries of a long list together. `options` may be null.
+ *
+ * `info_output` is filled in when the file is opened, as by
+ * `emuella_j2k_jpx_file_info`, and must not be null: its `departure_count` is
+ * not 0 when the file breaks rules of the standard. Such a file is opened all
+ * the same, and should not be taken for one without fault. No other operation
+ * says so again, but for the refusals of a file that leaves a picture in doubt.
+ *
+ * The decoders for JP2 and JPH files also take a JPX file that is one of those
+ * too. They give what a reader of those sees, and say nothing of departures.
+ *
+ * A raw codestream and a file that does not list `jpx ` are `UNSUPPORTED`,
+ * damage is `INVALID_INPUT`, and a file beyond a limit `RESOURCE_LIMIT`.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_decoder_create` for `source`, `output` and
+ * `error_output` apply for the duration of this call only: the handle retains
+ * no source, context or callback. A non-null `options` must provide a readable,
+ * initialised size/version prefix and, when it advertises the full size, the
+ * complete initialised structure, for this call and disjoint from writable
+ * outputs. `info_output` must provide writable storage for one structure,
+ * disjoint from the rest. The handle belongs to the caller and must be released
+ * exactly once with `emuella_j2k_jpx_file_destroy`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_create_positioned(const struct EmuellaJ2kSourceV0 *source,
+                                                        const struct EmuellaJ2kJpxFileOptionsV0 *options,
+                                                        struct EmuellaJ2kJpxFile **output,
+                                                        struct EmuellaJ2kJpxFileInfoV0 *info_output,
+                                                        struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe data references. A fragment has the number of one from 1, and this
+ * function counts them from zero.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_data_reference(const struct EmuellaJ2kJpxFile *file,
+                                                     size_t first,
+                                                     size_t count,
+                                                     struct EmuellaJ2kJpxDataReferenceV0 *output,
+                                                     struct EmuellaJ2kError **error_output);
+
+/**
+ * Render compositing layer `index` of a file, alone, whole and at full
+ * resolution, on the layer's own grid.
+ *
+ * The image has the planes of its colour model: greyscale, RGB or, with
+ * opacity or a chroma key, RGBA, with colours converted to sRGB. A layer in
+ * enumerated CMYK is `EMUELLA_J2K_COLOR_MODEL_CMYK`, which is not converted.
+ * The composition does not apply: `emuella_j2k_jpx_frames_create` is for that.
+ *
+ * `options` and `icc` may be null. With an intent in `icc`, ICC profiles of any
+ * kind are rendered, as in a decode of a JP2 file. The decode cannot be
+ * cancelled, and has no choice of region, resolution, component or quality
+ * layer.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_jpx_file_read_codestream` apply to `file`,
+ * `output` and `error_output`. Non-null `options` and `icc` must each provide a
+ * readable, initialised size/version prefix and, when it advertises the full
+ * size, the complete initialised structure, for this call and disjoint from
+ * writable outputs. The image belongs to the caller, does not need the file,
+ * and must be released exactly once with `emuella_j2k_image_destroy`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_decode_layer(const struct EmuellaJ2kJpxFile *file,
+                                                   size_t index,
+                                                   const struct EmuellaJ2kJpxDecodeOptionsV0 *options,
+                                                   const struct EmuellaJ2kIccOptionsV0 *icc,
+                                                   struct EmuellaJ2kImage **output,
+                                                   struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe `count` of the rules that a file breaks, from number `first`, which
+ * counts from zero.
+ *
+ * Every function that describes a list of a JPX file takes `first` and `count`
+ * so, and writes `count` structures at `output`, or none: entries that the list
+ * does not have are `INVALID_ARGUMENT`. With a `count` of 0 it writes nothing,
+ * and `output` may be null.
+ *
+ * # Safety
+ * `file` must be null or an exact live handle from this library, kept alive for
+ * the call. `output` must provide aligned, writable storage for `count`
+ * structures and a non-null `error_output` for one error pointer, disjoint from
+ * each other and from the handle.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_departure(const struct EmuellaJ2kJpxFile *file,
+                                                size_t first,
+                                                size_t count,
+                                                struct EmuellaJ2kJpxDepartureV0 *output,
+                                                struct EmuellaJ2kError **error_output);
+
+/**
+ * Destroy a file handle. The pictures, images and codestreams that came from it
+ * stay as they are.
+ *
+ * # Safety
+ * `file` must be null or the exact live handle returned by this library. A
+ * non-null handle transfers ownership back exactly once, after every call using
+ * it has returned, and must not be used again or destroyed concurrently.
+ */
+void emuella_j2k_jpx_file_destroy(struct EmuellaJ2kJpxFile *file);
+
+/**
+ * Give what the numbers of the Number List box at `index` of
+ * `emuella_j2k_jpx_file_metadata` stand for.
+ *
+ * In a layer extension they are other codestreams and layers in each
+ * repetition, which `repetition` selects, from zero. Elsewhere it must be 0. A
+ * metadata box of another kind, a repetition that there is not and a number
+ * beyond 32 bits are `INVALID_ARGUMENT`.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_entities(const struct EmuellaJ2kJpxFile *file,
+                                               size_t index,
+                                               uint32_t repetition,
+                                               size_t first,
+                                               size_t count,
+                                               struct EmuellaJ2kJpxEntityV0 *output,
+                                               struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe layer extensions.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_extension(const struct EmuellaJ2kJpxFile *file,
+                                                size_t first,
+                                                size_t count,
+                                                struct EmuellaJ2kJpxExtensionV0 *output,
+                                                struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe fragments of codestream `codestream`, in the order in which they
+ * make it.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_fragment(const struct EmuellaJ2kJpxFile *file,
+                                               size_t codestream,
+                                               size_t first,
+                                               size_t count,
+                                               struct EmuellaJ2kJpxFragmentV0 *output,
+                                               struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe compositing groups of layer extension `extension`.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_group(const struct EmuellaJ2kJpxFile *file,
+                                            size_t extension,
+                                            size_t first,
+                                            size_t count,
+                                            struct EmuellaJ2kJpxGroupV0 *output,
+                                            struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe what a file has.
+ *
+ * # Safety
+ * `file` must be null or an exact live handle from this library, kept alive for
+ * the call. `output` must provide writable storage for one structure and a
+ * non-null `error_output` for one error pointer, disjoint from each other.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_info(const struct EmuellaJ2kJpxFile *file,
+                                           struct EmuellaJ2kJpxFileInfoV0 *output,
+                                           struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe instructions of instruction set `instruction_set`, as
+ * `emuella_j2k_jpx_file_instruction_set` numbers the sets. A set can have very
+ * many.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_instruction(const struct EmuellaJ2kJpxFile *file,
+                                                  size_t instruction_set,
+                                                  size_t first,
+                                                  size_t count,
+                                                  struct EmuellaJ2kJpxInstructionV0 *output,
+                                                  struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe instruction sets. They are numbered through the file: those of the
+ * composition, and then those of each group of each layer extension.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_instruction_set(const struct EmuellaJ2kJpxFile *file,
+                                                      size_t first,
+                                                      size_t count,
+                                                      struct EmuellaJ2kJpxInstructionSetV0 *output,
+                                                      struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe what applies to compositing layers.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_layer(const struct EmuellaJ2kJpxFile *file,
+                                            size_t first,
+                                            size_t count,
+                                            struct EmuellaJ2kJpxLayerV0 *output,
+                                            struct EmuellaJ2kError **error_output);
+
+/**
+ * Give the numbers of the codestreams that make layer `layer`, in the order of
+ * their channels.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_layer_codestream(const struct EmuellaJ2kJpxFile *file,
+                                                       size_t layer,
+                                                       size_t first,
+                                                       size_t count,
+                                                       size_t *output,
+                                                       struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe metadata boxes, each before those inside it.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_metadata(const struct EmuellaJ2kJpxFile *file,
+                                               size_t first,
+                                               size_t count,
+                                               struct EmuellaJ2kJpxMetadataV0 *output,
+                                               struct EmuellaJ2kError **error_output);
+
+/**
+ * Give the format of each of `palette_column_count` columns of the palette of
+ * codestream `codestream`.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_palette_column(const struct EmuellaJ2kJpxFile *file,
+                                                     size_t codestream,
+                                                     size_t first,
+                                                     size_t count,
+                                                     struct EmuellaJ2kSampleFormatV0 *output,
+                                                     struct EmuellaJ2kError **error_output);
+
+/**
+ * Give pixel formats of layer `layer`.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_pixel_format(const struct EmuellaJ2kJpxFile *file,
+                                                   size_t layer,
+                                                   size_t first,
+                                                   size_t count,
+                                                   struct EmuellaJ2kJpxPixelFormatV0 *output,
+                                                   struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy codestream `index` of a file, with its fragments joined, to a handle of
+ * its own.
+ *
+ * The bytes are read from it with the functions for encoded codestreams, and a
+ * raw decoder decodes them. A codestream with a fragment in another file, or
+ * whose compression type is not JPEG 2000, is `UNSUPPORTED`. So is any of a
+ * file that leaves a picture in doubt.
+ *
+ * # Safety
+ * `file` must be null or an exact live handle from this library, kept alive for
+ * the call. `output` must provide writable storage for one handle and a
+ * non-null `error_output` for one error pointer, disjoint from each other and
+ * from the handle. The new handle belongs to the caller, does not need the
+ * file, and must be released exactly once with `emuella_j2k_encoded_destroy`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_read_codestream(const struct EmuellaJ2kJpxFile *file,
+                                                      size_t index,
+                                                      struct EmuellaJ2kEncoded **output,
+                                                      struct EmuellaJ2kError **error_output);
+
+/**
+ * Give the registration of each codestream of layer `layer`. The numbers are as
+ * they are in the file, and `emuella_j2k_jpx_file_layer_codestream` gives the
+ * codestreams that they stand for, which differ in a layer extension.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_registration(const struct EmuellaJ2kJpxFile *file,
+                                                   size_t layer,
+                                                   size_t first,
+                                                   size_t count,
+                                                   struct EmuellaJ2kJpxRegistrationV0 *output,
+                                                   struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe features that the Reader Requirements box lists: the standard ones,
+ * and then those of vendors.
+ *
+ * # Safety
+ * As `emuella_j2k_jpx_file_departure`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_file_requirement(const struct EmuellaJ2kJpxFile *file,
+                                                  size_t first,
+                                                  size_t count,
+                                                  struct EmuellaJ2kJpxRequirementV0 *output,
+                                                  struct EmuellaJ2kError **error_output);
+
+/**
+ * Prepare the pictures that presentation thread `thread` of a file shows. None
+ * is made yet: `emuella_j2k_jpx_frames_next` makes each.
+ *
+ * Thread 0 is the composition alone. The others, up to the file's
+ * `presentation_thread_count`, add what the layer extensions repeat. A thread
+ * that there is not and a file without a composition are `INVALID_ARGUMENT`.
+ *
+ * `options`, `icc` and `frame_options` may be null.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_jpx_file_decode_layer` apply, those of `icc`
+ * to `frame_options` too. The pictures belong to the caller, do not need the
+ * file's handle, and must be released exactly once with
+ * `emuella_j2k_jpx_frames_destroy`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_frames_create(const struct EmuellaJ2kJpxFile *file,
+                                               size_t thread,
+                                               const struct EmuellaJ2kJpxDecodeOptionsV0 *options,
+                                               const struct EmuellaJ2kIccOptionsV0 *icc,
+                                               const struct EmuellaJ2kJpxFrameOptionsV0 *frame_options,
+                                               struct EmuellaJ2kJpxFrames **output,
+                                               struct EmuellaJ2kError **error_output);
+
+/**
+ * Destroy the pictures of a presentation thread. The images that they gave stay
+ * as they are.
+ *
+ * # Safety
+ * `frames` must be null or the exact live handle returned by this library. A
+ * non-null handle transfers ownership back exactly once, after every call using
+ * it has returned, and must not be used again or destroyed concurrently.
+ */
+void emuella_j2k_jpx_frames_destroy(struct EmuellaJ2kJpxFrames *frames);
+
+/**
+ * Make the next picture, in red, green, blue and opacity, and say when it is
+ * to be shown.
+ *
+ * Once there are no more, `output` is null and the status is `OK`. A failure
+ * ends the pictures too: the calls after it say that there are none. Threads
+ * that call this for the same pictures wait for one another, and each picture
+ * goes to one of them.
+ *
+ * A file can repeat its pictures without end, so a caller decides when it has
+ * enough. Making one cannot be cancelled.
+ *
+ * # Safety
+ * `frames` must be null or an exact live handle from this library, kept alive
+ * for the call. `output` must provide writable storage for one image handle,
+ * `info_output` for one structure, and a non-null `error_output` for one error
+ * pointer, all disjoint from one another and from the handle. The image belongs
+ * to the caller, does not need the pictures or the file, and must be released
+ * exactly once with `emuella_j2k_image_destroy`.
+ */
+EmuellaJ2kStatus emuella_j2k_jpx_frames_next(const struct EmuellaJ2kJpxFrames *frames,
+                                             struct EmuellaJ2kImage **output,
+                                             struct EmuellaJ2kJpxFrameInfoV0 *info_output,
+                                             struct EmuellaJ2kError **error_output);
 
 /**
  * Return a library-owned NUL-terminated package version string.
