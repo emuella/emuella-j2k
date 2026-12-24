@@ -597,7 +597,7 @@ mod tests {
     #[test]
     fn the_facade_takes_what_is_encoded_and_refuses_the_rest() {
         for case in encoded() {
-            eprintln!("{}: {:?}", case.name, case.result.map(|b| b.len()));
+            assert!(case.result.is_ok(), "{}: {:?}", case.name, case.result);
         }
         for case in refused() {
             assert!(case.result.is_err(), "{}", case.name);

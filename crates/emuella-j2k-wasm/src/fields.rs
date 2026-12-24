@@ -294,6 +294,14 @@ pub(crate) fn narrow_signed<T: TryFrom<i64>>(
     T::try_from(integer).map_err(|_| refused())
 }
 
+/// Take a number, a fraction or not. One without an end, or none at all, is for
+/// the facade to refuse by the parameter's name.
+pub(crate) fn real(path: impl Display, value: &JsValue) -> Result<f64, JsValue> {
+    value
+        .as_f64()
+        .ok_or_else(|| invalid(&format!("{path} must be a number")))
+}
+
 fn safe_integer(value: &JsValue) -> Option<i64> {
     // A safe integer lies within 2^53 of zero, so the conversion is exact.
     Number::is_safe_integer(value)

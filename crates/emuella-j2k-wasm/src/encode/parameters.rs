@@ -13,6 +13,7 @@ use emuella_j2k::{
 use js_sys::JsString;
 use wasm_bindgen::prelude::*;
 
+use super::part2::Part2;
 use super::samples::{Copies, Picture};
 use crate::errors::invalid;
 use crate::fields::{Fields, OPTIONS, choose, is_list, list, narrow, reserve};
@@ -52,6 +53,7 @@ pub(super) struct Encoding {
     volumes: Vec<GeneralEncodeVolume>,
     tile_volumes: Vec<(u16, Vec<GeneralEncodeVolume>)>,
     layers: Layers,
+    part2: Part2,
     pub(super) control: GeneralEncodeControl<'static>,
 }
 
@@ -79,6 +81,7 @@ impl Encoding {
                 "comments",
                 "layers",
                 "profile",
+                "part2",
                 "maxWorkingBytes",
                 "maxOutputBytes",
             ]],
@@ -174,6 +177,7 @@ impl Encoding {
                 })?
                 .unwrap_or_default(),
             layers: Layers::read(&fields)?,
+            part2: Part2::read(&fields)?,
             control,
         })
     }
@@ -199,8 +203,11 @@ impl Encoding {
             .map(|(tile, volumes)| GeneralEncodeTileProgression::new(*tile, volumes))
             .collect();
         let comments: Vec<_> = self.comments.iter().map(Comment::describe).collect();
+        let lent = self.part2.lent();
+        let lists = self.part2.lists(&lent);
         let markers = self
             .markers
+            .with_part2(self.part2.describe(&lists))
             .with_progression_volumes(&self.volumes)
             .with_tile_progressions(&tile_progressions)
             .with_comments(&comments)

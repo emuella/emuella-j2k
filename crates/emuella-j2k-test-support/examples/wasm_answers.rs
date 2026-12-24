@@ -9,6 +9,8 @@
 //! of the samples, or the refusal. It also writes two larger images, on which
 //! the package's memory is measured, and more encodes with regions of interest
 //! than the Python binding's cases have. One more file has colour code points.
+//! `part2.json` has the encodes with extensions of Part 2 that all adapters
+//! repeat.
 //! `movies.json` has the answers for Motion JPEG 2000 files, which
 //! `support/movie_answers.rs` describes.
 
@@ -25,10 +27,12 @@ use emuella_j2k::{
     ColorCodePoints, ColorModel, DecodeLimits, DecodeOptions, FileColor, FileFormat,
     FileWriteOptions, GeneralEncodeBlockCoder, GeneralEncodeComponent, GeneralEncodeControl,
     GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodeRegion, Image, ImageData, J2kError, PartialDecodeOptions,
-    Region, ResolutionLevel, Result, UnsupportedFeature, decode, decode_partial,
-    decode_rendered_partial, encode_general_file, encode_general_with, inspect,
+    GeneralEncodeOptions, GeneralEncodePart2, GeneralEncodeRegion, Image, ImageData, J2kError,
+    PartialDecodeOptions, Region, ResolutionLevel, Result, UnsupportedFeature, decode,
+    decode_partial, decode_rendered_partial, encode_general_file, encode_general_with,
+    general_encode_decorrelation, inspect,
 };
+use emuella_j2k_test_support::part2;
 use serde_json::{Value, json};
 
 /// The limit of every request here, which keeps damaged sizes small too.
@@ -73,7 +77,83 @@ fn main() {
         .unwrap(),
     )
     .unwrap();
+    part2_answers(&directory);
     movie_answers::write(&directory);
+}
+
+/// The shared encodes with extensions of Part 2, in `part2.json` with files of
+/// the codestreams and of the planes of the pictures.
+fn part2_answers(directory: &Path) {
+    let within = directory.join("part2");
+    std::fs::create_dir_all(&within).unwrap();
+    let write = |name: &str, bytes: &[u8]| std::fs::write(within.join(name), bytes).unwrap();
+    for picture in [
+        part2::Picture::Color,
+        part2::Picture::Grey,
+        part2::Picture::Signed,
+    ] {
+        write(picture.name(), &picture.planes().concat());
+    }
+    let cases = part2::encoded().into_iter().chain(part2::refused());
+    let cases: Vec<Value> = cases
+        .enumerate()
+        .map(|(index, case)| {
+            let result = match case.result {
+                Ok(bytes) => {
+                    let file = format!("part2/{index}.j2k");
+                    std::fs::write(directory.join(&file), &bytes).unwrap();
+                    let options = PartialDecodeOptions::default().with_limits(limits());
+                    json!({"file": file, "answer": answer(decode_partial(&bytes, &options))})
+                }
+                Err(error) => json!({"message": error.to_string()}),
+            };
+            json!({"name": case.name, "picture": case.picture.name(), "result": result})
+        })
+        .collect();
+    std::fs::write(
+        directory.join("part2.json"),
+        serde_json::to_string(&json!({
+            "width": part2::WIDTH,
+            "height": part2::HEIGHT,
+            "cases": cases,
+            "decorrelation": decorrelation(),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+/// The arrays that keep one and two components of the picture in colour.
+fn decorrelation() -> Vec<Value> {
+    let planes = part2::Picture::Color.planes();
+    let components: Vec<_> = planes
+        .iter()
+        .map(|plane| GeneralEncodeComponent::new(8, false, plane, part2::WIDTH))
+        .collect();
+    let (width, height) = (part2::WIDTH as u32, part2::HEIGHT as u32);
+    let image = GeneralEncodeImage::new(width, height, &components);
+    [1_usize, 2]
+        .map(|kept| {
+            let found = general_encode_decorrelation(
+                &image,
+                &GeneralEncodePart2::default(),
+                &[2, 0, 1],
+                kept,
+                &GeneralEncodeControl::default(),
+            )
+            .unwrap();
+            let floats = |values: &[f32]| {
+                let values: Vec<_> = values.iter().map(|one| f64::from(*one)).collect();
+                json!({"kind": "float_32", "values": values})
+            };
+            json!({
+                "kept": kept,
+                "array": floats(&found.array),
+                "offsets": floats(&found.offsets),
+                "variances": found.variances,
+            })
+        })
+        .to_vec()
 }
 
 fn read(directory: &Path, name: &str) -> Value {
