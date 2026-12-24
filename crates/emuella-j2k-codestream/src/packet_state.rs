@@ -5,7 +5,8 @@
 //! A few header bytes can declare any amount of it, so its bytes are worked
 //! out from the declared geometry first. [`check_tile`] holds one tile to
 //! [`MAX_PACKET_STATE_BYTES`] wherever a tile's packets are parsed, and
-//! [`tile_workers`] holds the tiles decoded at once to the same bytes in all.
+//! [`held_by_tile`] tells those that decode tiles at once what each will hold,
+//! so that together they stay within the same bytes.
 //! A [`SignallingBudget`] holds, over all of a codestream's tiles, the walks
 //! that parse packets only to classify the codestream.
 //!
@@ -260,22 +261,17 @@ pub(super) fn check_tile(
     Ok(bytes)
 }
 
-/// The most of `tiles`, at least one, to decode at once, so that the packet
-/// state held at once stays within [`MAX_PACKET_STATE_BYTES`].
-///
-/// `structure` gives the coding styles and the decompositions of a tile's
-/// components. A tile that [`check_tile`] refuses, or whose structure does
-/// not resolve, holds no packet state, and is left for its decode to refuse.
+/// The packet state that a decode of `tile` holds. A tile that [`check_tile`]
+/// refuses, or whose structure does not resolve, holds none, and is left for
+/// its decode to refuse.
 #[cfg(feature = "std")]
-pub(super) fn tile_workers<'a>(
+pub(super) fn held_by_tile(
     siz: &SizMarker,
-    tiles: impl ExactSizeIterator<Item = TileRect>,
-    mut structure: impl FnMut(TileRect) -> Result<(Vec<CodingStyleMarker>, TileDecompositions<'a>)>,
-) -> usize {
-    let count = tiles.len().max(1);
-    let (mut total, mut largest) = (0_u64, 1_u64);
-    for tile in tiles {
-        let bytes = structure(tile).and_then(|(styles, mut decompositions)| {
+    tile: TileRect,
+    structure: Result<(Vec<CodingStyleMarker>, TileDecompositions<'_>)>,
+) -> u64 {
+    structure
+        .and_then(|(styles, mut decompositions)| {
             tile_bytes(
                 siz,
                 tile,
@@ -283,20 +279,10 @@ pub(super) fn tile_workers<'a>(
                 &mut decompositions,
                 MAX_PACKET_STATE_BYTES,
             )
-        });
-        if let Ok(bytes) = bytes
-            && bytes <= MAX_PACKET_STATE_BYTES
-        {
-            total = total.saturating_add(bytes);
-            largest = largest.max(bytes);
-        }
-    }
-    if total <= MAX_PACKET_STATE_BYTES {
-        return count;
-    }
-    usize::try_from(MAX_PACKET_STATE_BYTES / largest)
-        .unwrap_or(usize::MAX)
-        .clamp(1, count)
+        })
+        .ok()
+        .filter(|bytes| *bytes <= MAX_PACKET_STATE_BYTES)
+        .unwrap_or(0)
 }
 
 /// The packet state that a walk over a codestream's tiles may still set up
@@ -308,6 +294,7 @@ pub(super) fn tile_workers<'a>(
 /// holds a byte or more for most of its code-blocks, so the budget grows with
 /// its length and covers the walk of any ordinary one.
 #[cfg(feature = "std")]
+#[derive(Debug)]
 pub(super) struct SignallingBudget {
     remaining: u64,
 }
@@ -315,11 +302,18 @@ pub(super) struct SignallingBudget {
 #[cfg(feature = "std")]
 impl SignallingBudget {
     pub(super) fn new(codestream_bytes: usize) -> Self {
-        Self {
-            remaining: (codestream_bytes as u64)
-                .saturating_mul(SIGNALLING_WALK_BYTES_PER_BYTE)
-                .saturating_add(SIGNALLING_WALK_BYTES),
-        }
+        let mut budget = Self {
+            remaining: SIGNALLING_WALK_BYTES,
+        };
+        budget.add(codestream_bytes);
+        budget
+    }
+
+    /// Allow what another codestream of `codestream_bytes` adds.
+    pub(super) fn add(&mut self, codestream_bytes: usize) {
+        self.remaining = self.remaining.saturating_add(
+            (codestream_bytes as u64).saturating_mul(SIGNALLING_WALK_BYTES_PER_BYTE),
+        );
     }
 
     /// Take the bytes of `tile`, or return `false` when the budget does not
@@ -630,25 +624,22 @@ mod tests {
 
     #[cfg(feature = "std")]
     #[test]
-    fn tiles_decoded_at_once_share_the_bound() {
-        let siz = like(1 << 12, 4);
-        let tile = tile_rects_for_siz(&siz).unwrap()[0];
+    fn a_tile_that_its_decode_refuses_holds_nothing() {
         let style = style(0, 2, 15);
-        let styles = vec![style; 4];
-        let fits = usize::try_from(MAX_PACKET_STATE_BYTES / bytes(&siz, style)).unwrap();
-        assert!(fits > 1);
-        let workers = |tiles, styles: &dyn Fn() -> Result<Vec<CodingStyleMarker>>| {
-            tile_workers(&siz, vec![tile; tiles].into_iter(), |_| {
-                Ok((styles()?, part1()))
-            })
+        let one = bytes(&like(1 << 12, 1), style);
+        let fits = usize::try_from(MAX_PACKET_STATE_BYTES / one).unwrap();
+        let held = |count| {
+            let siz = like(1 << 12, count);
+            let tile = tile_rects_for_siz(&siz).unwrap()[0];
+            held_by_tile(&siz, tile, Ok((vec![style; count], part1())))
         };
-        for (tiles, expected) in [(1, 1), (fits, fits), (fits + 1, fits), (3 * fits, fits)] {
-            assert_eq!(workers(tiles, &|| Ok(styles.clone())), expected, "{tiles}");
-        }
-        // A tile that its decode refuses holds nothing.
+        assert_eq!((held(1), held(fits + 1)), (one, 0));
+        assert!((MAX_PACKET_STATE_BYTES - one..=MAX_PACKET_STATE_BYTES).contains(&held(fits)));
+        let siz = like(1 << 12, 1);
+        let tile = tile_rects_for_siz(&siz).unwrap()[0];
         assert_eq!(
-            workers(3 * fits, &|| Err(CodestreamError::SizeOverflow)),
-            3 * fits
+            held_by_tile(&siz, tile, Err(CodestreamError::SizeOverflow)),
+            0
         );
     }
 
@@ -667,6 +658,10 @@ mod tests {
             for _ in 0..tiles {
                 assert!(budget.take(&siz, tile, &[style; 2]).unwrap());
             }
+            assert!(!budget.take(&siz, tile, &[style; 2]).unwrap(), "{length}");
+            // Another codestream allows no more than its own length does.
+            budget.add(bytes.div_ceil(SIGNALLING_WALK_BYTES_PER_BYTE) as usize);
+            assert!(budget.take(&siz, tile, &[style; 2]).unwrap());
             assert!(!budget.take(&siz, tile, &[style; 2]).unwrap(), "{length}");
         }
     }

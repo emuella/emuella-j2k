@@ -1048,13 +1048,17 @@ above bound the rest.
 - `max_working_bytes` is the most working storage held at once, whatever the
   number of threads. `general_encode_requirements` tells what an image needs
   before its coded data, from the description alone and before its samples
-  exist. An encode checks that much before it allocates any. The coded data of
-  a tile depends on the samples, so it is counted as it grows, before each
-  growth.
+  exist. An encode checks that much before it allocates any, but for the
+  matrices of component stages, which it needs for the check and counts first.
+  The coded data of a tile depends on the samples, so it is counted as it grows,
+  before each growth. The marker segments of the main header, less the comments,
+  are counted beside both. [Tables and arrays of Part
+  2](part2-encoding.md#bounds) can make them large.
 - `max_output_bytes` is the longest codestream to return. Storage for it never
   grows past that, and the old storage counts as working bytes while a larger
-  one takes its place. Storage that the caller's own vector already has is used
-  first.
+  one takes its place. The comments are added up first, and refused before any is
+  copied where they alone take more: many may borrow the same bytes. Storage
+  that the caller's own vector already has is used first.
 
 Layers of a target size or quality are chosen once the whole image is coded, so
 then the coded data of every tile is held at once, all of its passes, with a

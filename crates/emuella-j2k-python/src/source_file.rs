@@ -35,8 +35,9 @@ struct SourceFileDecoder {
 
 #[pymethods]
 impl SourceFileDecoder {
-    /// The limits bound what opening keeps: the number of the file's boxes and
-    /// the bytes of those that are read, and the bytes and number of the
+    /// The limits bound what opening keeps: the number of the file's boxes, of
+    /// those in its JP2 Header box and of its compatible brands together, the
+    /// bytes of the boxes that are read, and the bytes and number of the
     /// codestream's marker segments and the number of its tile-parts.
     #[new]
     #[pyo3(signature = (source, *, max_boxes=None, max_bytes=None, max_header_bytes=None,
