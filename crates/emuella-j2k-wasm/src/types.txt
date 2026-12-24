@@ -846,3 +846,256 @@ export interface JpxContents {
   /** Whether to say that a baseline reader can show the first layer. */
   baseline?: boolean | null;
 }
+
+/**
+ * A frame of a movie as `Mj2Movie.decode` gives it. The limits, the region and
+ * the reduction are of that one frame.
+ */
+export interface Mj2DecodeOptions extends DecodeOptions, Mj2PictureOptions {}
+
+export interface Mj2RenderOptions extends RenderOptions, Mj2PictureOptions {}
+
+export interface Mj2PictureOptions {
+  /**
+   * The whole frame, with the lines of its fields in their places, or one of
+   * two fields: by its place in the file, or by its lines. The default is
+   * "frame".
+   */
+  picture?: "frame" | "first_field" | "second_field" | "top_field" | "bottom_field" | null;
+}
+
+/**
+ * What a Motion JPEG 2000 file has. Dates are seconds from the start of 1904.
+ * A number above 2^53 - 1 is the nearest one that JavaScript has, and a
+ * character of a brand, a format or a language is a byte.
+ */
+export interface Mj2MovieInfo {
+  compatibleBrands: string[];
+  /** The units of a second in `duration`, and in that of a track and an edit. */
+  timescale: number;
+  /** `null` where the file does not say. */
+  duration: number | null;
+  creationTime: number;
+  modificationTime: number;
+  /** In units of 1/65536. */
+  rate: number;
+  /** In units of 1/256. */
+  volume: number;
+  /** a, b, c, d, tx and ty, in units of 1/65536. */
+  matrix: number[];
+  tracks: Mj2TrackInfo[];
+}
+
+export interface Mj2TrackInfo {
+  /** The number that the other calls take. */
+  id: number;
+  enabled: boolean;
+  inMovie: boolean;
+  inPreview: boolean;
+  sizeIsAspectRatio: boolean;
+  creationTime: number;
+  modificationTime: number;
+  duration: number | null;
+  /** The track with the least is in front. */
+  layer: number;
+  /** 0, or a number that alternatives share. */
+  alternateGroup: number;
+  volume: number;
+  matrix: number[];
+  /** The size to show it at, in units of 1/65536. */
+  width: number;
+  height: number;
+  edits: Mj2Edit[];
+  /** The units of a second in the track's own times. */
+  timescale: number;
+  mediaDuration: number | null;
+  /** Three letters. */
+  language: string;
+  handler: string;
+  /** `null` in a track of a kind that is not read. */
+  sampleCount: number | null;
+  sampleDuration: number | null;
+  media: Mj2Media;
+}
+
+export interface Mj2Edit {
+  /** In units of the movie. */
+  duration: number;
+  /** Nothing, the media from `time`, or the one picture at `time`. */
+  content: "empty" | "media" | "dwell" | "other";
+  /** In units of the track, or `null` where there is none. */
+  time: number | null;
+}
+
+export type Mj2Media =
+  | {
+      kind: "video";
+      graphicsMode:
+        | "copy"
+        | "transparent"
+        | "alpha"
+        | "premultiplied_black_alpha"
+        | "component_alpha"
+        | "other";
+      graphicsModeCode: number;
+      opcolor: number[];
+      descriptions: (Mj2FrameDescription | Mj2OtherDescription)[];
+    }
+  | {
+      kind: "audio";
+      balance: number;
+      descriptions: (Mj2AudioDescription | Mj2OtherDescription)[];
+    }
+  | { kind: "other"; formats: string[] };
+
+/** What holds for frames of Motion JPEG 2000. */
+export interface Mj2FrameDescription {
+  format: "mjp2";
+  width: number;
+  height: number;
+  components: number;
+  /** Pixels per inch, in units of 1/65536. */
+  horizontalResolution: number;
+  verticalResolution: number;
+  depth: number;
+  /** The contents of the JP2 Header box of all of the frames. */
+  jp2Header: Uint8Array<ArrayBuffer>;
+  fields: "whole" | "unknown_order" | "top_first" | "bottom_first" | "other";
+  originalFormat: "whole" | "unknown_order" | "top_earlier" | "top_later" | "other" | null;
+  profiles: string[] | null;
+  /** Bytes that every codestream starts with and that no sample has. */
+  prefix: Uint8Array<ArrayBuffer>;
+  subsampling: {
+    horizontal: number;
+    vertical: number;
+    horizontalOffset: number;
+    verticalOffset: number;
+  } | null;
+  pixelAspectRatio: { horizontalSpacing: number; verticalSpacing: number } | null;
+  /** Each a numerator and a denominator. */
+  cleanAperture: {
+    width: number[];
+    height: number[];
+    horizontalOffset: number[];
+    verticalOffset: number[];
+  } | null;
+}
+
+/** What holds for uncompressed audio: "raw " is offset binary. */
+export interface Mj2AudioDescription {
+  format: "raw " | "twos";
+  channels: number;
+  bitsPerSample: number;
+  /** Samples a second, in units of 1/65536. */
+  sampleRate: number;
+  /** The rate that a box of its own states, where there is one. */
+  samplingRate: number | null;
+}
+
+/** Samples of a format that is not read. */
+export interface Mj2OtherDescription {
+  format: string | null;
+}
+
+export interface Mj2Sample {
+  index: number;
+  /** The place in the file of the bytes that `sampleData` gives. */
+  offset: number;
+  /** How many bytes there are. */
+  length: number;
+  /** The index of its description. */
+  description: number;
+  /** In units of the track, as are the other times. */
+  decodeTime: number;
+  duration: number;
+  compositionTime: number;
+}
+
+export interface Mj2Presented {
+  /** The index of the edit that shows it, or `null` in a track without any. */
+  edit: number | null;
+  /** The time that is reached in the media, in units of the track, rounded down. */
+  mediaTime: number;
+  sample: Mj2Sample;
+}
+
+/** What `new Mj2Writer` says of the whole file. */
+export interface Mj2WriteOptions {
+  /** The units of a second for the durations of the movie and of its edits. */
+  timescale: Integer;
+  /** Seconds from the start of 1904. The default is 0. */
+  creationTime?: Integer | null;
+  /** a, b, c, d, tx and ty, as in `Mj2MovieInfo`. */
+  matrix?: Integer[] | null;
+  /** In units of 1/256. The default is 256. */
+  volume?: Integer | null;
+}
+
+export interface Mj2WriteTrackOptions {
+  /** The default is true. */
+  enabled?: boolean | null;
+  /** The default is true. */
+  inMovie?: boolean | null;
+  alternateGroup?: Integer | null;
+  /** Three small letters. The default is "und". */
+  language?: string | null;
+}
+
+/** A track of frames. The colour is that of each of them. */
+export interface Mj2VideoOptions extends Mj2WriteTrackOptions {
+  /** The units of a second for the durations of the frames. */
+  timescale: Integer;
+  color: FileOptions["color"];
+  palette?: Palette | null;
+  channels?: ChannelDefinition[] | null;
+  captureResolution?: GridResolution | null;
+  displayResolution?: GridResolution | null;
+  /** Whether a frame is two fields, and which is first. The default is "whole". */
+  fields?: "whole" | "unknown_order" | "top_first" | "bottom_first" | null;
+  /** How the picture was taken, where that is to be said. */
+  originalFormat?: "whole" | "unknown_order" | "top_earlier" | "top_later" | null;
+  /** The default is "copy". */
+  graphicsMode?:
+    | "copy"
+    | "transparent"
+    | "alpha"
+    | "premultiplied_black_alpha"
+    | "component_alpha"
+    | null;
+  /** The three numbers that the graphics mode has. */
+  opcolor?: Integer[] | null;
+  pixelAspectRatio?: { horizontalSpacing: Integer; verticalSpacing: Integer } | null;
+  /** Each a numerator and a denominator. */
+  cleanAperture?: {
+    width: Integer[];
+    height: Integer[];
+    horizontalOffset: Integer[];
+    verticalOffset: Integer[];
+  } | null;
+  /** The size to show it at, in units of 1/65536. The default is that of a frame. */
+  displaySize?: { width: Integer; height: Integer } | null;
+  matrix?: Integer[] | null;
+  layer?: Integer | null;
+}
+
+/** A track of uncompressed audio, in bytes with the most significant first. */
+export interface Mj2AudioOptions extends Mj2WriteTrackOptions {
+  encoding: "offset_binary" | "twos_complement";
+  channels: Integer;
+  bitsPerSample: Integer;
+  /** The samples of a second, each a value of every channel. */
+  sampleRate: Integer;
+  /** From -256, all left, to 256. The default is 0. */
+  balance?: Integer | null;
+  /** In units of 1/256. The default is 256. */
+  volume?: Integer | null;
+}
+
+/** An edit to write. Only an empty one has no time. */
+export interface Mj2EditSource {
+  /** In units of the movie. */
+  duration: Integer;
+  content: "empty" | "media" | "dwell";
+  /** In units of the track. */
+  time?: Integer | null;
+}

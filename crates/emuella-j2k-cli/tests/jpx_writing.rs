@@ -395,6 +395,31 @@ fn channels_beyond_the_colours_are_defined() {
         );
         succeed(&folder, "decode --force a.jpx a.png --layer 0");
     }
+    // A movie follows the same rule, in the same words.
+    let before = names(&folder);
+    for line in [
+        "--color srgb four.j2k",
+        "--color sycc four.j2k four.j2k",
+        "--color grayscale four.j2k",
+        "--color grayscale color.ppm",
+    ] {
+        let layer = fail(&folder, &format!("encode {line} b.jpx"));
+        let frame = fail(&folder, &format!("encode --frame-rate 5 {line} b.mj2"));
+        let (_, layer) = layer.split_once("layer 0, of ").unwrap();
+        let (_, frame) = frame.split_once("cannot write b.mj2: ").unwrap();
+        assert_eq!(layer.replacen(", has ", " has ", 1), frame, "{line}");
+        assert!(frame.contains("say with --channels"), "{line}: {frame}");
+        assert_eq!(names(&folder), before, "{line}");
+    }
+    for kind in ["opacity", "unspecified"] {
+        succeed(
+            &folder,
+            &format!(
+                "encode --force --frame-rate 5 --color srgb --channels {channels}{kind} four.j2k b.mj2"
+            ),
+        );
+        succeed(&folder, "decode --force b.mj2 b.png --track 1 --frame 0");
+    }
 }
 
 #[test]
@@ -636,7 +661,6 @@ fn what_makes_no_file_is_refused_and_leaves_none() {
 #[test]
 fn a_file_has_a_bounded_number_of_entries() {
     let folder = with_pictures("jpx-write-entries");
-    let before = names(&folder);
     let layers = |count: usize, codestreams: &str| {
         let layers = (1..=count).map(|n| format!(" --layer {n} --codestreams {codestreams}"));
         layers.collect::<String>()
@@ -654,9 +678,13 @@ fn a_file_has_a_bounded_number_of_entries() {
     let error = fail(&folder, &line(4000));
     assert!(!error.contains(entries), "{error}");
     // 1000 channels of a layer, defined since the first layer's are. The
-    // command does not look for how many colours a profile has.
+    // command does not know how many colours this profile has.
+    let mut profile = grey_profile();
+    profile[16..20].copy_from_slice(b"none");
+    fs::write(folder.join("none.icc"), profile).unwrap();
+    let before = names(&folder);
     let layers = layers(530, &["0"; 1000].join(","));
-    let first = "--color icc --icc-profile grey.icc --layer 0 --codestreams 0 --channels 0=opacity";
+    let first = "--color icc --icc-profile none.icc --layer 0 --codestreams 0 --channels 0=opacity";
     let error = fail(&folder, &format!("encode {first}{layers} grey.pgm a.jpx"));
     assert!(error.contains(entries), "{error}");
     assert_eq!(names(&folder), before);

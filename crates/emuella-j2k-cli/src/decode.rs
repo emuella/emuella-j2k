@@ -2,13 +2,14 @@
 
 use crate::arguments::{Argument, Arguments, number, set};
 use crate::picture::{self, Channel, Color, Format, Picture};
-use crate::{jpx, output, parse_max_threads, print_text, read_input};
+use crate::{jpx, mj2, output, parse_max_threads, print_text, read_input};
 use emuella_j2k_core::{
     ColorModel, ComponentLayout, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions,
     FileColorInfo, IccRenderingIntent, Image, ImageData, InspectOptions, J2kError, JpxColorMethod,
-    JpxFile, JpxLimits, PartialDecodeOptions, Region, ResolutionLevel, TileSelection, decode,
-    decode_jpx_layer, decode_partial, decode_partial_component_info, decode_rendered_partial,
-    decode_rendered_partial_info, decode_shape, inspect, inspect_file_color, read_jpx_codestream,
+    JpxFile, JpxLimits, Mj2Frame, Mj2Picture, PartialDecodeOptions, Region, ResolutionLevel,
+    TileSelection, decode, decode_jpx_layer, decode_partial, decode_partial_component_info,
+    decode_rendered_partial, decode_rendered_partial_info, decode_shape, inspect,
+    inspect_file_color, read_jpx_codestream,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,10 @@ codestream, as if it were a file of its own, or one compositing layer. --frame
 takes one picture of the layers together, or all of them, written to NAME_0.png,
 NAME_1.png and so on.
 
+--track reads INPUT as a Motion JPEG 2000 file. --frame then takes one frame of
+the track, or all of them, and --time the one that the movie shows at a time. A
+track of sound needs neither: its samples are written to OUTPUT as they are.
+
 options:
   --format FORMAT              pnm, pgx or png, whatever OUTPUT's name
   --force                      replace files that exist, keeping their mode
@@ -42,9 +47,15 @@ options:
   --black-point-compensation   compensate for the profile's black point
   --codestream N               decode codestream N of a JPX file, from 0
   --layer N                    render compositing layer N of a JPX file, from 0
-  --frame N|all                compose picture N of a JPX file, from 0, or all
+  --frame N|all                compose picture N of a JPX file, from 0, or all;
+                               with --track, decode frame N, or all
   --thread N                   take the pictures of presentation thread N, not 0
   --max-boxes N                refuse a JPX file of more boxes than N
+  --track ID                   take a track of a Motion JPEG 2000 file
+  --time SECONDS               ... and its frame at this time, as 12.5 or as
+                               1001/24000, counted from the start of the movie
+  --field FIELD                ... and first, second, top or bottom, one field
+                               of a frame that has two
   --max-output-samples N       refuse an image of more samples
   --max-threads N              use at most N threads
   --help                       show this help
@@ -57,7 +68,32 @@ struct Request {
     format: Format,
     force: bool,
     jpx: Option<Jpx>,
+    mj2: Option<Mj2>,
     source: Source,
+}
+
+/// What a command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Pictures(Request),
+    Sound(Sound),
+}
+
+/// The samples of a track, as they are stored.
+#[derive(Debug, PartialEq, Eq)]
+struct Sound {
+    input: PathBuf,
+    output: PathBuf,
+    force: bool,
+    track: u32,
+}
+
+/// Which frames to take from a Motion JPEG 2000 file, and what of each.
+#[derive(Debug, PartialEq, Eq)]
+struct Mj2 {
+    track: u32,
+    frames: mj2::Frames,
+    picture: Mj2Picture,
 }
 
 /// What to take from a JPX file, and the limits of reading it.
@@ -77,10 +113,15 @@ enum Source {
 }
 
 pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
-    let Some(request) = parse(arguments)? else {
-        return print_text(HELP);
+    let request = match parse(arguments)? {
+        None => return print_text(HELP),
+        Some(Command::Sound(sound)) => return write_sound(&sound),
+        Some(Command::Pictures(request)) => request,
     };
     let bytes = read_input(&request.input)?;
+    if let Some(from) = &request.mj2 {
+        return write_mj2(&bytes, from, &request);
+    }
     let failed = |error: String| format!("cannot decode {}: {error}", request.input.display());
     let (image, srgb) = match &request.jpx {
         None => decode_image(&bytes, &request.source).map_err(|error| {
@@ -98,11 +139,13 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
             if helps {
                 let advice = "--codestream, --layer or --frame decodes a JPX file";
                 message += &jpx::hint(&bytes, advice);
+                message += &mj2::hint(&bytes, MJ2_ADVICE);
             }
             failed(message)
         })?,
         Some(from) => {
-            let file = jpx::read(&bytes, &from.limits, &request.input).map_err(failed)?;
+            let file = jpx::read(&bytes, &from.limits, &request.input)
+                .map_err(|error| failed(error + &mj2::hint(&bytes, MJ2_ADVICE)))?;
             if let jpx::Part::Frames {
                 thread,
                 frame: None,
@@ -113,7 +156,14 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
             decode_jpx(&file, from.part, &request.source).map_err(failed)?
         }
     };
-    let pictures = pictures(&image, srgb, &request, &request.output)?;
+    write_picture(&image, srgb, &request)
+}
+
+const MJ2_ADVICE: &str = "--track decodes a Motion JPEG 2000 file";
+
+/// Write the files of one picture.
+fn write_picture(image: &Image, srgb: bool, request: &Request) -> Result<(), String> {
+    let pictures = pictures(image, srgb, request, &request.output)?;
     for (_, picture) in &pictures {
         picture::check(picture, request.format)?;
     }
@@ -123,6 +173,94 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
         request.force,
         |picture, out| picture::write(picture, request.format, out),
     )
+}
+
+/// Write what is asked for of the frames of a track, holding one at a time.
+fn write_mj2(bytes: &[u8], from: &Mj2, request: &Request) -> Result<(), String> {
+    let failed = |error: String| format!("cannot decode {}: {error}", request.input.display());
+    let movie = mj2::read(bytes).map_err(failed)?;
+    let track = mj2::track(&movie, from.track).map_err(failed)?;
+    let rendered = !matches!(request.source, Source::Components(_));
+    let decode = |frame: &Mj2Frame<'_, '_>| decode_mj2(frame, from.picture, &request.source);
+    let frame = match from.frames {
+        mj2::Frames::Index(Some(index)) => mj2::frame(track, index),
+        mj2::Frames::At { time, timescale } => mj2::frame_at(track, time, timescale),
+        mj2::Frames::Index(None) => {
+            let inputs = [request.input.as_path()];
+            let mut files = output::Files::new(&inputs, request.force);
+            for frame in mj2::frames(track).map_err(failed)? {
+                let (index, frame) = frame.map_err(failed)?;
+                let image =
+                    decode(&frame).map_err(|error| failed(format!("frame {index}: {error}")))?;
+                let output = numbered(&request.output, index);
+                for (path, picture) in pictures(&image, rendered, request, &output)? {
+                    picture::check(&picture, request.format)?;
+                    files.add(&path, |out| picture::write(&picture, request.format, out))?;
+                }
+            }
+            return files.finish();
+        }
+    };
+    let image = frame.and_then(|frame| decode(&frame)).map_err(failed)?;
+    write_picture(&image, rendered, request)
+}
+
+/// Decode a frame or a field of it. What is rendered has the colours of sRGB,
+/// or another colour model.
+fn decode_mj2(
+    frame: &Mj2Frame<'_, '_>,
+    picture: Mj2Picture,
+    source: &Source,
+) -> Result<Image, String> {
+    let result = match source {
+        Source::Components(options) => frame.decode_partial(picture, options),
+        Source::Rendered(options) => frame.decode(picture, options),
+        Source::RenderedPartial(options) => frame.decode_rendered_partial(picture, options),
+    };
+    result.map_err(|error| {
+        // The headers of a frame are not at hand, so the advice is tried.
+        let (partial, intent) = match source {
+            Source::Rendered(options) => (
+                PartialDecodeOptions::default().with_limits(options.limits),
+                options.any_icc_profile,
+            ),
+            Source::RenderedPartial(options) => (options.clone(), options.any_icc_profile),
+            Source::Components(_) => return error.to_string(),
+        };
+        if !matches!(error, J2kError::Unsupported { .. }) {
+            return error.to_string();
+        }
+        let with = |intent| partial.clone().with_any_icc_profile(intent);
+        let perceptual = with(Some(IccRenderingIntent::Perceptual));
+        let stored = with(None).with_icc_black_point_compensation(false);
+        if intent.is_none() && frame.decode_rendered_partial(picture, &perceptual).is_ok() {
+            format!("{error}; {INTENT_ADVICE}")
+        } else if frame.decode_partial(picture, &stored).is_ok() {
+            format!("{error}; {COMPONENTS_ADVICE}")
+        } else {
+            error.to_string()
+        }
+    })
+}
+
+/// Write the samples of a track as they are stored.
+fn write_sound(request: &Sound) -> Result<(), String> {
+    let bytes = read_input(&request.input)?;
+    let failed = |error: String| {
+        format!(
+            "cannot take the sound of {}: {error}",
+            request.input.display()
+        )
+    };
+    let movie = mj2::read(&bytes).map_err(failed)?;
+    let track = mj2::track(&movie, request.track).map_err(failed)?;
+    mj2::check_sound(track).map_err(failed)?;
+    let inputs = [request.input.as_path()];
+    let mut files = output::Files::new(&inputs, request.force);
+    files.add(&request.output, |out| {
+        mj2::write_sound(track, bytes.len(), out)
+    })?;
+    files.finish()
 }
 
 /// The image that is asked for from a JPX file, and whether its colours are
@@ -203,7 +341,7 @@ fn write_frames(file: &JpxFile<'_>, thread: usize, request: &Request) -> Result<
 }
 
 /// The request, or `None` for `--help`.
-fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
+fn parse(arguments: Vec<OsString>) -> Result<Option<Command>, String> {
     let mut arguments = Arguments::new(arguments);
     let mut paths = Vec::new();
     let mut format = None;
@@ -220,6 +358,9 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
     let mut frame = None;
     let mut thread = None;
     let mut max_boxes = None;
+    let mut track = None;
+    let mut time = None;
+    let mut field = None;
     let mut max_samples = None;
     let mut max_threads = None;
     while let Some(argument) = arguments.next()? {
@@ -312,6 +453,18 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
                 let value = arguments.number(&name)?;
                 set(&mut max_boxes, &name, value)?;
             }
+            "--track" => {
+                let value = arguments.number::<u32>(&name)?;
+                set(&mut track, &name, value)?;
+            }
+            "--time" => {
+                let value = mj2::time(&arguments.value(&name)?, &name)?;
+                set(&mut time, &name, value)?;
+            }
+            "--field" => {
+                let value = mj2::field(&arguments.value(&name)?, &name)?;
+                set(&mut field, &name, value)?;
+            }
             "--max-output-samples" => {
                 let value = arguments.number(&name)?;
                 set(&mut max_samples, &name, value)?;
@@ -325,6 +478,47 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
     }
     let [input, output] = <[PathBuf; 2]>::try_from(paths)
         .map_err(|_| format!("decode takes an INPUT and an OUTPUT\n{HELP}"))?;
+    if track.is_none() && (time.is_some() || field.is_some()) {
+        return Err("--time and --field need --track".to_owned());
+    }
+    if let Some(track) = track {
+        if codestream.is_some() || layer.is_some() || thread.is_some() || max_boxes.is_some() {
+            return Err(
+                "--track is for a Motion JPEG 2000 file, and --codestream, --layer, --thread and \
+                 --max-boxes for a JPX file"
+                    .to_owned(),
+            );
+        }
+        if frame.is_some() && time.is_some() {
+            return Err("--frame and --time do not go together".to_owned());
+        }
+        if frame.is_none() && time.is_none() {
+            let of_pictures = format.is_some()
+                || components.is_some()
+                || region.is_some()
+                || tile.is_some()
+                || reduce.is_some()
+                || layers.is_some()
+                || intent.is_some()
+                || compensation.is_some()
+                || field.is_some()
+                || max_samples.is_some()
+                || max_threads.is_some();
+            if of_pictures {
+                return Err(
+                    "--track without --frame or --time takes sound as it is, and only --force \
+                     goes with that"
+                        .to_owned(),
+                );
+            }
+            return Ok(Some(Command::Sound(Sound {
+                input,
+                output,
+                force: force.is_some(),
+                track,
+            })));
+        }
+    }
     let format = match format {
         Some(format) => format,
         None => format_of(&output)?,
@@ -345,6 +539,25 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
     if thread.is_some() && frame.is_none() {
         return Err("--thread needs --frame".to_owned());
     }
+    let mj2 = match track {
+        None => None,
+        Some(track) => {
+            let frames = match (time, frame.take().flatten()) {
+                (Some((time, timescale)), _) => mj2::Frames::At { time, timescale },
+                (None, None) => mj2::Frames::Index(None),
+                (None, Some(index)) => mj2::Frames::Index(Some(
+                    u32::try_from(index)
+                        .map_err(|_| format!("--frame: no track has a frame {index}"))?,
+                )),
+            };
+            let picture = field.unwrap_or(Mj2Picture::Frame);
+            Some(Mj2 {
+                track,
+                frames,
+                picture,
+            })
+        }
+    };
     let whole = layer.is_some() || frame.is_some();
     let frames = frame.map(|frame| jpx::Part::Frames {
         thread: thread.unwrap_or(0),
@@ -401,14 +614,15 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
                 .with_limits(limits),
         ),
     };
-    Ok(Some(Request {
+    Ok(Some(Command::Pictures(Request {
         input,
         output,
         format,
         force: force.is_some(),
         jpx,
+        mj2,
         source,
-    }))
+    })))
 }
 
 fn format_of(output: &Path) -> Result<Format, String> {
@@ -448,6 +662,9 @@ fn decode_image(bytes: &[u8], source: &Source) -> Result<(Image, bool), J2kError
     );
     Ok((image, srgb))
 }
+
+const INTENT_ADVICE: &str = "--icc-intent renders through the file's ICC profile";
+const COMPONENTS_ADVICE: &str = "--components all decodes the components as they are stored";
 
 /// `error`, and what serves the request instead.
 fn explained(error: &J2kError, bytes: &[u8], source: &Source) -> String {
@@ -492,9 +709,9 @@ fn hint(bytes: &[u8], source: &Source) -> Option<&'static str> {
         ),
     };
     if renders {
-        Some("--icc-intent renders through the file's ICC profile")
+        Some(INTENT_ADVICE)
     } else if decode_partial_component_info(bytes, &components).is_ok() {
-        Some("--components all decodes the components as they are stored")
+        Some(COMPONENTS_ADVICE)
     } else {
         None
     }
@@ -587,8 +804,15 @@ mod tests {
     use super::*;
 
     fn request(line: &str) -> Result<Request, String> {
+        match command(line)? {
+            Command::Pictures(request) => Ok(request),
+            Command::Sound(sound) => panic!("{line} asks for sound: {sound:?}"),
+        }
+    }
+
+    fn command(line: &str) -> Result<Command, String> {
         parse(line.split_whitespace().map(OsString::from).collect())
-            .map(|request| request.expect("not a request for help"))
+            .map(|command| command.expect("not a request for help"))
     }
 
     #[test]
@@ -602,6 +826,7 @@ mod tests {
                 format: Format::Png,
                 force: false,
                 jpx: None,
+                mj2: None,
                 source: Source::Rendered(DecodeOptions::default().with_mode(DecodeMode::Rendered)),
             }
         );
@@ -713,6 +938,54 @@ mod tests {
     }
 
     #[test]
+    fn frames_of_a_track_are_chosen_by_their_options() {
+        for (line, track, frames, picture) in [
+            (
+                "--track 1 --frame 4",
+                1,
+                mj2::Frames::Index(Some(4)),
+                Mj2Picture::Frame,
+            ),
+            (
+                "--frame all --track 7 --field top",
+                7,
+                mj2::Frames::Index(None),
+                Mj2Picture::TopField,
+            ),
+            (
+                "--track 2 --time 0.5 --field=second",
+                2,
+                mj2::Frames::At {
+                    time: 5,
+                    timescale: 10,
+                },
+                Mj2Picture::SecondField,
+            ),
+        ] {
+            let request = request(&format!("a b.png {line}")).unwrap();
+            assert_eq!(request.jpx, None, "{line}");
+            let expected = Mj2 {
+                track,
+                frames,
+                picture,
+            };
+            assert_eq!(request.mj2, Some(expected), "{line}");
+        }
+        // A frame is decoded in every way that a file of its own is.
+        let parts = request("a b.png --track 1 --time 3 --reduce 1 --tile 0,1").unwrap();
+        assert!(matches!(parts.source, Source::RenderedPartial(_)));
+        assert_eq!(
+            command("--track 3 a b.anything --force").unwrap(),
+            Command::Sound(Sound {
+                input: "a".into(),
+                output: "b.anything".into(),
+                force: true,
+                track: 3
+            })
+        );
+    }
+
+    #[test]
     fn requests_that_make_no_sense_are_refused() {
         for (line, message) in [
             ("a", "takes an INPUT and an OUTPUT"),
@@ -746,6 +1019,22 @@ mod tests {
             ("a b.png --layer 0 --tile 0,0", "whole layers"),
             ("a b.png --frame 0 --reduce 1", "whole layers"),
             ("a b.png --frame 0 --layers 1", "whole layers"),
+            ("a b.png --time 1", "need --track"),
+            ("a b.png --frame 0 --field top", "need --track"),
+            ("a b.png --track 1 --layer 0", "for a JPX file"),
+            ("a b.png --track 1 --frame 0 --thread 1", "for a JPX file"),
+            ("a b.png --track 1 --time 0 --max-boxes 1", "for a JPX file"),
+            ("a b.png --track 1 --time 0 --frame 0", "do not go together"),
+            ("a b.png --track 1 --time 1e3", "is not seconds"),
+            ("a b.png --track 1 --frame 0 --field left", "is not first"),
+            (
+                "a b.png --track 1 --frame 4294967296",
+                "no track has a frame",
+            ),
+            ("a b.png --track 1 --reduce 1", "takes sound as it is"),
+            ("a b.png --track 1 --format png", "takes sound as it is"),
+            ("a b.png --track 1 --field top", "takes sound as it is"),
+            ("a b --track 1 --frame 0", "choose a --format"),
         ] {
             let error = request(line).unwrap_err();
             assert!(error.contains(message), "{line}: {error}");

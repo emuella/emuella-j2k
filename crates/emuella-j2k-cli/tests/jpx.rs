@@ -436,6 +436,7 @@ fn a_description_does_not_outgrow_the_program() {
 
 /// One picture of an endless presentation can be had, but not all of them.
 #[test]
+#[cfg(unix)]
 fn an_endless_presentation_is_not_written_for_ever() {
     let folder = folder("jpx-endless");
     let source = named("described");
@@ -451,9 +452,18 @@ fn an_endless_presentation_is_not_written_for_ever() {
     let set = set.with_repeats(None).with_tick(1);
     contents.composition = Some(JpxComposition::new(1, 1, vec![set]));
     write(&folder, "in", &write_jpx(&contents).unwrap());
-    let error = fail(&folder, "decode in.jpx a.png --frame all");
+    // Storing so many files takes minutes, so these lead to a device.
+    let links = folder.join("links");
+    fs::create_dir(&links).unwrap();
+    for index in 0..=1 << 16 {
+        let link = links.join(format!("a_{index}.png"));
+        std::os::unix::fs::symlink("/dev/null", link).unwrap();
+    }
+    let error = fail(&folder, "decode in.jpx links/a.png --frame all --force");
     assert!(error.contains("more than 65536 pictures"), "{error}");
-    assert_eq!(names(&folder), ["in.jpx"]);
+    assert_eq!(names(&links).len(), (1 << 16) + 1);
+    assert_eq!(names(&folder), ["in.jpx", "links"]);
+    fs::remove_dir_all(links).unwrap();
     succeed(&folder, "decode in.jpx a.png --frame 70000");
     assert_eq!(names(&folder), ["a.png", "in.jpx"]);
 }

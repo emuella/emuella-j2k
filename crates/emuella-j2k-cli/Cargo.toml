@@ -24,5 +24,8 @@ simd = ["emuella-j2k-core/simd"]
 emuella-j2k-core = { workspace = true, features = ["std"] }
 png = { workspace = true }
 
+[dev-dependencies]
+emuella-j2k-test-support = { path = "../emuella-j2k-test-support" }
+
 [lints]
 workspace = true

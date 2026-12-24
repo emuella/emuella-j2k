@@ -11,11 +11,13 @@ use crate::arguments::{Arguments, number, set};
 use crate::source::{Kind, Source};
 use emuella_j2k_core::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileColor, FileMetadata,
-    GridResolution, InspectOptions, JpxChannelDefinition, JpxChannelSource, JpxCodestreamHeader,
-    JpxCodestreamSource, JpxColorMethod, JpxColorSpecification, JpxComposition, JpxContents,
-    JpxCrop, JpxEntity, JpxGridResolution, JpxInstruction, JpxInstructionSet, JpxLayerHeader,
-    JpxMetadata, JpxMetadataBox, JpxMetadataPlace, JpxPalette, JpxRegisteredCodestream,
-    JpxRegistration, JpxResolution, JpxRotation, JpxSampleFormat, inspect, write_jpx,
+    GridResolution, ImageInfo, InspectOptions, JpxChannelDefinition, JpxChannelSource,
+    JpxCodestreamHeader, JpxCodestreamSource, JpxColorMethod, JpxColorSpecification,
+    JpxComposition, JpxContents, JpxCrop, JpxEntity, JpxGridResolution, JpxImageHeader,
+    JpxInstruction, JpxInstructionSet, JpxLayerHeader, JpxMetadata, JpxMetadataBox,
+    JpxMetadataPlace, JpxPalette, JpxRegisteredCodestream, JpxRegistration, JpxResolution,
+    JpxRotation, JpxSampleFormat, PartialDecodeOptions, decode_partial_component_info, inspect,
+    write_jpx,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -97,40 +99,73 @@ pub(super) struct Input {
     width: u32,
     height: u32,
     components: u16,
+    /// Of the components, when stages of Part 2 make them, which the
+    /// codestream does not say in a word.
+    formats: Option<Vec<JpxSampleFormat>>,
 }
 
 impl Input {
     /// `source` is of the picture, or of no kind when `codestream` is what the
     /// input has.
     pub(super) fn new(path: &Path, codestream: Vec<u8>, source: Source) -> Result<Self, String> {
-        let cannot = |error: String| format!("cannot read {}: {error}", path.display());
-        let metadata = inspect(&codestream, &InspectOptions::default())
-            .map_err(|error| cannot(error.to_string()))?;
-        let image = metadata
-            .image
-            .ok_or_else(|| cannot("it does not say how large its picture is".to_owned()))?;
+        let (image, stages) = inspected(path, &codestream)?;
+        let formats = match stages {
+            false => None,
+            true => {
+                let components =
+                    decode_partial_component_info(&codestream, &PartialDecodeOptions::default())
+                        .map_err(|error| cannot_read(path, error))?;
+                let components = components.iter().map(|one| {
+                    let format = &one.sample_format;
+                    JpxSampleFormat::new(format.bits_per_sample, format.signed)
+                });
+                Some(components.collect::<Vec<_>>())
+            }
+        };
+        let components = formats.as_ref().map(|formats| formats.len());
         Ok(Self {
             path: path.to_owned(),
             codestream,
             source,
             width: image.width,
             height: image.height,
-            components: image.components,
+            components: components
+                .and_then(|count| u16::try_from(count).ok())
+                .unwrap_or(image.components),
+            formats,
         })
     }
 
     /// The channels of a layer of this alone.
     fn channels(&self) -> usize {
-        match &self.source.palette {
-            Some(palette) => palette.columns.len(),
-            None => self.components.into(),
-        }
+        self.source.channels(self.components.into())
     }
 }
 
 /// Whether `bytes` begin a raw codestream.
 pub(super) fn is_codestream(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xff, 0x4f, 0xff, 0x51])
+}
+
+fn cannot_read(path: &Path, error: impl std::fmt::Display) -> String {
+    format!("cannot read {}: {error}", path.display())
+}
+
+/// What the codestream of an input says of its picture.
+pub(super) fn image(path: &Path, codestream: &[u8]) -> Result<ImageInfo, String> {
+    inspected(path, codestream).map(|(image, _)| image)
+}
+
+/// As [`image`], and whether component stages of Part 2 make its components.
+fn inspected(path: &Path, codestream: &[u8]) -> Result<(ImageInfo, bool), String> {
+    let metadata = inspect(codestream, &InspectOptions::default())
+        .map_err(|error| cannot_read(path, error))?;
+    let image = metadata
+        .image
+        .ok_or_else(|| cannot_read(path, "it does not say how large its picture is"))?;
+    let part2 = metadata.codestream.and_then(|codestream| codestream.part2);
+    let stages = part2.is_some_and(|part2| part2.reconstructed_components.is_some());
+    Ok((image, stages))
 }
 
 impl JpxOptions {
@@ -331,7 +366,8 @@ impl JpxOptions {
         // Each codestream, with its header and the columns of a palette.
         for input in inputs {
             let palette = input.source.palette.as_ref();
-            entries.take(2 + palette.map_or(0, |palette| 2 * palette.columns.len()))?;
+            let formats = input.formats.as_ref().map_or(0, Vec::len);
+            entries.take(2 + formats + palette.map_or(0, |palette| 2 * palette.columns.len()))?;
         }
         let own = codestreams.iter().enumerate().map(|(index, numbers)| {
             let file = self.file(index, every);
@@ -344,10 +380,12 @@ impl JpxOptions {
         for (index, (file, numbers)) in own.iter().zip(&codestreams).enumerate() {
             let first = &inputs[usize::from(numbers[0])];
             let contents = file.files().map(|path| files[path].as_slice());
-            let mut described_layer = file
+            let of = format!("layer {index}, of {}", first.path.display());
+            let description = file
                 .describe(&first.source, contents)
-                .and_then(|description| Layer::new(&description))
-                .map_err(|error| format!("layer {index}, of {}: {error}", first.path.display()))?;
+                .map_err(|error| format!("{of}: {error}"))?;
+            let mut described_layer =
+                Layer::new(&description).map_err(|error| format!("{of}: {error}"))?;
             let mut all = numbers.iter().map(|number| &inputs[usize::from(*number)]);
             let opacity = all.find(|input| input.source.opacity);
             if let Some(input) = opacity.filter(|_| numbers.len() > 1 && !file.has_channels()) {
@@ -360,16 +398,9 @@ impl JpxOptions {
                 .iter()
                 .map(|number| inputs[usize::from(*number)].channels())
                 .sum();
-            // Without a definition, each channel is a colour, and a reader
-            // cannot show one that the colourspace does not have.
-            let colors = described_layer.colors.unwrap_or(usize::MAX);
-            if described_layer.channels.is_none() && described_layer.count > colors {
-                return Err(format!(
-                    "layer {index}, of {}, has {} channels, and its colourspace has {colors}; name another with --color, or say with --channels what each channel is",
-                    first.path.display(),
-                    described_layer.count
-                ));
-            }
+            description
+                .check_channels(described_layer.count)
+                .map_err(|error| format!("{of}, {error}"))?;
             described.push(described_layer);
         }
 
@@ -387,7 +418,7 @@ impl JpxOptions {
         let common = common.filter(|_| described.iter().all(|layer| layer.resolution.is_some()));
         contents.default_layer_header.resolution = common;
 
-        let palettes: Vec<_> = inputs.iter().map(palette).collect();
+        let palettes: Vec<_> = inputs.iter().map(header).collect();
         if palettes.iter().all(|palette| *palette == palettes[0]) {
             contents.default_codestream_header = palettes[0].clone();
         } else {
@@ -564,8 +595,6 @@ struct Layer<'a> {
     resolution: Option<JpxResolution>,
     /// How many channels it has.
     count: usize,
-    /// How many colours it has, where the name of its colourspace says so.
-    colors: Option<usize>,
 }
 
 impl<'a> Layer<'a> {
@@ -593,11 +622,6 @@ impl<'a> Layer<'a> {
             channels: (!channels.is_empty()).then_some(channels),
             resolution,
             count: 0,
-            colors: match description.color {
-                FileColor::Grayscale => Some(1),
-                FileColor::Srgb | FileColor::Sycc => Some(3),
-                _ => None,
-            },
         })
     }
 }
@@ -631,9 +655,17 @@ fn grid(one: GridResolution) -> JpxGridResolution {
 }
 
 /// The palette of a picture that keeps one, and the channels that are made
-/// from it.
-fn palette(input: &Input) -> JpxCodestreamHeader<'static> {
+/// from it. The library finds the rest, unless stages of Part 2 make the
+/// components.
+fn header(input: &Input) -> JpxCodestreamHeader<'static> {
     let mut header = JpxCodestreamHeader::default();
+    if let Some(formats) = &input.formats {
+        let alike = formats.iter().all(|one| *one == formats[0]);
+        let format = alike.then(|| formats[0]);
+        let (width, height, components) = (input.width, input.height, input.components);
+        header.image = Some(JpxImageHeader::new(width, height, components, format));
+        header.component_formats = (!alike).then(|| formats.clone());
+    }
     if let Some(palette) = &input.source.palette {
         let columns = palette.columns.iter();
         let columns = columns.map(|one| JpxSampleFormat::new(one.bits_per_sample, one.signed));

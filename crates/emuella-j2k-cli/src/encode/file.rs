@@ -1,5 +1,5 @@
-//! What a JP2 or JPH file, or a layer of a JPX file, says of its picture besides
-//! the codestream.
+//! What a JP2 or JPH file, a layer of a JPX file or the frames of a Motion JPEG
+//! 2000 file say of their picture besides the codestream.
 
 use super::values::{choice, list};
 use crate::arguments::{Arguments, number, set};
@@ -7,7 +7,8 @@ use crate::read_input;
 use crate::source::{Kind, Source, Space};
 use emuella_j2k_core::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
-    FileFormat, FileMetadata, FilePalette, FileWriteOptions, GridResolution, ResolutionInfo,
+    FileFormat, FileMetadata, FilePalette, FileWriteOptions, GridResolution, Mj2VideoOptions,
+    ResolutionInfo,
 };
 use std::path::{Path, PathBuf};
 
@@ -131,7 +132,7 @@ impl FileOptions {
     pub(super) fn check(&self, raw: bool) -> Result<(), String> {
         if let (true, Some(name)) = (raw, &self.first) {
             return Err(format!(
-                "{name} is for JP2, JPH and JPX files, and OUTPUT is a raw codestream"
+                "{name} is for JP2, JPH, JPX and Motion JPEG 2000 files, and OUTPUT is a raw codestream"
             ));
         }
         let profile = matches!(self.color, None | Some(Color::Icc | Color::AnyIcc));
@@ -139,6 +140,18 @@ impl FileOptions {
             return Err("--icc-profile goes with --color icc or any-icc".to_owned());
         }
         Ok(())
+    }
+
+    /// Refuse metadata, which a Motion JPEG 2000 file is not given here.
+    pub(super) fn check_movie(&self) -> Result<(), String> {
+        let name = match self.metadata.first() {
+            None => return Ok(()),
+            Some(Metadata::Xml(_)) => "--xml",
+            Some(Metadata::Uuid(..)) => "--uuid",
+            Some(Metadata::UuidInfo(..)) => "--uuid-info",
+            Some(Metadata::IntellectualProperty(_)) => "--intellectual-property",
+        };
+        Err(format!("{name} is not for Motion JPEG 2000 files"))
     }
 
     /// The files that the options name.
@@ -332,6 +345,66 @@ impl Description<'_> {
             options = options.with_resolution(resolution);
         }
         options
+    }
+
+    /// The description of a track of frames, in units of which `timescale` are
+    /// a second.
+    pub(super) fn track(&self, timescale: u32) -> Mj2VideoOptions<'_> {
+        let mut options = Mj2VideoOptions::new(timescale, self.color).with_channels(&self.channels);
+        if let Some(palette) = self.palette {
+            options = options.with_palette(palette);
+        }
+        if let Some(resolution) = self.resolution {
+            options = options.with_resolution(resolution);
+        }
+        options
+    }
+
+    /// Refuse a picture of `count` channels that has more than its colourspace
+    /// has colours, unless something says what they are: each would be a colour,
+    /// and a reader cannot show one that the colourspace does not have.
+    pub(super) fn check_channels(&self, count: usize) -> Result<(), String> {
+        let colors = match self.color {
+            FileColor::Grayscale => 1,
+            FileColor::Srgb | FileColor::Sycc => 3,
+            FileColor::RestrictedIccProfile(profile) | FileColor::AnyIccProfile(profile) => {
+                match profile_colors(profile) {
+                    Some(colors) => colors,
+                    // The library, or a reader, says what is wrong with it.
+                    None => return Ok(()),
+                }
+            }
+            // The others do not say how many they have.
+            _ => return Ok(()),
+        };
+        if self.channels.is_empty() && count > colors {
+            return Err(format!(
+                "has {count} channels, and its colourspace has {colors}; name another with --color, or say with --channels what each channel is"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether another picture has the same colours, palette and channels.
+    pub(super) fn is_like(&self, other: &Description<'_>) -> bool {
+        (self.color, self.palette, &self.channels) == (other.color, other.palette, &other.channels)
+    }
+}
+
+/// How many colours the data colour space in the header of an ICC profile has,
+/// if it is one that the specification of profiles names.
+fn profile_colors(profile: &[u8]) -> Option<usize> {
+    match profile.get(16..20)? {
+        b"GRAY" => Some(1),
+        b"CMYK" => Some(4),
+        b"XYZ " | b"Lab " | b"Luv " | b"YCbr" | b"Yxy " | b"RGB " | b"HSV " | b"HLS " | b"CMY " => {
+            Some(3)
+        }
+        [digit, b'C', b'L', b'R'] => char::from(*digit)
+            .to_digit(16)
+            .filter(|count| *count > 1 && !digit.is_ascii_lowercase())
+            .map(|count| count as usize),
+        _ => None,
     }
 }
 

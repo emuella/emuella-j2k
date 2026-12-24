@@ -172,11 +172,28 @@ impl StreamOptions {
         }
     }
 
+    /// Take the frame rate for a movie, which leaves it to a profile as well.
+    pub(super) fn movie_rate(&mut self) -> Result<(u32, u32), String> {
+        let rate = match self.cinema {
+            Some(_) => self.frame_rate,
+            None => self.frame_rate.take(),
+        };
+        match rate {
+            None => Err("a Motion JPEG 2000 file needs a --frame-rate".to_owned()),
+            Some((0, _) | (_, 0)) => {
+                Err("--frame-rate: neither number of a movie's rate is 0".to_owned())
+            }
+            Some(rate) => Ok(rate),
+        }
+    }
+
     /// Refuse options that need another.
     pub(super) fn check(&self) -> Result<(), String> {
         match (self.cinema, self.frame_rate) {
             (Some(_), None) => Err("--profile needs a --frame-rate".to_owned()),
-            (None, Some(_)) => Err("--frame-rate is for a --profile".to_owned()),
+            (None, Some(_)) => {
+                Err("--frame-rate is for a --profile or a Motion JPEG 2000 file".to_owned())
+            }
             _ => Ok(()),
         }
     }

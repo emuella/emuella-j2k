@@ -7,41 +7,12 @@ use emuella_j2k::{
     JpxInstructionSet, JpxMetadata, JpxMetadataBox, JpxMetadataPlace, JpxOpacity, JpxPalette,
     JpxPixelFormat, JpxRegistration, JpxRule, JpxSampleFormat,
 };
-use js_sys::{Array, BigInt};
+use js_sys::BigInt;
 use wasm_bindgen::prelude::*;
 
-use crate::description::{grid as grid_object, object};
+use crate::description::{code, grid as grid_object, list, object, optional, or_null};
 use crate::errors::{internal, invalid, number};
 use crate::output::bytes;
-
-/// Each of `items` as `describe` has it.
-fn list<T>(
-    items: impl IntoIterator<Item = T>,
-    describe: impl Fn(T) -> Result<JsValue, JsValue>,
-) -> Result<JsValue, JsValue> {
-    let list = Array::new();
-    for item in items {
-        list.push(&describe(item)?);
-    }
-    Ok(list.into())
-}
-
-fn or_null<T>(
-    value: Option<T>,
-    describe: impl FnOnce(T) -> Result<JsValue, JsValue>,
-) -> Result<JsValue, JsValue> {
-    value.map_or(Ok(JsValue::NULL), describe)
-}
-
-/// `null`, or a value that is a number, a string or a boolean.
-fn optional<T: Into<JsValue>>(value: Option<T>) -> JsValue {
-    value.map_or(JsValue::NULL, Into::into)
-}
-
-/// The four bytes of a brand or a type, a character each.
-fn code(code: [u8; 4]) -> JsValue {
-    JsValue::from_str(&code.map(char::from).iter().collect::<String>())
-}
 
 fn pair([first, second]: [&str; 2], (one, other): (u32, u32)) -> JsValue {
     object(&[(first, one.into()), (second, other.into())])

@@ -61,7 +61,7 @@ macro_rules! json_from_integer {
         })*
     };
 }
-json_from_integer!(u8, i8, u16, u32, u64);
+json_from_integer!(u8, i8, u16, i16, u32, i32, u64);
 
 impl From<bool> for Json {
     fn from(value: bool) -> Self {
