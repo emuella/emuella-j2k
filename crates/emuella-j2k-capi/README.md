@@ -367,7 +367,7 @@ the repository records of
 `struct_size` is also the distance from one component to the next, so every
 element of the array must have the size of the first. A caller built with an
 earlier header gives the smaller sizes of that header, and has no region and no
-profile.
+profile. The extensions of Part 2 cannot be chosen from C yet.
 
 `emuella_j2k_encode_requirements` takes the same image, options and markers, and
 reports the samples, code-blocks and working memory of the encode. It does not

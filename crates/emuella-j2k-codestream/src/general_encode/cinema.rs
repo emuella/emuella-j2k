@@ -362,6 +362,12 @@ fn check_markers(
             "a cinema profile needs the lengths of the tile-parts",
         ));
     }
+    if markers.part2.is_used() {
+        return Err(invalid(
+            "part2",
+            "a cinema profile has no extension of Part 2",
+        ));
+    }
     if markers.quality_layers.checked()?.count() != 1 {
         return Err(invalid(
             "quality_layers",

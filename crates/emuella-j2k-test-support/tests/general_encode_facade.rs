@@ -5,14 +5,17 @@
 use std::sync::atomic::AtomicBool;
 
 use emuella_j2k::{
-    ColorModel, ComponentLayout, DecodeMode, DecodeOptions, GeneralEncodeBlockCoder,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
+    ColorModel, ComponentLayout, DecodeMode, DecodeOptions, FileColor, FileFormat,
+    FileWriteOptions, GeneralEncodeBlockCoder, GeneralEncodeComment, GeneralEncodeComponent,
+    GeneralEncodeControl, GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeFrameRate,
     GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
-    GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts, GeneralEncodeVolume,
-    ImageData, ImageInfo, ImageView, J2kError, Plane, ProgressionOrder, SampleEndian, SampleFormat,
-    decode, encode_general, encode_general_into, encode_general_with, general_encode_components,
-    general_encode_requirements,
+    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
+    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
+    GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeStep, GeneralEncodeTileParts,
+    GeneralEncodeVolume, ImageData, ImageInfo, ImageView, InspectOptions, J2kError, Part2Extension,
+    Plane, ProgressionOrder, SampleEndian, SampleFormat, decode, encode_general,
+    encode_general_file, encode_general_file_into, encode_general_into, encode_general_with,
+    general_encode_components, general_encode_requirements, inspect, wrap_codestream,
 };
 
 /// Large enough for several threads at one component's transform and blocks.
@@ -649,4 +652,188 @@ fn failures_keep_their_kind() {
             maximum: 65_535
         })
     );
+}
+
+const LEVEL: GeneralEncodeStep = match GeneralEncodeStep::new(9, 0) {
+    Ok(step) => step,
+    Err(_) => panic!("the step is in range"),
+};
+
+/// The inspector names each extension that the encoder writes, no more, and
+/// both kinds of code-block decode.
+#[test]
+fn part_2_extensions_are_declared_as_they_are_used() {
+    let plane = texture(32, 32, 5);
+    let component = GeneralEncodeComponent::new(12, false, &plane, 64)
+        .with_quantization(GeneralEncodeQuantization::ScalarDerived(LEVEL));
+    let components = [component];
+    let image = GeneralEncodeImage::new(32, 32, &components);
+    let adjusted =
+        [GeneralEncodePart2Component::default()
+            .with_deadzone(GeneralEncodeDeadzone::Derived(8000))];
+    let bent = [GeneralEncodePart2Component::default().with_point_transform(
+        GeneralEncodePointTransform::Table(GeneralEncodePointTable::new(4, &[0, 9, 15], 10)),
+    )];
+    let trellis = [GeneralEncodePart2Component::default().with_trellis(true)];
+    let none = GeneralEncodePart2::default();
+    for (part2, expected) in [
+        (
+            none.with_components(&trellis),
+            Part2Extension::TrellisCodedQuantisation,
+        ),
+        (
+            none.with_dc_offsets(GeneralEncodeDcOffsets::Unsigned8(&[9])),
+            Part2Extension::VariableDcOffset,
+        ),
+        (
+            none.with_components(&adjusted),
+            Part2Extension::VariableScalarQuantisation,
+        ),
+        (
+            none.with_components(&bent),
+            Part2Extension::NonLinearPointTransform,
+        ),
+    ] {
+        for coder in [
+            GeneralEncodeBlockCoder::Classic,
+            GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Refinement),
+        ] {
+            let options = GeneralEncodeOptions::default().with_block_coder(coder);
+            let markers = GeneralEncodeMarkers::default().with_part2(part2);
+            let codestream =
+                encode_general_with(&image, &options, &markers, &Default::default()).unwrap();
+            let info = inspect(&codestream, &InspectOptions::default()).unwrap();
+            let found = info.codestream.unwrap().part2.unwrap();
+            assert_eq!(found.declared, [expected]);
+            assert_eq!(found.used, [expected]);
+            assert_eq!(decoded(&codestream).len(), 1);
+        }
+    }
+}
+
+/// No file of Part 1 or 15 takes an extension, and targets take only offsets.
+#[test]
+fn part_2_is_refused_where_it_has_no_place() {
+    let refused = |result: Result<(), J2kError>, name| match result {
+        Err(J2kError::InvalidParameter { parameter, .. }) => assert_eq!(parameter, name),
+        other => panic!("{other:?}"),
+    };
+    let plane = texture(32, 32, 5);
+    let component = GeneralEncodeComponent::new(12, false, &plane, 64)
+        .with_quantization(GeneralEncodeQuantization::ScalarDerived(LEVEL));
+    let components = [component];
+    let image = GeneralEncodeImage::new(32, 32, &components);
+    let options = GeneralEncodeOptions::default();
+    let none = GeneralEncodeMarkers::default();
+    let offsets = GeneralEncodeDcOffsets::Signed16(&[700]);
+    let shifted = none.with_part2(GeneralEncodePart2::default().with_dc_offsets(offsets));
+    let control = GeneralEncodeControl::default();
+    for (format, options) in [
+        (FileFormat::Jp2, options),
+        (
+            FileFormat::Jph,
+            options.with_block_coder(GeneralEncodeBlockCoder::HighThroughput(
+                GeneralEncodeHtPasses::Cleanup,
+            )),
+        ),
+    ] {
+        let file = FileWriteOptions::new(format, FileColor::Grayscale);
+        let mut output = vec![7];
+        assert!(encode_general_file(&image, &options, &none, &control, &file).is_ok());
+        refused(
+            encode_general_file_into(&image, &mut output, &options, &shifted, &control, &file),
+            "part2",
+        );
+        assert_eq!(output, [7]);
+        let codestream = encode_general_with(&image, &options, &shifted, &control).unwrap();
+        assert!(matches!(
+            wrap_codestream(&codestream, &file),
+            Err(J2kError::Unsupported { .. })
+        ));
+    }
+
+    let adjusted =
+        [GeneralEncodePart2Component::default()
+            .with_deadzone(GeneralEncodeDeadzone::Derived(8000))];
+    let adjusted = none.with_part2(GeneralEncodePart2::default().with_components(&adjusted));
+    for layers in [
+        GeneralEncodeLayers::Bytes(&[600]),
+        GeneralEncodeLayers::MillibitsPerSample(&[4000]),
+        GeneralEncodeLayers::PsnrMillidecibels(&[40_000]),
+    ] {
+        let adjusted = adjusted.with_quality_layers(layers);
+        refused(
+            encode_general_with(&image, &options, &adjusted, &control).map(drop),
+            "quality_layers",
+        );
+        let shifted = shifted.with_quality_layers(layers);
+        let codestream = encode_general_with(&image, &options, &shifted, &control).unwrap();
+        let found = decoded(&codestream).remove(0);
+        if let GeneralEncodeLayers::PsnrMillidecibels(_) = layers {
+            let squares: f64 = plane
+                .chunks(2)
+                .zip(found.chunks(2))
+                .map(|(before, after)| {
+                    let [before, after] = [before, after]
+                        .map(|bytes| f64::from(u16::from_le_bytes([bytes[0], bytes[1]])));
+                    (before - after).powi(2)
+                })
+                .sum();
+            let ratio = 10.0 * (4095.0_f64.powi(2) * 1024.0 / squares).log10();
+            assert!(ratio > 39.9, "{ratio}");
+        } else {
+            assert!(codestream.len() <= 600);
+        }
+    }
+}
+
+/// The table that a point transform makes is part of what a limit counts, and
+/// no sample outside its depth or stop goes unseen.
+#[test]
+fn point_transforms_keep_to_limits_and_stop() {
+    let mut planes = planes(WIDTH, HEIGHT);
+    let curve = [0, 40, 255];
+    let own = [GeneralEncodePart2Component::default().with_point_transform(
+        GeneralEncodePointTransform::Table(GeneralEncodePointTable::new(8, &curve, 11)),
+    ); 3];
+    let markers = GeneralEncodeMarkers::default()
+        .with_part2(GeneralEncodePart2::default().with_components(&own));
+    let options = GeneralEncodeOptions::default();
+    let requirements = |markers| {
+        let components = components(&planes, WIDTH);
+        let image = GeneralEncodeImage::new(WIDTH as u32, HEIGHT as u32, &components);
+        general_encode_requirements(&image, &options, &markers).unwrap()
+    };
+    let needed = requirements(markers).working_bytes;
+    // Four bytes for each of 2^12 samples.
+    let plain = requirements(GeneralEncodeMarkers::default()).working_bytes;
+    assert_eq!(needed, plain + (4 << 12));
+
+    let encode = |planes: &[Vec<u8>], control: &GeneralEncodeControl<'_>| {
+        let components = components(planes, WIDTH);
+        let image = GeneralEncodeImage::new(WIDTH as u32, HEIGHT as u32, &components);
+        encode_general_with(&image, &options, &markers, control)
+    };
+    let control = GeneralEncodeControl::default();
+    let limited = control.with_max_working_bytes(needed - 1);
+    assert!(matches!(
+        encode(&planes, &limited),
+        Err(J2kError::LimitExceeded { .. })
+    ));
+    let stop = AtomicBool::new(true);
+    assert_eq!(
+        encode(&planes, &control.with_stop(&stop)),
+        Err(J2kError::Cancelled)
+    );
+    let place = 2 * (WIDTH * 7 + 30);
+    planes[1][place + 1] = 0x10;
+    assert!(matches!(
+        encode(&planes, &control),
+        Err(J2kError::SampleOutOfRange {
+            component: 1,
+            x: 30,
+            y: 7,
+            ..
+        })
+    ));
 }

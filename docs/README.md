@@ -47,6 +47,9 @@ requests remain bounded while the project prepares its first release.
   which the arithmetic coding bypass starts.
 - [Part 2 visual masking](part2-visual-masking.md) does the same for the
   expansion of coefficients by their neighbourhood.
+- [Part 2 encoding](part2-encoding.md) gives the model by which the general encoder
+  writes extensions of ISO/IEC 15444-2, those that it writes now, and what it
+  refuses beside them.
 - [General encoding](general-encode.md) records the design, public API, limits
   and staging of the construct-based encoder.
 - [Writing JP2 and JPH files](file-writing.md) describes the boxes written round
@@ -65,8 +68,8 @@ requests remain bounded while the project prepares its first release.
   it becomes sRGB.
 - [JPIP](jpip.md) describes how regions of an image are to be served and fetched
   over a network, which package owns which part, what exists so far, every
-  request field that is used, ignored or refused, the limits, and the readings
-  chosen.
+  request field that is used, ignored or refused, how a client makes a codestream
+  or a file of what it has received, the limits, and the readings chosen.
 - [Native planes](native-planes.md), [JP2 mapped presentation](jp2-presentation.md)
   and [Part 1 precision](part1-precision.md) explain sample and presentation
   behaviour.

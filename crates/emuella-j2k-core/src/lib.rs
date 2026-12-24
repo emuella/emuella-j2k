@@ -27,6 +27,7 @@ use core::sync::atomic::AtomicBool;
 use emuella_j2k_codestream as codestream;
 use emuella_j2k_container as container;
 mod coding_info;
+mod data_bins;
 mod file_writer;
 mod general_encode;
 mod general_presentation;
@@ -47,6 +48,11 @@ mod source_file;
 pub use coding_info::{
     CodingInfo, ComponentCodingInfo, FileColorInfo, inspect_coding, inspect_color_code_points,
     inspect_file_color,
+};
+pub use data_bins::{
+    DataBin, DataBinAmount, DataBinBoxAmount, DataBinBoxes, DataBinForm, DataBinIndex,
+    DataBinRebuild, DataBinRebuildLimits, DataBinStep, DataBinTiles, DataBinWindow, HeldDataBin,
+    PrecinctPlace, RebuiltImage, TileBins, WindowPlan, rebuild_codestream, rebuild_file,
 };
 pub use emuella_j2k_codestream::ProgressionOrder;
 pub use emuella_j2k_container::jpx::write::{
@@ -75,9 +81,11 @@ pub use file_writer::{
 };
 pub use general_encode::{
     GeneralEncodeBlockCoder, GeneralEncodeCodeBlockStyle, GeneralEncodeCoding,
-    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeFrameRate,
-    GeneralEncodeHtPasses, GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers,
-    GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodeProfile,
+    GeneralEncodeComment, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeDcOffsets,
+    GeneralEncodeDeadzone, GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses,
+    GeneralEncodeImage, GeneralEncodeLayers, GeneralEncodeMarkers, GeneralEncodeOptions,
+    GeneralEncodePacketHeaders, GeneralEncodePart2, GeneralEncodePart2Component,
+    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeProfile,
     GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements, GeneralEncodeStep,
     GeneralEncodeStepError, GeneralEncodeTileParts, GeneralEncodeTileProgression,
     GeneralEncodeVolume, encode_general, encode_general_into, encode_general_with,
@@ -16078,8 +16086,8 @@ pub enum J2kError {
     },
     /// The request exceeds a caller-selected budget: of [`DecodeLimits`],
     /// reported before decode work or output allocation begins, or of
-    /// [`GeneralEncodeControl`], [`FileMetadataLimits`], [`JpxLimits`] or
-    /// [`JpxFrameLimits`]. The general encoder also reports the counts above its
+    /// [`GeneralEncodeControl`], [`FileMetadataLimits`], [`JpxLimits`],
+    /// [`JpxFrameLimits`] or [`DataBinRebuildLimits`]. The general encoder also reports the counts above its
     /// own bounds, such as those of tiles, in this way, and a finished
     /// codestream above the bytes that a cinema [`GeneralEncodeProfile`] lets a
     /// frame or one component have.
