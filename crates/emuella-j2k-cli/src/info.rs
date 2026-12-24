@@ -5,11 +5,11 @@ use crate::json::Json;
 use crate::{jpx, mj2, print_text, read_input};
 use emuella_j2k_core::{
     CodestreamKind, CodingInfo, ColorModel, ComponentInfo, ComponentLayout, DecodeMode,
-    DecodeOptions, FileColorInfo, FileMetadata, FileMetadataBox, FileMetadataLimits,
-    FileMetadataPlace, GridResolution, IccRenderingIntent, InputFormat, InspectOptions, J2kError,
-    Metadata, PartialDecodeOptions, ProgressionOrder, SampleFormat, WaveletTransform,
-    decode_partial_component_info, decode_shape, inspect, inspect_coding, inspect_file_color,
-    read_file_metadata,
+    DecodeOptions, FileColorInfo, FileIccProfile, FileMetadata, FileMetadataBox,
+    FileMetadataLimits, FileMetadataPlace, GridResolution, IccRenderingIntent, InputFormat,
+    InspectOptions, J2kError, Metadata, PartialDecodeOptions, ProgressionOrder, SampleFormat,
+    WaveletTransform, decode_partial_component_info, decode_shape, inspect, inspect_coding,
+    inspect_file_color, read_file_icc_profiles, read_file_metadata,
 };
 use std::ffi::OsString;
 use std::fmt::{self, Write};
@@ -182,6 +182,8 @@ pub(crate) struct Description<'a> {
     /// The metadata boxes, or why they are not readable. A raw codestream has
     /// none.
     boxes: Result<Vec<FileMetadataBox<'a>>, J2kError>,
+    /// The same of the ICC profiles.
+    profiles: Result<Vec<FileIccProfile<'a>>, J2kError>,
 }
 
 impl<'a> Description<'a> {
@@ -198,10 +200,14 @@ impl<'a> Description<'a> {
                 .collect(),
             None => decodes.components.clone().unwrap_or_default(),
         };
-        let boxes = if metadata.container.is_some() {
-            read_file_metadata(bytes, &FileMetadataLimits::default())
+        let (boxes, profiles) = if metadata.container.is_some() {
+            let limits = FileMetadataLimits::default();
+            (
+                read_file_metadata(bytes, &limits),
+                read_file_icc_profiles(bytes, &limits),
+            )
         } else {
-            Ok(Vec::new())
+            (Ok(Vec::new()), Ok(Vec::new()))
         };
         Ok(Self {
             bytes: bytes.len(),
@@ -211,14 +217,25 @@ impl<'a> Description<'a> {
             coding,
             components,
             boxes,
+            profiles,
         })
     }
 
     pub(crate) fn json(&self) -> Json {
-        let (boxes, boxes_error) = match &self.boxes {
-            Ok(boxes) => (Json::Array(boxes.iter().map(box_json).collect()), None),
-            Err(error) => (Json::Null, Some(error.to_string())),
-        };
+        fn listed<T>(items: &Result<Vec<T>, J2kError>, json: impl Fn(&T) -> Json) -> [Json; 2] {
+            match items {
+                Ok(items) => [Json::Array(items.iter().map(json).collect()), Json::Null],
+                Err(error) => [Json::Null, Json::string(error.to_string())],
+            }
+        }
+        let [boxes, boxes_error] = listed(&self.boxes, box_json);
+        let [profiles, profiles_error] = listed(&self.profiles, |found| {
+            Json::Object(vec![
+                ("specification", Json::count(found.specification)),
+                ("method", method_name(found).into()),
+                ("bytes", Json::count(found.profile.len())),
+            ])
+        });
         Json::Object(vec![
             ("format", format_name(self.metadata.format).into()),
             ("bytes", Json::count(self.bytes)),
@@ -238,7 +255,9 @@ impl<'a> Description<'a> {
             ("codestream", self.codestream_json()),
             ("container", self.container_json()),
             ("metadata", boxes),
-            ("metadata_error", Json::or_null(boxes_error, Json::string)),
+            ("metadata_error", boxes_error),
+            ("icc_profiles", profiles),
+            ("icc_profiles_error", profiles_error),
         ])
     }
 
@@ -412,6 +431,17 @@ impl<'a> Description<'a> {
                 }
             }
             Err(error) => text.line("Metadata", format_args!("not readable: {error}")),
+        }
+        match &self.profiles {
+            Ok(profiles) => {
+                for found in profiles {
+                    text.line(
+                        &format!("ICC profile {}", found.specification),
+                        format_args!("{}, {} bytes", method_name(found), found.profile.len()),
+                    );
+                }
+            }
+            Err(error) => text.line("ICC profile", format_args!("not readable: {error}")),
         }
         text.0
     }
@@ -719,6 +749,15 @@ fn transform_name(transform: WaveletTransform) -> &'static str {
         WaveletTransform::Reversible53 => "reversible_5_3",
         WaveletTransform::Irreversible97 => "irreversible_9_7",
         _ => "unknown",
+    }
+}
+
+/// The method of the box that holds a profile, by the names that a JPX file's has.
+fn method_name(found: &FileIccProfile<'_>) -> &'static str {
+    if found.restricted {
+        "restricted_icc"
+    } else {
+        "any_icc"
     }
 }
 

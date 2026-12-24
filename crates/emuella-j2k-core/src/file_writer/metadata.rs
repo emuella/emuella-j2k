@@ -1,4 +1,4 @@
-//! Reading back the metadata boxes that the writer writes.
+//! Reading back the metadata boxes and ICC profiles that the writer writes.
 
 use crate::*;
 use alloc::vec::Vec;
@@ -50,13 +50,65 @@ pub fn read_file_metadata<'a>(
     input: &'a [u8],
     limits: &FileMetadataLimits,
 ) -> Result<Vec<FileMetadataBox<'a>>> {
+    require_boxes(input, "a raw codestream has no boxes to read metadata from")?;
+    container::read_file_metadata(input, limits).map_err(refusal)
+}
+
+/// Read the ICC profiles in the Colour Specification boxes of a JP2 or JPH file,
+/// in the order that the file has them.
+///
+/// Every profile borrows from `input`, as the file has it. None is parsed, so one
+/// that is damaged, or that no rendering takes, is returned too. The list is empty
+/// for a file whose colour is not given by a profile. [`FileMetadataLimits`] bounds
+/// the boxes that have a profile, and the bytes of their contents. The first Colour
+/// Specification box says what the colour is, and is the one that
+/// [`inspect_file_color`] describes.
+///
+/// ```
+/// use emuella_j2k_core::{FileMetadataLimits, read_file_icc_profiles};
+///
+/// # let component = emuella_j2k_core::GeneralEncodeComponent::new(8, false, &[1, 2, 3, 4], 2);
+/// # let image =
+/// #     emuella_j2k_core::GeneralEncodeImage::new(2, 2, core::slice::from_ref(&component));
+/// # let codestream = emuella_j2k_core::encode_general(&image, &Default::default())?;
+/// # let grey = emuella_j2k_core::FileWriteOptions::new(
+/// #     emuella_j2k_core::FileFormat::Jp2,
+/// #     emuella_j2k_core::FileColor::Grayscale,
+/// # );
+/// # let file = emuella_j2k_core::wrap_codestream(&codestream, &grey)?;
+/// for found in read_file_icc_profiles(&file, &FileMetadataLimits::default())? {
+///     println!("box {}: {} bytes", found.specification, found.profile.len());
+/// }
+/// # Ok::<(), emuella_j2k_core::J2kError>(())
+/// ```
+///
+/// # Errors
+/// [`J2kError::LimitExceeded`], naming the field of [`FileMetadataLimits`],
+/// before more is stored than that admits. [`J2kError::Unsupported`] for a raw
+/// codestream, which has no boxes, and for a file of the JPEG 2000 family whose
+/// File Type box names neither JP2 nor JPH: [`read_jpx`] gives the profiles of a
+/// JPX file. [`J2kError::TruncatedInput`] or [`J2kError::InvalidInput`] for a file
+/// whose boxes [`inspect`] would refuse, as [`read_file_metadata`] tells them apart.
+pub fn read_file_icc_profiles<'a>(
+    input: &'a [u8],
+    limits: &FileMetadataLimits,
+) -> Result<Vec<FileIccProfile<'a>>> {
+    require_boxes(
+        input,
+        "a raw codestream has no boxes to read ICC profiles from",
+    )?;
+    container::read_file_icc_profiles(input, limits).map_err(refusal)
+}
+
+fn require_boxes(input: &[u8], message: &'static str) -> Result<()> {
     if input.starts_with(&[0xff, 0x4f]) {
-        return Err(unsupported(
-            UnsupportedFeature::InputFormat,
-            "a raw codestream has no boxes to read metadata from",
-        ));
+        return Err(unsupported(UnsupportedFeature::InputFormat, message));
     }
-    container::read_file_metadata(input, limits).map_err(|error| match error {
+    Ok(())
+}
+
+fn refusal(error: container::FileMetadataError) -> J2kError {
+    match error {
         container::FileMetadataError::LimitExceeded {
             limit,
             requested,
@@ -68,7 +120,7 @@ pub fn read_file_metadata<'a>(
         },
         container::FileMetadataError::Container(error) => map_container_error(error),
         _ => J2kError::InternalInvariant {
-            message: "an unknown error of reading metadata boxes".into(),
+            message: "an unknown error of reading the boxes of a file".into(),
         },
-    })
+    }
 }

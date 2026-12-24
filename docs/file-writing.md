@@ -282,6 +282,30 @@ file with malformed metadata, as before: its image does not depend on it.
 where XML and UUID boxes have kinds of their own and the other two are unknown
 boxes with a label.
 
+### Reading ICC profiles
+
+`read_file_icc_profiles` returns the ICC profile of each Colour Specification box
+in the JP2 Header box of a JP2 or JPH file, in file order and borrowed from the
+file. `FileIccProfile::specification` is the number of the box among the Colour
+Specification boxes, from 0, counting those without a profile, and `restricted`
+says which of the two methods it has. `profile` is every byte of the box after its
+three fields. The first specification governs a file's colour, as
+`inspect_file_color` tells it, and the others are given too.
+
+A file without a profile gives an empty list. The profile is not parsed, so one
+that is damaged, or that no rendering takes, is given as the file has it. Damaged
+boxes are the errors that inspection gives, and a raw codestream, or a JPX file that
+is not a JP2 file too, is `J2kError::Unsupported`.
+
+`read_source_file_icc_profiles` does the same through a positioned source, and
+passes over the codestream and every box but the signature, File Type and JP2 Header
+boxes. Its result owns the bytes, and its `profiles` borrows them.
+
+`FileMetadataLimits` bounds both, and past it they fail with
+`J2kError::LimitExceeded`. In memory it counts the boxes that hold a profile, and the
+bytes of their contents. Over a source it counts what `read_source_file_metadata`
+counts, and the bytes are those of the three boxes that are read.
+
 ## What is refused
 
 A contradiction is `J2kError::InvalidParameter`, whose `parameter` is the

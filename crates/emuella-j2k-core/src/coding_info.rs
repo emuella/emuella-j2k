@@ -48,9 +48,9 @@ pub enum FileColorInfo {
     Sycc,
     /// Another enumerated colour space, by its number.
     OtherEnumerated(u32),
-    /// A restricted ICC profile.
+    /// A restricted ICC profile, whose bytes [`read_file_icc_profiles`] gives.
     RestrictedIccProfile,
-    /// Any ICC profile.
+    /// Any ICC profile, whose bytes [`read_file_icc_profiles`] gives.
     AnyIccProfile,
     /// Another colour specification method, by its number.
     /// [`inspect_color_code_points`] gives what method 5 holds.

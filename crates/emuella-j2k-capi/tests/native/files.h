@@ -25,6 +25,14 @@ ASSERT_OFFSET(EmuellaJ2kFileMetadataInfoV0, id_count, 24);
 ASSERT_OFFSET(EmuellaJ2kFileMetadataInfoV0, kind, 28);
 ASSERT_OFFSET(EmuellaJ2kFileMetadataInfoV0, place, 29);
 ASSERT_OFFSET(EmuellaJ2kFileMetadataInfoV0, reserved_bytes, 30);
+ASSERT_LAYOUT(EmuellaJ2kFileIccProfileInfoV0, 32, 8);
+ASSERT_OFFSET(EmuellaJ2kFileIccProfileInfoV0, struct_size, 0);
+ASSERT_OFFSET(EmuellaJ2kFileIccProfileInfoV0, abi_version, 8);
+ASSERT_OFFSET(EmuellaJ2kFileIccProfileInfoV0, reserved, 12);
+ASSERT_OFFSET(EmuellaJ2kFileIccProfileInfoV0, data_bytes, 16);
+ASSERT_OFFSET(EmuellaJ2kFileIccProfileInfoV0, specification, 24);
+ASSERT_OFFSET(EmuellaJ2kFileIccProfileInfoV0, color, 28);
+ASSERT_OFFSET(EmuellaJ2kFileIccProfileInfoV0, reserved_bytes, 29);
 
 struct FileSource {
   struct MultiSourceContext bytes;
@@ -320,6 +328,40 @@ static void test_files_metadata(const char *directory) {
   emuella_j2k_file_metadata_destroy(NULL);
 }
 
+/* The profile that the described file was written with comes back as it is. */
+static void test_files_icc_profiles(const char *directory) {
+  size_t length = 0, expected_length = 0;
+  uint8_t *bytes = general_read_file(directory, "described.jph", &length);
+  uint8_t *expected = general_read_file(directory, "described.icc", &expected_length);
+  struct FileSource context = {{bytes, length}, 0, NULL};
+  EmuellaJ2kSourceV0 source = file_source(&context);
+  EmuellaJ2kFileIccProfiles *profiles = NULL;
+  EmuellaJ2kError *error = NULL;
+  assert(emuella_j2k_file_icc_profiles_read(&source, NULL, &profiles, &error) ==
+         EMUELLA_J2K_STATUS_OK);
+  assert(profiles != NULL && error == NULL);
+  free(bytes);
+
+  size_t count = 0;
+  assert(emuella_j2k_file_icc_profiles_count(profiles, &count, NULL) == EMUELLA_J2K_STATUS_OK);
+  assert(count == 1);
+  EmuellaJ2kFileIccProfileInfoV0 info;
+  assert(emuella_j2k_file_icc_profiles_info(profiles, 0, &info, NULL) == EMUELLA_J2K_STATUS_OK);
+  assert(info.struct_size == sizeof(info) && info.specification == 0);
+  assert(info.color == EMUELLA_J2K_FILE_COLOR_ANY_ICC && info.data_bytes == expected_length);
+  uint8_t *data = (uint8_t *)malloc(info.data_bytes);
+  assert(data != NULL);
+  assert(emuella_j2k_file_icc_profiles_copy_data(profiles, 0, data, info.data_bytes - 1, NULL) ==
+         EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
+  assert(emuella_j2k_file_icc_profiles_copy_data(profiles, 0, data, info.data_bytes, NULL) ==
+         EMUELLA_J2K_STATUS_OK);
+  assert(memcmp(data, expected, expected_length) == 0);
+  free(data);
+  free(expected);
+  emuella_j2k_file_icc_profiles_destroy(profiles);
+  emuella_j2k_file_icc_profiles_destroy(NULL);
+}
+
 static void test_general_cancellation(const char *directory) {
   size_t length = 0;
   uint8_t *bytes = general_read_file(directory, "encode-gray.bin", &length);
@@ -350,5 +392,6 @@ static void test_files(const char *directory) {
   test_files_positioned(directory);
   test_files_without_storage();
   test_files_metadata(directory);
+  test_files_icc_profiles(directory);
   test_general_cancellation(directory);
 }

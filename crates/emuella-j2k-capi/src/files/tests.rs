@@ -11,7 +11,7 @@ use static_assertions::assert_impl_all;
 
 assert_impl_all!(FileMetadataState: Send, Sync);
 
-type Refusal = [u8; 2];
+pub(crate) type Refusal = [u8; 2];
 
 // SAFETY: the source must stay live and unchanged until the returned decoder
 // is destroyed.
@@ -100,7 +100,7 @@ fn icc(intent: u8, compensation: u8) -> EmuellaJ2kIccOptionsV0 {
     }
 }
 
-fn box_limits_of(max_bytes: u64, max_boxes: u32) -> EmuellaJ2kBoxLimitsV0 {
+pub(crate) fn box_limits_of(max_bytes: u64, max_boxes: u32) -> EmuellaJ2kBoxLimitsV0 {
     EmuellaJ2kBoxLimitsV0 {
         struct_size: size_of::<EmuellaJ2kBoxLimitsV0>(),
         abi_version: EMUELLA_J2K_ABI_VERSION,
@@ -516,7 +516,7 @@ fn truncated_and_damaged_files_fail_closed() {
 const METADATA_BYTES: usize = (8 + 4) + (8 + 16 + 5) + (8 + (8 + 2 + 32) + (8 + 4 + 25)) + (8 + 4);
 
 /// What `max_boxes` counts in [`described_file`].
-const LEAST_BOXES: u32 = 11;
+pub(crate) const LEAST_BOXES: u32 = 11;
 
 #[test]
 fn box_and_index_limits_hold() {

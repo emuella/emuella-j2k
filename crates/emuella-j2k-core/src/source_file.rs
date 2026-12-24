@@ -795,6 +795,55 @@ pub fn read_source_file_metadata(
     Ok(read)
 }
 
+/// The ICC profiles that [`read_source_file_icc_profiles`] read, with their
+/// bytes.
+pub struct SourceFileIccProfiles {
+    outline: FileOutline,
+    limits: FileMetadataLimits,
+}
+
+impl SourceFileIccProfiles {
+    /// The profiles, as [`read_file_icc_profiles`] gives them of the same file.
+    ///
+    /// # Errors
+    /// None that [`read_source_file_icc_profiles`] did not already return.
+    pub fn profiles(&self) -> Result<Vec<FileIccProfile<'_>>> {
+        read_file_icc_profiles(&self.outline.bytes, &self.limits)
+            .map_err(|error| self.outline.place(error))
+    }
+}
+
+/// [`read_file_icc_profiles`] over positioned reads, passing over the codestream
+/// and every other box that is not needed.
+///
+/// [`FileMetadataLimits`] counts what [`read_source_file_metadata`] counts, but
+/// for the contents of the metadata boxes at the top level of the file, which are
+/// passed over. So `max_bytes` bounds the contents of the signature, File Type and
+/// JP2 Header boxes together.
+///
+/// # Errors
+/// As for [`read_file_icc_profiles`], and [`J2kError::Source`] for a read that
+/// fails.
+pub fn read_source_file_icc_profiles(
+    source: &dyn CodestreamSource,
+    limits: &FileMetadataLimits,
+) -> Result<SourceFileIccProfiles> {
+    let outline = FileOutline::read(source, limits, |box_type| {
+        matches!(
+            box_type,
+            container::boxes::SIGNATURE
+                | container::boxes::FILE_TYPE
+                | container::boxes::JP2_HEADER
+        )
+    })?;
+    let read = SourceFileIccProfiles {
+        outline,
+        limits: *limits,
+    };
+    read.profiles()?;
+    Ok(read)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

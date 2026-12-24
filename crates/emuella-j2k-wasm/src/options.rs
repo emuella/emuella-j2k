@@ -6,7 +6,8 @@
 
 use emuella_j2k::{
     ComponentDomain, ComponentLayout, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions,
-    IccRenderingIntent, PartialDecodeOptions, Region, ResolutionLevel, TileSelection,
+    FileMetadataLimits, IccRenderingIntent, PartialDecodeOptions, Region, ResolutionLevel,
+    TileSelection,
 };
 use wasm_bindgen::prelude::*;
 
@@ -197,4 +198,17 @@ fn icc(fields: &Fields) -> Result<DecodeOptions, JsValue> {
     Ok(DecodeOptions::default()
         .with_any_icc_profile(intent)
         .with_icc_black_point_compensation(fields.flag("iccBlackPointCompensation")?))
+}
+
+/// The limits on the boxes that are read from a JP2 or JPH file.
+pub(crate) fn box_limits(options: &JsValue) -> Result<FileMetadataLimits, JsValue> {
+    let fields = Fields::read(OPTIONS, options, &[&["maxBoxes", "maxBytes"]])?;
+    let mut limits = FileMetadataLimits::default();
+    if let Some(maximum) = fields.integer("maxBoxes")? {
+        limits = limits.with_max_boxes(maximum);
+    }
+    if let Some(maximum) = fields.integer("maxBytes")? {
+        limits = limits.with_max_bytes(maximum);
+    }
+    Ok(limits)
 }

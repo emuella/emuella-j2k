@@ -115,6 +115,27 @@ export interface RenderedShape {
   colorModel: ColorModel;
 }
 
+/** The ICC profile of a Colour Specification box, as the file has it. */
+export interface FileIccProfile {
+  /**
+   * The box among the Colour Specification boxes, from zero, counting those
+   * without a profile. The first says what the colour of the file is.
+   */
+  specification: number;
+  /** What the file says that the profile is. */
+  method: "restricted_icc" | "any_icc";
+  /** Its bytes, which nothing here parses. */
+  profile: Uint8Array<ArrayBuffer>;
+}
+
+/** The limits that the profiles of a file are read with. */
+export interface FileBoxOptions {
+  /** The most profiles to read. The default is 65536. */
+  maxBoxes?: Integer | null;
+  /** The most bytes of the boxes that hold them. The default is 268435456. */
+  maxBytes?: Integer | null;
+}
+
 export interface IccOptions {
   /** Render through any ICC profile, with this intent. */
   anyIccProfile?:

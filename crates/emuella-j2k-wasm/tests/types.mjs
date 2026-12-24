@@ -12,6 +12,7 @@ import init, {
   Mj2Writer,
   componentDepths,
   decorrelation,
+  derivedStepForSize,
   encode,
   encodeFile,
   encodeRequirements,
@@ -45,6 +46,10 @@ export function decoding(/** @type {ArrayBuffer} */ data) {
   const { planes } = decoder.decode({ mode: "rendered", region: { x: 0, y: 0n, width: 1, height: 1 } });
   /** @type {Uint8Array<ArrayBuffer> | undefined} */
   const _bytes = planes.find((plane) => plane instanceof Uint8Array);
+  /** @type {Uint8Array<ArrayBuffer>[]} */
+  const _profiles = decoder.iccProfiles({ maxBytes: 1n << 20n }).map(({ profile }) => profile);
+  // @ts-expect-error: a misspelt limit
+  decoder.iccProfiles({ maxByte: 1 });
   const { data: pixels, width, height } = decoder.decodeRgba();
   // @ts-expect-error: a misspelt mode
   decoder.decode({ mode: "render" });
@@ -286,6 +291,7 @@ export function extensions(/** @type {ImageData} */ picture) {
   const numbers = [
     ...variances,
     ...subBandGains(decomposition),
+    derivedStepForSize(0.5, 8, 5n).exponent,
     ...componentDepths(picture, { part2 }),
   ];
   // @ts-expect-error: a type that offsets of the image have not

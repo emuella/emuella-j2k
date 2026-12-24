@@ -2873,3 +2873,84 @@ fn structures_of_the_first_version_have_none_of_what_was_added() {
         Request::new(&image(WIDTH, HEIGHT, &between)).is_invalid("component: ");
     }
 }
+
+fn step_for(size: f64, bits: u8, levels: u8) -> Result<(u8, u16), EmuellaJ2kStatus> {
+    let mut step = EmuellaJ2kEncodeStepV0 {
+        exponent: 9,
+        reserved_byte: 9,
+        mantissa: 9,
+    };
+    // SAFETY: The output is local storage, and no error is asked for.
+    let status = unsafe {
+        emuella_j2k_encode_step_derived_for_size(size, bits, levels, &mut step, ptr::null_mut())
+    };
+    assert_eq!(step.reserved_byte, 0);
+    if status == EMUELLA_J2K_STATUS_OK {
+        return Ok((step.exponent, step.mantissa));
+    }
+    assert_eq!((step.exponent, step.mantissa), (0, 0));
+    Err(status)
+}
+
+/// The step of a size is the facade's, and its codestream is.
+#[test]
+fn a_step_is_given_by_its_size() {
+    assert_eq!(step_for(0.5, 8, 5), Ok((13, 0)));
+    for size in [
+        0.0,
+        -1.0,
+        1e-9,
+        0.01,
+        0.1,
+        1.0,
+        1.3,
+        77.0,
+        1e9,
+        f64::NAN,
+        f64::INFINITY,
+    ] {
+        for bits in [1, 8, 16, 27, u8::MAX] {
+            for levels in [0, 1, 5, 32, u8::MAX] {
+                let expected = GeneralEncodeStep::derived_for_size(size, bits, levels)
+                    .map(|step| (step.exponent(), step.mantissa()))
+                    .map_err(|_| EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
+                assert_eq!(
+                    step_for(size, bits, levels),
+                    expected,
+                    "{size} {bits} {levels}"
+                );
+            }
+        }
+    }
+    // SAFETY: A null output is refused before anything is written.
+    let status = unsafe {
+        emuella_j2k_encode_step_derived_for_size(0.5, 8, 5, ptr::null_mut(), ptr::null_mut())
+    };
+    assert_eq!(status, EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
+
+    let (exponent, mantissa) = step_for(0.3, 8, 5).unwrap();
+    let step = EmuellaJ2kEncodeStepV0 {
+        exponent,
+        reserved_byte: 0,
+        mantissa,
+    };
+    let planes = planes::<1>();
+    let raw = [EmuellaJ2kEncodeComponentV0 {
+        quantization: EMUELLA_J2K_QUANTIZATION_SCALAR_DERIVED,
+        steps: &step,
+        step_count: 1,
+        ..c_components(&planes)[0]
+    }];
+    let step = GeneralEncodeStep::derived_for_size(0.3, 8, 5).unwrap();
+    let component =
+        components(&planes)[0].with_quantization(GeneralEncodeQuantization::ScalarDerived(step));
+    equal(
+        Request::new(&image(WIDTH, HEIGHT, &raw)).encode(),
+        encode_general_with(
+            &GeneralEncodeImage::new(WIDTH, HEIGHT, &[component]),
+            &GeneralEncodeOptions::default(),
+            &GeneralEncodeMarkers::default(),
+            &GeneralEncodeControl::default(),
+        ),
+    );
+}

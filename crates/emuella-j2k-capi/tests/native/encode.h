@@ -745,7 +745,18 @@ static void test_encode_cinema(const char *directory) {
   encode_compare(encoded, directory, "encode-cinema.bin");
 }
 
+static void test_encode_step(void) {
+  EmuellaJ2kEncodeStepV0 step = {1, 1, 1};
+  assert(emuella_j2k_encode_step_derived_for_size(0.5, 8, 5, &step, NULL) ==
+         EMUELLA_J2K_STATUS_OK);
+  assert(step.exponent == 13 && step.reserved_byte == 0 && step.mantissa == 0);
+  assert(emuella_j2k_encode_step_derived_for_size(1e9, 8, 5, &step, NULL) ==
+         EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
+  assert(step.exponent == 0 && step.mantissa == 0);
+}
+
 static void test_encode(const char *directory) {
+  test_encode_step();
   test_encode_gray(directory);
   test_encode_rgba(directory);
   test_encode_ht(directory);

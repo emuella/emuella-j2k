@@ -481,6 +481,14 @@ fn coding(cases: &mut Cases) {
             component.with_quantization(GeneralEncodeQuantization::ScalarDerived(step(9, 512))),
         ),
         (
+            "derived-for-size",
+            json!({"size": 0.3, "bits_per_sample": 8, "decomposition_levels": 2}),
+            json!(null),
+            component.with_quantization(GeneralEncodeQuantization::ScalarDerived(
+                GeneralEncodeStep::derived_for_size(0.3, 8, 2).unwrap(),
+            )),
+        ),
+        (
             "expounded",
             json!(steps_json),
             json!(3),

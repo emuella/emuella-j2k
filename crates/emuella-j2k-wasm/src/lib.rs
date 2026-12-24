@@ -23,7 +23,7 @@ mod values;
 use emuella_j2k::{
     InspectOptions, Metadata, UnsupportedFeature, decode, decode_component_info, decode_partial,
     decode_partial_component_info, decode_partial_info, decode_rendered_partial,
-    decode_rendered_partial_info, decode_shape, inspect,
+    decode_rendered_partial_info, decode_shape, inspect, read_file_icc_profiles,
 };
 use wasm_bindgen::prelude::*;
 
@@ -66,6 +66,34 @@ impl Decoder {
     #[wasm_bindgen(getter, unchecked_return_type = "ImageMetadata")]
     pub fn info(&self) -> Result<JsValue, JsValue> {
         guard::run(|| Ok(description::metadata(&self.metadata)))
+    }
+
+    /// The ICC profiles in the Colour Specification boxes of a JP2 or JPH
+    /// file, in the file's order and with the bytes that the file has. A file
+    /// without one gives an empty array, and a raw codestream throws an
+    /// `UnsupportedError`.
+    #[wasm_bindgen(js_name = iccProfiles, unchecked_return_type = "FileIccProfile[]")]
+    pub fn icc_profiles(
+        &self,
+        #[wasm_bindgen(unchecked_optional_param_type = "FileBoxOptions | null")] options: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        guard::check()?;
+        let limits = options::box_limits(&options)?;
+        guard::run(|| {
+            let profiles = read_file_icc_profiles(&self.bytes, &limits).map_err(errors::codec)?;
+            description::list(&profiles, |found| {
+                let method = if found.restricted {
+                    "restricted_icc"
+                } else {
+                    "any_icc"
+                };
+                Ok(description::object(&[
+                    ("specification", errors::number(found.specification as u64)),
+                    ("method", method.into()),
+                    ("profile", output::bytes(found.profile)?),
+                ]))
+            })
+        })
     }
 
     /// The shape of the whole rendered image, without decoding samples.

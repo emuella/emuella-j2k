@@ -11,6 +11,7 @@ use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyString};
 
+use super::part2::{real, whole};
 use crate::general::invalid;
 
 /// `value` as a `T`, or a refusal that says what of `parameter` it is.
@@ -295,6 +296,34 @@ fn step((exponent, mantissa): (i64, i64)) -> PyResult<GeneralEncodeStep> {
                  mantissa of 0 to 2047",
             )
         })
+}
+
+/// The `(exponent, mantissa)` from which the steps of every sub-band derive,
+/// for an `Encoder` or `Component` as its `quantization`, that is nearest to
+/// `size` in sample values.
+///
+/// `size` is that of the finest level before the gain of its sub-bands, which
+/// multiplies it by 2 or 4, and each coarser level has half the size of the one
+/// before. An error of that size then counts for about as much in the image from
+/// any sub-band. Without decomposition, `size` is that of LL. The step that is
+/// returned, and written, is that of LL.
+///
+/// `bits_per_sample` is the precision of the component, or what a point
+/// transform makes of it, or with component stages what `component_depths`
+/// gives. A size that no exponent of 0 to 31 gives to every level, or that is
+/// not a number above zero, raises `InvalidArgumentError`.
+#[pyfunction]
+pub(super) fn derived_step_for_size(
+    size: &Bound<'_, PyAny>,
+    bits_per_sample: &Bound<'_, PyAny>,
+    decomposition_levels: &Bound<'_, PyAny>,
+) -> PyResult<(u8, u16)> {
+    let number = real("size", size)?;
+    let bits = whole("bits_per_sample", bits_per_sample)?;
+    let levels = whole("decomposition_levels", decomposition_levels)?;
+    let step = GeneralEncodeStep::derived_for_size(number, bits, levels)
+        .map_err(|error| refused("size", &format!("{number}: {error}")))?;
+    Ok((step.exponent(), step.mantissa()))
 }
 
 /// The packets of a range of resolution levels, components and quality

@@ -114,6 +114,7 @@ fn main() {
     };
     std::fs::write(destination.join("described.jph"), &described).unwrap();
     std::fs::write(destination.join("described.planes"), planes.concat()).unwrap();
+    std::fs::write(destination.join("described.icc"), described_icc_profile()).unwrap();
 
     let shared = jpx_fixtures(&grey_icc_profile());
     for fixture in shared

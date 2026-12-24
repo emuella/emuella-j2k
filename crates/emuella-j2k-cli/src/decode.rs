@@ -5,11 +5,11 @@ use crate::picture::{self, Channel, Color, Format, Picture};
 use crate::{jpx, mj2, output, parse_max_threads, print_text, read_input};
 use emuella_j2k_core::{
     ColorModel, ComponentLayout, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions,
-    FileColorInfo, IccRenderingIntent, Image, ImageData, InspectOptions, J2kError, JpxColorMethod,
-    JpxFile, JpxLimits, Mj2Frame, Mj2Picture, PartialDecodeOptions, Region, ResolutionLevel,
-    TileSelection, decode, decode_jpx_layer, decode_partial, decode_partial_component_info,
-    decode_rendered_partial, decode_rendered_partial_info, decode_shape, inspect,
-    inspect_file_color, read_jpx_codestream,
+    FileColorInfo, FileMetadataLimits, IccRenderingIntent, Image, ImageData, InspectOptions,
+    J2kError, JpxColorMethod, JpxFile, JpxLimits, Mj2Frame, Mj2Picture, PartialDecodeOptions,
+    Region, ResolutionLevel, TileSelection, decode, decode_jpx_layer, decode_partial,
+    decode_partial_component_info, decode_rendered_partial, decode_rendered_partial_info,
+    decode_shape, inspect, inspect_file_color, read_file_icc_profiles, read_jpx_codestream,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -34,6 +34,9 @@ NAME_1.png and so on.
 the track, or all of them, and --time the one that the movie shows at a time. A
 track of sound needs neither: its samples are written to OUTPUT as they are.
 
+--icc-profile writes an ICC profile of a JP2 or JPH file to OUTPUT as it is, in
+place of a picture.
+
 options:
   --format FORMAT              pnm, pgx or png, whatever OUTPUT's name
   --force                      replace files that exist, keeping their mode
@@ -45,6 +48,8 @@ options:
   --icc-intent INTENT          render through any ICC profile, with the intent
                                perceptual, relative, saturation or absolute
   --black-point-compensation   compensate for the profile's black point
+  --icc-profile N              write the ICC profile of the file's Colour
+                               Specification box N, from 0, and no picture
   --codestream N               decode codestream N of a JPX file, from 0
   --layer N                    render compositing layer N of a JPX file, from 0
   --frame N|all                compose picture N of a JPX file, from 0, or all;
@@ -77,6 +82,17 @@ pub(crate) struct Request {
 pub(crate) enum Command {
     Pictures(Request),
     Sound(Sound),
+    IccProfile(IccProfile),
+}
+
+/// A profile of a file, as the file has it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct IccProfile {
+    input: PathBuf,
+    output: PathBuf,
+    force: bool,
+    /// Which Colour Specification box holds it.
+    specification: usize,
 }
 
 /// The samples of a track, as they are stored.
@@ -116,6 +132,7 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     let request = match parse(arguments)? {
         None => return print_text(HELP),
         Some(Command::Sound(sound)) => return write_sound(&sound),
+        Some(Command::IccProfile(profile)) => return write_icc_profile(&profile),
         Some(Command::Pictures(request)) => request,
     };
     let bytes = read_input(&request.input)?;
@@ -263,6 +280,39 @@ fn write_sound(request: &Sound) -> Result<(), String> {
     files.finish()
 }
 
+/// Write the ICC profile of a Colour Specification box as it is.
+fn write_icc_profile(request: &IccProfile) -> Result<(), String> {
+    let bytes = read_input(&request.input)?;
+    let failed = |error: String| {
+        format!(
+            "cannot take the ICC profile of {}: {error}",
+            request.input.display()
+        )
+    };
+    let profiles = read_file_icc_profiles(&bytes, &FileMetadataLimits::default())
+        .map_err(|error| failed(error.to_string()))?;
+    let wanted = request.specification;
+    let found = profiles
+        .iter()
+        .find(|found| found.specification == wanted)
+        .ok_or_else(|| {
+            failed(if profiles.is_empty() {
+                "it has none".to_owned()
+            } else {
+                let held = profiles.iter().map(|found| found.specification.to_string());
+                let held = held.collect::<Vec<_>>().join(", ");
+                format!("box {wanted} holds none, and these do: {held}")
+            })
+        })?;
+    let inputs = [request.input.as_path()];
+    let mut files = output::Files::new(&inputs, request.force);
+    files.add(&request.output, |out| {
+        out.write_all(found.profile)
+            .map_err(|error| error.to_string())
+    })?;
+    files.finish()
+}
+
 /// The image that is asked for from a JPX file, and whether its colours are
 /// those of sRGB.
 fn decode_jpx(
@@ -353,6 +403,7 @@ pub(crate) fn parse(arguments: Vec<OsString>) -> Result<Option<Command>, String>
     let mut layers = None;
     let mut intent = None;
     let mut compensation = None;
+    let mut specification = None;
     let mut codestream = None;
     let mut layer = None;
     let mut frame = None;
@@ -430,6 +481,10 @@ pub(crate) fn parse(arguments: Vec<OsString>) -> Result<Option<Command>, String>
                 };
                 set(&mut intent, &name, value)?;
             }
+            "--icc-profile" => {
+                let value = arguments.number(&name)?;
+                set(&mut specification, &name, value)?;
+            }
             "--codestream" => {
                 let value = arguments.number(&name)?;
                 set(&mut codestream, &name, jpx::Part::Codestream(value))?;
@@ -478,6 +533,38 @@ pub(crate) fn parse(arguments: Vec<OsString>) -> Result<Option<Command>, String>
     }
     let [input, output] = <[PathBuf; 2]>::try_from(paths)
         .map_err(|_| format!("decode takes an INPUT and an OUTPUT\n{HELP}"))?;
+    let of_pictures = format.is_some()
+        || components.is_some()
+        || region.is_some()
+        || tile.is_some()
+        || reduce.is_some()
+        || layers.is_some()
+        || intent.is_some()
+        || compensation.is_some()
+        || field.is_some()
+        || max_samples.is_some()
+        || max_threads.is_some();
+    if let Some(specification) = specification {
+        let of_other_files = codestream.is_some()
+            || layer.is_some()
+            || frame.is_some()
+            || thread.is_some()
+            || max_boxes.is_some()
+            || track.is_some()
+            || time.is_some();
+        if of_pictures || of_other_files {
+            return Err(
+                "--icc-profile takes a profile as it is, and only --force goes with that"
+                    .to_owned(),
+            );
+        }
+        return Ok(Some(Command::IccProfile(IccProfile {
+            input,
+            output,
+            force: force.is_some(),
+            specification,
+        })));
+    }
     if track.is_none() && (time.is_some() || field.is_some()) {
         return Err("--time and --field need --track".to_owned());
     }
@@ -493,17 +580,6 @@ pub(crate) fn parse(arguments: Vec<OsString>) -> Result<Option<Command>, String>
             return Err("--frame and --time do not go together".to_owned());
         }
         if frame.is_none() && time.is_none() {
-            let of_pictures = format.is_some()
-                || components.is_some()
-                || region.is_some()
-                || tile.is_some()
-                || reduce.is_some()
-                || layers.is_some()
-                || intent.is_some()
-                || compensation.is_some()
-                || field.is_some()
-                || max_samples.is_some()
-                || max_threads.is_some();
             if of_pictures {
                 return Err(
                     "--track without --frame or --time takes sound as it is, and only --force \
@@ -806,7 +882,7 @@ mod tests {
     fn request(line: &str) -> Result<Request, String> {
         match command(line)? {
             Command::Pictures(request) => Ok(request),
-            Command::Sound(sound) => panic!("{line} asks for sound: {sound:?}"),
+            other => panic!("{line} asks for no picture: {other:?}"),
         }
     }
 
@@ -983,6 +1059,15 @@ mod tests {
                 track: 3
             })
         );
+        assert_eq!(
+            command("--icc-profile 2 a b.anything").unwrap(),
+            Command::IccProfile(IccProfile {
+                input: "a".into(),
+                output: "b.anything".into(),
+                force: false,
+                specification: 2
+            })
+        );
     }
 
     #[test]
@@ -1035,6 +1120,10 @@ mod tests {
             ("a b.png --track 1 --format png", "takes sound as it is"),
             ("a b.png --track 1 --field top", "takes sound as it is"),
             ("a b --track 1 --frame 0", "choose a --format"),
+            ("a b --icc-profile first", "--icc-profile"),
+            ("a b --icc-profile 0 --reduce 1", "takes a profile as it is"),
+            ("a b --icc-profile 0 --layer 0", "takes a profile as it is"),
+            ("a b --icc-profile 0 --track 1", "takes a profile as it is"),
         ] {
             let error = request(line).unwrap_err();
             assert!(error.contains(message), "{line}: {error}");

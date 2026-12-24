@@ -174,6 +174,7 @@ pub const EMUELLA_J2K_METADATA_INTELLECTUAL_PROPERTY: u8 = 3;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 /// A quantiser step: an exponent of 0 to 31 and a mantissa of 0 to 2047.
+/// `emuella_j2k_encode_step_derived_for_size` gives the one for a size.
 pub struct EmuellaJ2kEncodeStepV0 {
     pub exponent: u8,
     pub reserved_byte: u8,
@@ -1954,6 +1955,51 @@ pub unsafe extern "C" fn emuella_j2k_encode_requirements(
         };
         // SAFETY: The export supplies exclusive, disjoint output storage.
         unsafe { checked_write(output, needs, "requirements_output") }
+    };
+    // SAFETY: The export reserves the error slot; the closure upholds pointer obligations.
+    unsafe { boundary(error_output, ptr::null(), operation) }
+}
+
+#[unsafe(no_mangle)]
+/// Give the step of `EMUELLA_J2K_QUANTIZATION_SCALAR_DERIVED` that is nearest to
+/// `size`, in sample values, for a component of `bits_per_sample` and
+/// `decomposition_levels`.
+///
+/// `size` is that of the finest level before the gain of its sub-bands, which
+/// multiplies it by 2 or 4, and each coarser level has half the size of the one
+/// before. An error of that size then counts for about as much in the image from
+/// any sub-band. Without decomposition, `size` is that of LL. The step that is
+/// written, and that `output` receives, is that of LL: 0.5 for 8 bits and 5 levels
+/// is exponent 13 and mantissa 0. `bits_per_sample` is the precision of the
+/// component, or what a point transform makes of it, or with component stages what
+/// `emuella_j2k_encode_component_depths` gives.
+///
+/// A size that no exponent of 0 to 31 gives to every level, or that is not a number
+/// above zero, fails with `INVALID_ARGUMENT` and leaves `output` zero.
+///
+/// # Safety
+/// `output` must provide writable storage for one step and a non-null
+/// `error_output` for one error pointer, disjoint from each other.
+pub unsafe extern "C" fn emuella_j2k_encode_step_derived_for_size(
+    size: f64,
+    bits_per_sample: u8,
+    decomposition_levels: u8,
+    output: *mut EmuellaJ2kEncodeStepV0,
+    error_output: *mut *mut EmuellaJ2kError,
+) -> EmuellaJ2kStatus {
+    let operation = || {
+        // SAFETY: The export supplies exclusive, disjoint output storage.
+        unsafe { checked_write(output, EmuellaJ2kEncodeStepV0::default(), "step_output") }?;
+        let found =
+            GeneralEncodeStep::derived_for_size(size, bits_per_sample, decomposition_levels)
+                .map_err(|error| AbiFailure::invalid(format!("size {size}: {error}")))?;
+        let step = EmuellaJ2kEncodeStepV0 {
+            exponent: found.exponent(),
+            reserved_byte: 0,
+            mantissa: found.mantissa(),
+        };
+        // SAFETY: The export supplies exclusive, disjoint output storage.
+        unsafe { checked_write(output, step, "step_output") }
     };
     // SAFETY: The export reserves the error slot; the closure upholds pointer obligations.
     unsafe { boundary(error_output, ptr::null(), operation) }

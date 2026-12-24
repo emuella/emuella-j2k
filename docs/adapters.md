@@ -7,6 +7,9 @@ of its operations has in the [C interface](c-abi-safety-contract.md), the
 [Python binding](python-binding.md), the [command line](command-line.md) and the
 [WebAssembly package](wasm.md), and what each leaves out.
 
+The [last table](#icc-profiles-and-step-sizes) does the same for the ICC profiles of
+JP2 and JPH files and for a quantisation step by its size.
+
 A dash is what an adapter leaves out, for the reason that follows the table.
 
 All four call the facade and add no codec behaviour. A default, a limit and a
@@ -170,3 +173,15 @@ What is left out of Part 2 encoding:
 - **JP2, JPH and Motion JPEG 2000 files.** The facade refuses the extensions
   there. A [JPX file](#writing-jpx-files) can hold a codestream with them, which is
   encoded by itself first.
+
+## ICC profiles and step sizes
+
+| Facade | C, without `emuella_j2k_` | Python | Command line | WebAssembly |
+|---|---|---|---|---|
+| `read_file_icc_profiles` | `file_icc_profiles_read` with a source over memory | `read_file_icc_profiles(data)` | `info`, and `decode --icc-profile N` | `Decoder.iccProfiles()` |
+| `read_source_file_icc_profiles` | `file_icc_profiles_read` | `read_source_file_icc_profiles(source)` | – | – |
+| `GeneralEncodeStep::derived_for_size` | `encode_step_derived_for_size` | `derived_step_for_size(size, bits_per_sample, decomposition_levels)` | `--step SIZE` | `derivedStepForSize(size, bitsPerSample, decompositionLevels)` |
+
+The command line and a WebAssembly `Decoder` take a JP2 or JPH file whole, so they
+have nothing to read on demand. The profiles of a [JPX file](#reading-jpx-files) are
+in its description instead, where the command line gives only their size.

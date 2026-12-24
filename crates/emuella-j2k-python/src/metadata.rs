@@ -1,12 +1,14 @@
-//! The metadata boxes of a file for Python, whose bytes are given or read as
+//! The metadata boxes and ICC profiles of a file for Python, whose bytes are given or read as
 //! they are needed.
 //!
 //! The facade finds the boxes and checks them; this module owns only their
 //! spelling, which is the one that `FileOptions` takes.
 
 use emuella_j2k_core::{
-    FileMetadata, FileMetadataBox, FileMetadataLimits, FileMetadataPlace,
-    read_file_metadata as read, read_source_file_metadata as read_source,
+    FileIccProfile, FileMetadata, FileMetadataBox, FileMetadataLimits, FileMetadataPlace,
+    read_file_icc_profiles as read_profiles, read_file_metadata as read,
+    read_source_file_icc_profiles as read_source_profiles,
+    read_source_file_metadata as read_source,
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -18,7 +20,9 @@ use crate::source::Source;
 /// Register the metadata functions on the module.
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(read_file_metadata, module)?)?;
-    module.add_function(wrap_pyfunction!(read_source_file_metadata, module)?)
+    module.add_function(wrap_pyfunction!(read_source_file_metadata, module)?)?;
+    module.add_function(wrap_pyfunction!(read_file_icc_profiles, module)?)?;
+    module.add_function(wrap_pyfunction!(read_source_file_icc_profiles, module)?)
 }
 
 /// The limits on the number of boxes and the bytes of their contents.
@@ -114,4 +118,73 @@ fn metadata_box<'py>(py: Python<'py>, found: &FileMetadataBox<'_>) -> PyResult<B
     dict.set_item("place", place)?;
     dict.set_item("box", metadata)?;
     Ok(dict)
+}
+
+/// Read the ICC profiles in the Colour Specification boxes of a JP2 or JPH
+/// file, in the file's order, without its codestream.
+///
+/// Each is a dictionary. `profile` is the profile's `bytes` as the file has
+/// them, which nothing here parses, and `method` is `"restricted_icc"` or
+/// `"any_icc"`, as the file says: the two are a `color` that `FileOptions`
+/// takes. `specification` is the box among the Colour Specification boxes, from
+/// zero, counting those without a profile. The first says what the colour of the
+/// file is, and a reader of Part 1 ignores the others.
+#[pyfunction]
+#[pyo3(signature = (data, *, max_boxes=None, max_bytes=None))]
+fn read_file_icc_profiles<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    max_boxes: Option<usize>,
+    max_bytes: Option<u64>,
+) -> PyResult<Bound<'py, PyList>> {
+    let limits = box_limits(max_boxes, max_bytes);
+    let profiles = py
+        .detach(|| read_profiles(data, &limits))
+        .map_err(|error| codec_error(py, error))?;
+    profile_list(py, &profiles)
+}
+
+/// `read_file_icc_profiles` of a file that is a path, or a binary file object
+/// with `seek`, `tell` and `read`, without reading its codestream or any other
+/// box that is not needed. `max_boxes` counts what `read_source_file_metadata`
+/// counts, and `max_bytes` the bytes of the signature, File Type and JP2 Header
+/// boxes.
+#[pyfunction]
+#[pyo3(signature = (source, *, max_boxes=None, max_bytes=None))]
+fn read_source_file_icc_profiles<'py>(
+    py: Python<'py>,
+    source: &Bound<'py, PyAny>,
+    max_boxes: Option<usize>,
+    max_bytes: Option<u64>,
+) -> PyResult<Bound<'py, PyList>> {
+    let limits = box_limits(max_boxes, max_bytes);
+    let source = Source::open(source)?;
+    let _request = source.request();
+    let read = py
+        .detach(|| read_source_profiles(&source, &limits))
+        .map_err(|error| source.error(py, error))?;
+    let profiles = py
+        .detach(|| read.profiles())
+        .map_err(|error| codec_error(py, error))?;
+    profile_list(py, &profiles)
+}
+
+fn profile_list<'py>(
+    py: Python<'py>,
+    profiles: &[FileIccProfile<'_>],
+) -> PyResult<Bound<'py, PyList>> {
+    let list = PyList::empty(py);
+    for found in profiles {
+        let method = if found.restricted {
+            "restricted_icc"
+        } else {
+            "any_icc"
+        };
+        let dict = PyDict::new(py);
+        dict.set_item("specification", found.specification)?;
+        dict.set_item("method", method)?;
+        dict.set_item("profile", copied(py, found.profile)?)?;
+        list.append(dict)?;
+    }
+    Ok(list)
 }

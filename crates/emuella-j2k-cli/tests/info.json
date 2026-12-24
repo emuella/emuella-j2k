@@ -102,5 +102,7 @@
       "bytes": 3
     }
   ],
-  "metadata_error": null
+  "metadata_error": null,
+  "icc_profiles": [],
+  "icc_profiles_error": null
 }

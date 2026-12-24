@@ -70,7 +70,7 @@ fn too_many(parameter: &str, most: usize) -> PyErr {
 }
 
 /// A whole number of a type that the codestream or the facade has.
-fn whole<T: TryFrom<i64>>(parameter: &str, value: &Bound<'_, PyAny>) -> PyResult<T> {
+pub(super) fn whole<T: TryFrom<i64>>(parameter: &str, value: &Bound<'_, PyAny>) -> PyResult<T> {
     let number = match as_type::<i64>(parameter, "a whole number", value) {
         Err(error) if error.is_instance_of::<PyOverflowError>(value.py()) => None,
         number => T::try_from(number?).ok(),
@@ -85,7 +85,7 @@ fn wholes<T: TryFrom<i64>>(parameter: &str, value: &Bound<'_, PyAny>) -> PyResul
     list(parameter, value, MAX_ENTRIES, |item| whole(parameter, item))
 }
 
-fn real(parameter: &str, value: &Bound<'_, PyAny>) -> PyResult<f64> {
+pub(super) fn real(parameter: &str, value: &Bound<'_, PyAny>) -> PyResult<f64> {
     match as_type::<f64>(parameter, "a number", value) {
         Err(error) if error.is_instance_of::<PyOverflowError>(value.py()) => Err(refused(
             parameter,
