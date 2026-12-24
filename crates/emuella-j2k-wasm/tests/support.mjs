@@ -6,10 +6,23 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [moduleDirectory, faultDirectory, fixtureDirectory] = process.argv.slice(2);
+export const [moduleDirectory, faultDirectory, fixtureDirectory] = process.argv.slice(2);
 
 export const fixture = (name) => new Uint8Array(readFileSync(join(fixtureDirectory, name)));
 export const answers = (name) => JSON.parse(readFileSync(join(fixtureDirectory, name), "utf8"));
+
+/** A name of the Python binding as JavaScript spells it. */
+export const camel = (name) => name.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+
+export const declarations = readFileSync(join(moduleDirectory, "emuella_j2k_wasm.d.ts"), "utf8");
+
+/** The properties of an interface in the package's own declarations. */
+export function optionNames(name) {
+  const [, body] = declarations.match(new RegExp(`^export interface ${name} .*?{\n(.*?)^}`, "ms"));
+  const names = [...body.matchAll(/^ {4}(\w+)\??:/gm)].map(([, property]) => property);
+  assert.ok(names.length > 0, name);
+  return names;
+}
 
 let instances = 0;
 

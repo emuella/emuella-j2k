@@ -1,0 +1,125 @@
+// @ts-check
+/// <reference lib="dom" />
+// The package's TypeScript declarations as a caller meets them. A TypeScript
+// compiler checks this file and nothing runs it. Each `@ts-expect-error` is an
+// error if the line after it has none.
+
+// @ts-types="../package/emuella_j2k_wasm.d.ts"
+import init, {
+  Decoder,
+  encode,
+  encodeFile,
+  encodeRequirements,
+  initSync,
+  profileLimits,
+  wrapCodestream,
+} from "../package/emuella_j2k_wasm.js";
+
+/** @typedef {import("../package/emuella_j2k_wasm.js").EncodeOptions} EncodeOptions */
+/** @typedef {import("../package/emuella_j2k_wasm.js").FileOptions} FileOptions */
+/** @typedef {import("../package/emuella_j2k_wasm.js").J2kError} J2kError */
+
+const { memory } = await init();
+initSync({ module: new Uint8Array(8) });
+/** @type {WebAssembly.Memory} */
+const _memory = memory;
+
+export function decoding(/** @type {ArrayBuffer} */ data) {
+  using decoder = new Decoder(data);
+  const { format, image, container } = decoder.info;
+  /** @type {string | undefined} */
+  const _format = format;
+  /** @type {number | undefined} */
+  const _width = image?.width;
+  const { planes } = decoder.decode({ mode: "rendered", region: { x: 0, y: 0n, width: 1, height: 1 } });
+  /** @type {Uint8Array<ArrayBuffer> | undefined} */
+  const _bytes = planes.find((plane) => plane instanceof Uint8Array);
+  const { data: pixels, width, height } = decoder.decodeRgba();
+  // @ts-expect-error: a misspelt mode
+  decoder.decode({ mode: "render" });
+  // @ts-expect-error: an unknown option
+  decoder.decode({ maxThreads: 2 });
+  // @ts-expect-error: no data
+  new Decoder();
+  return [container, new ImageData(pixels, width, height)];
+}
+
+export function encoding(/** @type {ImageData} */ picture, /** @type {Uint16Array} */ plane) {
+  /** @type {EncodeOptions} */
+  const options = {
+    coding: {
+      decompositionLevels: 4,
+      codeBlockSize: { width: 64, height: 32n },
+      codeBlockStyle: ["bypass", "segmentation_symbols"],
+      blockCoder: "mixed",
+      htPasses: "refinement",
+      precincts: [{ width: 128, height: 128 }],
+    },
+    quantization: { exponent: 9, mantissa: 0 },
+    layers: { kind: "bytes", values: [1000, null] },
+    profile: { name: "cinema_2k", frameRate: { frames: 24, seconds: 1 } },
+    comments: ["text", new Uint8Array(3), new ArrayBuffer(3)],
+    maxWorkingBytes: 2n ** 30n,
+  };
+  /** @type {FileOptions} */
+  const file = {
+    format: "jph",
+    color: { kind: "any_icc", profile: new Uint8Array(200) },
+    channels: [{ channel: 0, kind: "color", association: 1 }],
+    metadata: [{ kind: "uuid", id: new Uint8Array(16), data: plane }],
+  };
+  /** @type {Uint8Array<ArrayBuffer>[]} */
+  const files = [
+    encode(picture),
+    encode({ width: 2, height: 2, components: [plane, { samples: plane, precision: 12 }] }, options),
+    encodeFile(picture, file, options),
+    encodeFile(picture, { color: "srgb" }, null),
+    wrapCodestream(new ArrayBuffer(9), file),
+  ];
+  /** @type {number} */
+  const _working = encodeRequirements(picture).workingBytes;
+  const { maxFrameBytes } = profileLimits({
+    name: "cinema_4k",
+    frameRate: { frames: 24, seconds: 1 },
+  });
+  // @ts-expect-error: it may be null
+  maxFrameBytes.toFixed();
+
+  // @ts-expect-error: both forms of an image
+  encode({ width: 2, height: 2, data: plane, components: [plane] });
+  // @ts-expect-error: no size
+  encode({ data: plane });
+  // @ts-expect-error: floating-point samples
+  encode({ width: 2, height: 2, data: new Float32Array(4) });
+  // @ts-expect-error: a layout of separate components
+  encode({ width: 2, height: 2, components: [plane], layout: "planar" });
+  // @ts-expect-error: a mask and a rectangle
+  encode({ width: 2, height: 2, components: [{ samples: plane, region: { x: 1, mask: null } }] });
+  // @ts-expect-error: a misspelt option
+  encode(picture, { guardbits: 2 });
+  // @ts-expect-error: a misspelt choice
+  encode(picture, { progression: "lrcp" });
+  // @ts-expect-error: a rate that has no value for every pass
+  encode(picture, { layers: { kind: "millibits_per_sample", values: [null] } });
+  // @ts-expect-error: no colour
+  encodeFile(picture, { format: "jp2" });
+  // @ts-expect-error: no file description
+  encodeFile(picture);
+  // @ts-expect-error: a kind of metadata without its data
+  wrapCodestream(plane, { color: "srgb", metadata: [{ kind: "uuid", id: plane }] });
+  return files;
+}
+
+export function refusal(/** @type {J2kError} */ error) {
+  switch (error.name) {
+    case "UnsupportedError":
+      return error.feature;
+    case "SampleRangeError":
+      return [error.component, error.x, error.y];
+    case "LayerTargetError":
+      return [error.layer, error.target, error.needed ?? error.reached];
+    default:
+      // @ts-expect-error: the others have no feature
+      return error.feature;
+  }
+}
