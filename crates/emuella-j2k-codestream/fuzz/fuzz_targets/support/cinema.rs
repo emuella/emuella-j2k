@@ -14,7 +14,7 @@ use emuella_j2k_codestream::general_encode::{
 use super::{Choices, decode};
 
 /// The most bytes of a comment. A few of them fill a frame.
-const COMMENT: [u8; 65_531] = [b' '; 65_531];
+static COMMENT: [u8; 65_531] = [b' '; 65_531];
 
 /// Encode one frame, on one thread and on several. If the input breaks a
 /// constraint, the encoder must name it. Otherwise the codestream must keep the

@@ -109,7 +109,6 @@
     "container_request(request)",
     "copy_whole(destination, capacity, &state.entry(index)?.data)",
     "copy_whole(destination, capacity, &state.entry(index)?.ids)",
-    "crate::index_limits(index_limits)",
     "destroy_handle::<EmuellaJ2kFileMetadata, FileMetadataState>(metadata)",
     "handle_ref::<EmuellaJ2kContainerDecoder, ContainerDecoderState>( decoder, \"container_decoder\", )",
     "handle_ref::<EmuellaJ2kContainerDecoder, ContainerDecoderState>( decoder, \"container_decoder\", )",
@@ -124,7 +123,8 @@
     "read_file_metadata_handle(metadata, error_output, read)",
     "read_file_metadata_handle(metadata, error_output, read)",
     "self::box_limits(box_limits)",
-    "stop_flag(cancel)"
+    "stop_flag(cancel)",
+    "super::index_limits(index_limits)"
   ],
   "src/jpx.rs": [
     "boundary(error_output, ptr::null(), operation)",

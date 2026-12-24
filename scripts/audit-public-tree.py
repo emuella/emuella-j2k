@@ -237,6 +237,7 @@ def main() -> int:
         errors.append("fuzz package is not an explicit nested workspace")
     fuzz_dependencies = fuzz.get("dependencies", {})
     expected_fuzz_paths = {
+        "emuella-j2k": "../../emuella-j2k",
         "emuella-j2k-codestream": "..",
         "emuella-j2k-container": "../../emuella-j2k-container",
         "emuella-j2k-ht": "../../emuella-j2k-ht",

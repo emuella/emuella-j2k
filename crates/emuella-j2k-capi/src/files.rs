@@ -302,7 +302,7 @@ pub unsafe extern "C" fn emuella_j2k_container_decoder_create_positioned(
         let mut limits = SourceFileLimits::default().with_boxes(boxes);
         if !index_limits.is_null() {
             // SAFETY: The export supplies the index limits of a non-null pointer.
-            limits = limits.with_codestream(unsafe { crate::index_limits(index_limits) }?);
+            limits = limits.with_codestream(unsafe { super::index_limits(index_limits) }?);
         }
         let file = SourceFileDecoder::open_with_limits(source, limits)?;
         let decoder = Box::new(ContainerDecoderState::Positioned(Box::new(file)));
