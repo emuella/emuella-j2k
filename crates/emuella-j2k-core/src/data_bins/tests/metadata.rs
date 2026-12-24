@@ -27,10 +27,12 @@ fn long_boxed(name: &[u8; 4], contents: &[u8]) -> Vec<u8> {
     .concat()
 }
 
-fn first_boxes(comment: &[u8]) -> Vec<Vec<u8>> {
+/// The boxes before the codestream, with `extra` between those that every JP2
+/// Header box has.
+fn first_boxes(extra: &[u8]) -> Vec<Vec<u8>> {
     let mut header = boxed(b"ihdr", &[0, 0, 0, 9, 0, 0, 0, 12, 0, 1, 7, 7, 0, 0]);
+    header.extend_from_slice(extra);
     header.extend(boxed(b"colr", &[1, 0, 0, 0, 0, 0, 17]));
-    header.extend_from_slice(comment);
     vec![
         boxed(b"jP  ", &[0x0d, 0x0a, 0x87, 0x0a]),
         boxed(b"ftyp", b"jp2 \0\0\0\0jp2 "),
@@ -227,7 +229,7 @@ fn a_file_has_its_metadata_bins() {
 #[test]
 fn a_large_header_is_needed_by_every_window() {
     let codestream = codestream();
-    let mut boxes = first_boxes(&boxed(b"xml ", &[b' '; 300]));
+    let mut boxes = first_boxes(&boxed(b"uuid", &[0x5a; 16 + 271]));
     let header = boxes[2].clone();
     boxes.push([&[0, 0, 0, 0], &b"jp2c"[..], &codestream].concat());
     let file = boxes.concat();
