@@ -2,6 +2,8 @@
 
 mod coding;
 mod file;
+mod jpx;
+mod movie;
 mod region;
 mod stream;
 mod values;
@@ -11,10 +13,13 @@ use crate::source::{self, ReadOptions, Source};
 use crate::{output, parse_max_threads, print_text, read_input};
 use coding::CodingOptions;
 use emuella_j2k_core::{
-    DecodeLimits, FileFormat, GeneralEncodeComponent, GeneralEncodeControl, GeneralEncodeImage,
-    GeneralEncodeOptions, J2kError, encode_general_file, encode_general_with,
+    DecodeLimits, FileFormat, FileWriteOptions, GeneralEncodeComponent, GeneralEncodeControl,
+    GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions, J2kError, encode_general_file,
+    encode_general_with,
 };
 use file::FileOptions;
+use jpx::{Input, JpxOptions};
+use movie::Movie;
 use region::Masks;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -30,10 +35,14 @@ unless an option asks for it. A PGX file holds one component, so several may be
 given, in the order of the components.
 
 OUTPUT's name gives the format: .j2k, .j2c or .jpc for a raw codestream and
-.jhc for one of high throughput, or .jp2 and .jph for a file of either kind.
+.jhc for one of high throughput, or .jp2 and .jph for a file of either kind. A
+.jpx file has several pictures: each INPUT is a layer of its own. A .mj2 or .mjp2
+file is a movie, each INPUT of which is a frame. An INPUT of these two can also
+be a raw codestream, which is kept as it is.
 
 files:
-  --format FORMAT              j2k, jhc, jp2 or jph, whatever OUTPUT's name
+  --format FORMAT              j2k, jhc, jp2, jph, jpx or mj2, whatever OUTPUT's
+                               name
   --force                      replace a file that exists, keeping its mode
   --max-input-samples N        refuse a picture of more samples
   --significant-bits           take only the bits that a PNG's sBIT chunk gives
@@ -79,7 +88,7 @@ image and tiles:
                                one progression volume; may be repeated
   --tile-volume TILE:VOLUME    one of a single tile; may be repeated
   --profile PROFILE            keep to cinema2k or cinema4k
-  --frame-rate N[/M]           frames a second of a profile
+  --frame-rate N[/M]           frames a second of a profile, or of a movie
 
 markers:
   --sop, --eph                 mark the packets, and the ends of their headers
@@ -88,9 +97,9 @@ markers:
   --comment TEXT               add a comment; may be repeated
   --comment-file FILE          add a binary comment; may be repeated
 
-JP2 and JPH files:
-  --color COLOR                grayscale, srgb, sycc, icc, or in a JPH file
-                               any-icc or unspecified
+JP2, JPH and JPX files:
+  --color COLOR                grayscale, srgb, sycc or icc; any-icc, not in a
+                               JP2 file; or unspecified, in a JPH file
   --icc-profile FILE           the profile of icc and any-icc
   --channels N=KIND[:OF],...   what each channel is: color:1, opacity,
                                premultiplied-opacity, application, unspecified
@@ -98,8 +107,32 @@ JP2 and JPH files:
   --display-resolution R       them for HORIZONTAL,VERTICAL
   --xml FILE                   add XML; may be repeated, as may the others
   --uuid UUID=FILE             add data of a UUID
-  --uuid-info UUID,...=URL     tell where UUIDs are explained
+  --uuid-info UUID,...=URL     tell where UUIDs are explained; not in JPX files
   --intellectual-property FILE  add a statement of rights
+
+JPX files, whose layers, from 0, are the inputs in turn:
+  --layer N                    give layer N alone the options after this: those
+                               of files above, and those marked * here
+  --codestreams N,...        * make the layer of these inputs, one upon another;
+                               then every layer says its own
+  --label TEXT               * name the layer, or before --layer the whole
+  --baseline                   keep the first layer to what all readers show
+ and to show the layers in turn, as an animation or one picture:
+  --time MS|wait             * how long until the next layer; 0, to show both at
+                               once, unless given
+  --at X,Y                   * where the layer goes in the picture; 0,0
+  --crop X,Y,WIDTH,HEIGHT    * take only this part of the layer
+  --turn DEGREES[,flip]      * then turn it by 90, 180 or 270 clockwise, and
+                               exchange left and right; or flip alone
+  --scale WxH                * then scale it to this size
+  --keep on|off              * leave the layer in the picture after its time; on
+  --canvas WxH                 size of the picture; what holds every layer
+  --repeat N|forever           play the whole again so many times; 0
+
+Motion JPEG 2000 files, which have the options of files above but metadata:
+  --frame-rate N[/M]           frames a second, as 25 or 24000/1001; needed
+  --fields ORDER               make each frame of two fields: top-first,
+                               bottom-first, or unknown for an order not told
 
 limits:
   --max-threads N              use at most N threads
@@ -116,6 +149,8 @@ enum Format {
         high_throughput: bool,
     },
     File(FileFormat),
+    Jpx,
+    Movie,
 }
 
 impl Format {
@@ -128,11 +163,16 @@ impl Format {
         )
     }
 
+    /// The format of a file of one picture.
     fn file(self) -> Option<FileFormat> {
         match self {
-            Self::Raw { .. } => None,
+            Self::Raw { .. } | Self::Jpx | Self::Movie => None,
             Self::File(format) => Some(format),
         }
+    }
+
+    fn is_raw(self) -> bool {
+        matches!(self, Self::Raw { .. })
     }
 }
 
@@ -150,6 +190,9 @@ struct Request {
     component_transform: Option<bool>,
     stream: StreamOptions,
     file: FileOptions,
+    jpx: JpxOptions,
+    /// What a Motion JPEG 2000 file needs, when it is one.
+    movie: Option<Movie>,
     max_threads: Option<usize>,
     max_working_bytes: Option<u64>,
     max_output_bytes: Option<u64>,
@@ -178,6 +221,28 @@ impl Request {
             .chain(self.components.values())
             .filter_map(|coding| coding.region.as_ref()?.file())
     }
+
+    /// Whether an option says how to encode a picture.
+    fn says_how_to_encode(&self) -> bool {
+        self.coding != CodingOptions::default()
+            || !self.components.is_empty()
+            || self.stream != StreamOptions::default()
+            || self.grid != Grid::default()
+            || self.component_transform.is_some()
+            || self.read.significant_bits
+            || self.read.keep_palette
+    }
+
+    /// Refuse to say how to encode when every input is kept as it is.
+    fn check_kept(&self) -> Result<(), String> {
+        if self.says_how_to_encode() {
+            return Err(
+                "every INPUT is a codestream, which is kept as it is, so no option can say how to encode it"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
@@ -190,13 +255,21 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
         .map(PathBuf::as_path)
         .chain(request.stream.files())
         .chain(request.file.files())
+        .chain(request.jpx.files())
         .chain(request.masks())
         .collect::<Vec<_>>();
     // Before the work of an encode that could not be written.
     output::check(&request.output, &inputs, request.force)?;
-    let sources = read_sources(&request.inputs, &request.read)?;
-    let encoded = encode(&request, &sources)
-        .map_err(|error| format!("cannot encode {}: {error}", request.output.display()))?;
+    if let Some(movie) = &request.movie {
+        return movie.write(&request, &inputs);
+    }
+    let encoded = if request.format == Format::Jpx {
+        encode_jpx(&request)?
+    } else {
+        let sources = read_sources(&request.inputs, &request.read)?;
+        encode(&request, &sources)
+            .map_err(|error| format!("cannot encode {}: {error}", request.output.display()))?
+    };
     output::write(
         &[(request.output.clone(), encoded)],
         &inputs,
@@ -221,6 +294,8 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
     let mut component_transform = None;
     let mut stream = StreamOptions::default();
     let mut file = FileOptions::default();
+    let mut jpx = JpxOptions::default();
+    let mut fields = None;
     let mut max_threads = None;
     let mut max_working_bytes = None;
     let mut max_output_bytes = None;
@@ -238,6 +313,7 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
         };
         if scope.take(&name, &mut arguments)?
             || stream.take(&name, &mut arguments)?
+            || jpx.take(&name, &mut arguments)?
             || file.take(&name, &mut arguments)?
         {
             continue;
@@ -252,6 +328,8 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
                     ("jhc", raw(true)),
                     ("jp2", Format::File(FileFormat::Jp2)),
                     ("jph", Format::File(FileFormat::Jph)),
+                    ("jpx", Format::Jpx),
+                    ("mj2", Format::Movie),
                 ];
                 let value = choice(&arguments.value(&name)?, &name, &choices)?;
                 set(&mut format, &name, value)?;
@@ -290,6 +368,10 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
                 let value = choice(&arguments.value(&name)?, &name, &choices)?;
                 set(&mut component_transform, &name, value)?;
             }
+            "--fields" => {
+                let value = choice(&arguments.value(&name)?, &name, &movie::FIELDS)?;
+                set(&mut fields, &name, value)?;
+            }
             "--max-threads" => {
                 let value = parse_max_threads(&arguments.value(&name)?)?;
                 set(&mut max_threads, &name, value)?;
@@ -312,12 +394,25 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
         Some(format) => format,
         None => format_of(&output)?,
     };
+    let movie = if format == Format::Movie {
+        file.check_movie()?;
+        Some(Movie {
+            rate: stream.movie_rate()?,
+            fields,
+        })
+    } else if fields.is_some() {
+        return Err("--fields is for Motion JPEG 2000 files, and OUTPUT is not one".to_owned());
+    } else {
+        None
+    };
     stream.check()?;
-    file.check(format.file())?;
+    jpx.check(format == Format::Jpx)?;
+    file.check(format.is_raw())?;
     let keep_palette = keep_palette.unwrap_or(false);
-    if keep_palette && format.file().is_none() {
+    if keep_palette && format.is_raw() {
         return Err(
-            "--palette keep is for JP2 and JPH files, and OUTPUT is a raw codestream".to_owned(),
+            "--palette keep is for JP2, JPH, JPX and Motion JPEG 2000 files, and OUTPUT is a raw codestream"
+                .to_owned(),
         );
     }
     Ok(Some(Request {
@@ -336,6 +431,8 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
         component_transform,
         stream,
         file,
+        jpx,
+        movie,
         max_threads,
         max_working_bytes,
         max_output_bytes,
@@ -352,8 +449,10 @@ fn format_of(output: &Path) -> Result<Format, String> {
         }),
         Some("jp2") => Ok(Format::File(FileFormat::Jp2)),
         Some("jph") => Ok(Format::File(FileFormat::Jph)),
+        Some("jpx") => Ok(Format::Jpx),
+        Some("mj2" | "mjp2") => Ok(Format::Movie),
         _ => Err(format!(
-            "the name of {} does not end in .j2k, .j2c, .jpc, .jhc, .jp2 or .jph; choose a --format",
+            "the name of {} does not end in .j2k, .j2c, .jpc, .jhc, .jp2, .jph, .jpx, .mj2 or .mjp2; choose a --format",
             output.display()
         )),
     }
@@ -382,8 +481,92 @@ fn read_sources(paths: &[PathBuf], options: &ReadOptions) -> Result<Vec<Source>,
     Ok(sources)
 }
 
-/// The codestream or file of a request.
+/// The JPX file of a request, each of whose inputs is a codestream.
+fn encode_jpx(request: &Request) -> Result<Vec<u8>, String> {
+    let comments = request.stream.read_files()?;
+    let mut files = BTreeMap::new();
+    for path in request.file.files().chain(request.jpx.files()) {
+        // Once, since a pipe has its contents once.
+        if !files.contains_key(path) {
+            files.insert(path.to_owned(), read_input(path)?);
+        }
+    }
+    let mut inputs = Vec::with_capacity(request.inputs.len());
+    let mut encoded = false;
+    for (index, path) in request.inputs.iter().enumerate() {
+        let bytes = read_input(path)?;
+        let (codestream, source) = if jpx::is_codestream(&bytes) {
+            (bytes, Source::unknown())
+        } else {
+            let source = source::read(bytes, &request.read)
+                .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+            let rgb = request.jpx.rgb(index, &request.file, source.kind);
+            let codestream =
+                encode_stream(request, std::slice::from_ref(&source), rgb, &comments, None)
+                    .map_err(|error| format!("cannot encode {}: {error}", path.display()))?;
+            encoded = true;
+            (codestream, source.without_planes())
+        };
+        inputs.push(Input::new(path, codestream, source)?);
+    }
+    if !encoded {
+        request.check_kept()?;
+    }
+    request
+        .jpx
+        .write(&request.file, &inputs, &files)
+        .map_err(|error| format!("cannot write {}: {error}", request.output.display()))
+}
+
+/// The codestream, or file of one picture, of a request.
 fn encode(request: &Request, sources: &[Source]) -> Result<Vec<u8>, String> {
+    let first = sources.first().ok_or("there is no picture")?;
+    let comments = request.stream.read_files()?;
+    let rgb = request.file.rgb(first.kind);
+    let Some(format) = request.format.file() else {
+        return encode_stream(request, sources, rgb, &comments, None);
+    };
+    let files = request.file.read_files()?;
+    let files = files.iter().map(Vec::as_slice);
+    let description = request.file.describe(first, files)?;
+    let options = description.options(format);
+    encode_stream(request, sources, rgb, &comments, Some(&options))
+}
+
+/// The codestream of one picture, or the file round it that `file` describes.
+fn encode_stream(
+    request: &Request,
+    sources: &[Source],
+    rgb: bool,
+    comments: &[Vec<u8>],
+    file: Option<&FileWriteOptions<'_>>,
+) -> Result<Vec<u8>, String> {
+    encode_picture(
+        request,
+        sources,
+        rgb,
+        comments,
+        |image, options, markers, control| match file {
+            None => encode_general_with(image, options, markers, control),
+            Some(file) => encode_general_file(image, options, markers, control, file),
+        },
+    )
+}
+
+/// Give one picture to `encode` with all that the request says of its
+/// encoding. `rgb` tells whether components 0 to 2 are red, green and blue.
+fn encode_picture<T>(
+    request: &Request,
+    sources: &[Source],
+    rgb: bool,
+    comments: &[Vec<u8>],
+    encode: impl FnOnce(
+        &GeneralEncodeImage<'_>,
+        &GeneralEncodeOptions,
+        &GeneralEncodeMarkers<'_>,
+        &GeneralEncodeControl,
+    ) -> Result<T, J2kError>,
+) -> Result<T, String> {
     let first = sources.first().ok_or("there is no picture")?;
     let planes = sources
         .iter()
@@ -457,7 +640,7 @@ fn encode(request: &Request, sources: &[Source]) -> Result<Vec<u8>, String> {
     // The transform takes three components alike.
     let alike = planes.len() >= 3
         && first.palette.is_none()
-        && request.file.rgb(first.kind)
+        && rgb
         && (1..3).all(|index| {
             planes[index].1.bits == planes[0].1.bits
                 && separations[index] == separations[0]
@@ -473,8 +656,7 @@ fn encode(request: &Request, sources: &[Source]) -> Result<Vec<u8>, String> {
         .with_component_transform(request.component_transform.unwrap_or(alike));
     let options = request.stream.apply(options);
 
-    let comments = request.stream.read_files()?;
-    let borrowed = request.stream.borrowed(&comments);
+    let borrowed = request.stream.borrowed(comments);
     let markers = request.stream.markers(&borrowed);
     let mut control = GeneralEncodeControl::default();
     if let Some(threads) = request.max_threads {
@@ -487,13 +669,7 @@ fn encode(request: &Request, sources: &[Source]) -> Result<Vec<u8>, String> {
         control = control.with_max_output_bytes(bytes);
     }
 
-    let Some(format) = request.format.file() else {
-        return encode_general_with(&image, &options, &markers, &control)
-            .map_err(|error| error.to_string());
-    };
-    let files = request.file.read_files()?;
-    let description = request.file.describe(format, first, &files)?;
-    encode_general_file(&image, &options, &markers, &control, &description.options()).map_err(
+    encode(&image, &options, &markers, &control).map_err(
         |error| match error {
             J2kError::InvalidParameter {
                 parameter: "color", ..
@@ -583,7 +759,12 @@ mod tests {
                 high_throughput: true
             }
         );
-        for name in ["a", "a.jpx", "a.png", ".jp2"] {
+        assert_eq!(request(&["in", "a.jpx"]).unwrap().format, Format::Jpx);
+        for name in ["a.mj2", "a.MJP2"] {
+            let request = request(&["in", name, "--frame-rate=25"]).unwrap();
+            assert_eq!(request.format, Format::Movie, "{name}");
+        }
+        for name in ["a", "a.jpm", "a.png", ".jp2"] {
             let error = request(&["in", name]).unwrap_err();
             assert!(error.contains("choose a --format"), "{error}");
         }
@@ -626,6 +807,38 @@ mod tests {
     }
 
     #[test]
+    fn a_movie_has_a_rate_that_a_profile_may_share() {
+        let request = request(&["a", "b.mj2", "--frame-rate=24000/1001"]).unwrap();
+        let movie = Movie {
+            rate: (24_000, 1001),
+            fields: None,
+        };
+        assert_eq!(request.movie, Some(movie));
+        // It does not say how to encode a frame, unless a profile takes it.
+        assert!(!request.says_how_to_encode());
+        for (line, message) in [
+            (&[][..], "needs a --frame-rate"),
+            (&["--frame-rate=0"], "is 0"),
+            (&["--frame-rate=1/0"], "is 0"),
+            (&["--frame-rate=1", "--xml=x"], "--xml is not for"),
+            (
+                &[
+                    "--frame-rate=1",
+                    "--uuid-info=00000000000000000000000000000000=u",
+                ],
+                "--uuid-info is not for",
+            ),
+            (&["--frame-rate=1", "--layer=0"], "is for JPX files"),
+            (&["--frame-rate=1", "--time=5"], "is for JPX files"),
+            (&["--frame-rate=1", "--fields=both"], "--fields"),
+        ] {
+            let line = [&["a", "b.mj2"], line].concat();
+            let error = super::tests::request(&line).unwrap_err();
+            assert!(error.contains(message), "{line:?}: {error}");
+        }
+    }
+
+    #[test]
     fn contradictions_are_refused() {
         for (line, message) in [
             (&["--quality=5"][..], "encode has no option"),
@@ -635,6 +848,7 @@ mod tests {
             (&["--color=srgb"], "raw codestream"),
             (&["--frame-rate=24"], "--profile"),
             (&["--max-threads=0"], "thread"),
+            (&["--fields=top-first"], "for Motion JPEG 2000 files"),
         ] {
             let line = [&["a", "b.j2k"], line].concat();
             let error = request(&line).unwrap_err();

@@ -20,6 +20,7 @@ mod jpx;
 mod json;
 mod measure;
 mod measure_jpx;
+mod mj2;
 mod output;
 mod picture;
 mod source;
@@ -35,7 +36,7 @@ const RENDERED_LIMIT_EXCEEDED: &str = "rendered samples exceed the comparison li
 const RENDERED_REFUSED: &str = "the codec refused the rendered comparison";
 
 fn usage() -> &'static str {
-    "usage:\n  emuella-j2k info [--jpx] [--json] INPUT\n  emuella-j2k decode [options] INPUT OUTPUT\n  emuella-j2k encode [options] INPUT... OUTPUT\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] [--general-only] [--max-threads N] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k measure-pgx [--max-threads N] INPUT REFERENCE...\n  emuella-j2k measure-jpx [--max-threads N] INPUT (REFERENCE|-)..."
+    "usage:\n  emuella-j2k info [--jpx|--mj2] [--json] INPUT\n  emuella-j2k decode [options] INPUT OUTPUT\n  emuella-j2k encode [options] INPUT... OUTPUT\n  emuella-j2k inspect INPUT\n  emuella-j2k compare-pgx INPUT REFERENCE --component N [--all-components] [--before-component-transform] [--caller-owned-output] [--general-only] [--max-threads N] (--full-component|--output-window) --resolution-reduction N --output-origin-x N --output-origin-y N --width N --height N --bits-per-sample N (--signed|--unsigned) --peak-error-limit N --mean-squared-error-limit N\n  emuella-j2k compare-rendered-tiff-rgb INPUT REFERENCE --width N --height N --components 3 --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k compare-component-pgm INPUT REFERENCE --component N --width N --height N --peak-error-limit N [--general-only] [--max-threads N]\n  emuella-j2k measure-pgx [--max-threads N] INPUT REFERENCE...\n  emuella-j2k measure-jpx [--max-threads N] INPUT (REFERENCE|-)..."
 }
 
 /// The full-image comparison of one reconstructed image component with an

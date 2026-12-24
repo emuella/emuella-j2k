@@ -1,12 +1,14 @@
 //! General encoding for JavaScript: typed arrays to raw codestreams and to JP2
-//! and JPH files, and codestreams to files.
+//! and JPH files, and codestreams to files. `movie` writes Motion JPEG 2000
+//! files.
 //!
 //! Every operation calls the facade's `encode_general` family, so the bytes
 //! are the ones those functions return. This module owns only the JavaScript
 //! form of the parameters. None of its functions leaves anything in the
-//! module's memory.
+//! module's memory, except that a movie to write keeps its tables there.
 
 mod file;
+mod movie;
 mod parameters;
 mod samples;
 
@@ -33,7 +35,14 @@ pub fn encode(
     guard::check()?;
     let picture = Picture::read(&image)?;
     let encoding = Encoding::read(&options)?;
-    coded(&picture, &encoding, encode_general_with)
+    coded(
+        &picture,
+        &encoding,
+        |image, options, markers, control| {
+            encode_general_with(image, options, markers, control).map_err(codec)
+        },
+        output::bytes,
+    )
 }
 
 /// Encode an image in a JP2 or JPH file.
@@ -47,9 +56,15 @@ pub fn encode_file(
     let picture = Picture::read(&image)?;
     let file = File::read(&file)?;
     let encoding = Encoding::read(&options)?;
-    coded(&picture, &encoding, |image, options, markers, control| {
-        file.describe(|file| encode_general_file(image, options, markers, control, file))
-    })
+    coded(
+        &picture,
+        &encoding,
+        |image, options, markers, control| {
+            file.describe(|file| encode_general_file(image, options, markers, control, file))
+                .map_err(codec)
+        },
+        output::bytes,
+    )
 }
 
 /// What an image needs to be encoded, with every check that comes before its
@@ -121,7 +136,8 @@ fn requirements(
         .map_err(codec)
 }
 
-/// Encode an image with `code`, on a copy of its samples.
+/// Encode an image with `code`, on a copy of its samples, and give the result
+/// to `present`.
 fn coded(
     picture: &Picture,
     encoding: &Encoding,
@@ -130,7 +146,8 @@ fn coded(
         &GeneralEncodeOptions,
         &GeneralEncodeMarkers<'_>,
         &GeneralEncodeControl<'_>,
-    ) -> Result<Vec<u8>, J2kError>,
+    ) -> Result<Vec<u8>, JsValue>,
+    present: impl FnOnce(&[u8]) -> Result<JsValue, JsValue>,
 ) -> Result<JsValue, JsValue> {
     let control = &encoding.control;
     guard::run(|| {
@@ -148,11 +165,9 @@ fn coded(
     let copies = picture.copies()?;
     guard::run(|| {
         picture.check_spare_bytes(&copies).map_err(codec)?;
-        let bytes = encoding
-            .describe(picture, Some(&copies), |image, options, markers| {
-                code(image, options, markers, control)
-            })
-            .map_err(codec)?;
-        output::bytes(&bytes)
+        let bytes = encoding.describe(picture, Some(&copies), |image, options, markers| {
+            code(image, options, markers, control)
+        })?;
+        present(&bytes)
     })
 }

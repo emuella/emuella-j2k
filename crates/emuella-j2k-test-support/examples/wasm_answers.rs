@@ -9,6 +9,15 @@
 //! of the samples, or the refusal. It also writes two larger images, on which
 //! the package's memory is measured, and more encodes with regions of interest
 //! than the Python binding's cases have. One more file has colour code points.
+//! `movies.json` has the answers for Motion JPEG 2000 files, which
+//! `support/movie_answers.rs` describes.
+
+#[path = "support/icc_profile.rs"]
+mod icc_profile;
+#[path = "support/movie_answers.rs"]
+mod movie_answers;
+#[path = "support/movies.rs"]
+mod movies;
 
 use std::path::{Path, PathBuf};
 
@@ -64,6 +73,7 @@ fn main() {
         .unwrap(),
     )
     .unwrap();
+    movie_answers::write(&directory);
 }
 
 fn read(directory: &Path, name: &str) -> Value {

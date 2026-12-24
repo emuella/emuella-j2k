@@ -22,7 +22,7 @@ struct Target {
 /// Refuse to write to `path` when it exists without `force`, or leads to one of
 /// `inputs`.
 pub(crate) fn check(path: &Path, inputs: &[&Path], force: bool) -> Result<(), String> {
-    if !force && path.symlink_metadata().is_ok() {
+    if !force && (path.symlink_metadata().is_ok() || device(path)) {
         return Err(exists(path));
     }
     if inputs.iter().any(|input| same_file(path, input)) {
@@ -61,10 +61,18 @@ impl<'a> Files<'a> {
     ) -> Result<(), String> {
         check(path, self.inputs, self.force)?;
         let (file, target) = open(path, self.force, &mut self.temporary_names)?;
+        let made = target.made;
         self.targets.push(target);
         let mut out = BufWriter::new(file);
         write(&mut out).map_err(|error| cannot_write(path, error))?;
-        out.flush().map_err(|error| cannot_write(path, error))
+        out.flush().map_err(|error| cannot_write(path, error))?;
+        if made {
+            // The system can fail to store what it has accepted. This says so
+            // while the old file is still there, and closing cannot.
+            let stored = out.get_ref().sync_all();
+            stored.map_err(|error| cannot_write(path, error))?;
+        }
+        Ok(())
     }
 
     /// Give every file its name. They are replaced one by one, so a failure
@@ -124,6 +132,7 @@ fn open(
     options.write(true);
     let existing = if force { fs::metadata(path).ok() } else { None };
     let direct = match &existing {
+        _ if force && device(path) => Some(options.open(path)),
         // The name leads to a file that this program was started with, such
         // as /dev/stdout, so replacing the name would not reach it.
         Some(metadata) if metadata.is_file() => standard_stream(metadata).map(Ok),
@@ -185,6 +194,29 @@ fn open(
         path,
         "every name for a temporary file beside it is taken",
     ))
+}
+
+/// Whether `path` is the name of a device of Windows, such as `NUL`, which every
+/// folder has and whose metadata cannot be read.
+#[cfg(windows)]
+fn device(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Ok(path) = std::path::absolute(path) else {
+        return false;
+    };
+    let mut parts = path.components();
+    let device = matches!(
+        parts.next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::DeviceNS(_))
+    );
+    // What follows is a file of a drive, or a pipe.
+    device && !parts.any(|part| matches!(part, Component::Normal(_)))
+}
+
+/// Elsewhere the metadata tells.
+#[cfg(not(windows))]
+fn device(_: &Path) -> bool {
+    false
 }
 
 /// The standard output or error stream, when it is the file of `metadata`. It

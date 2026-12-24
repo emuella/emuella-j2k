@@ -8,8 +8,9 @@
  * exactly once after all calls using it have quiesced; destroy accepts null.
  *
  * A decoder borrows the source context until decoder destruction. Only
- * emuella_j2k_container_decoder_create, emuella_j2k_file_metadata_read and
- * emuella_j2k_jpx_file_create_positioned need it no longer than their one call.
+ * emuella_j2k_container_decoder_create, emuella_j2k_file_metadata_read,
+ * emuella_j2k_jpx_file_create_positioned and
+ * emuella_j2k_mj2_movie_create_positioned need it no longer than their one call.
  * The source bytes, length and context identity must remain unchanged, and
  * read_at must be safe for concurrent invocation, fill the requested range
  * completely, retain no destination pointer, use no related handle but to
@@ -614,6 +615,151 @@
 #define EMUELLA_J2K_METADATA_XML 0
 
 /**
+ * The contents of the JP2 Header box of the frames.
+ */
+#define EMUELLA_J2K_MJ2_DATA_JP2_HEADER 0
+
+/**
+ * The start of each codestream, which the samples leave out.
+ */
+#define EMUELLA_J2K_MJ2_DATA_PREFIX 1
+
+/**
+ * The profiles that the codestreams conform to, 4 bytes each.
+ */
+#define EMUELLA_J2K_MJ2_DATA_PROFILES 2
+
+/**
+ * An edit that holds the media at one time.
+ */
+#define EMUELLA_J2K_MJ2_EDIT_DWELL 2
+
+/**
+ * An edit that shows nothing.
+ */
+#define EMUELLA_J2K_MJ2_EDIT_EMPTY 0
+
+/**
+ * An edit that plays the media from a time on.
+ */
+#define EMUELLA_J2K_MJ2_EDIT_MEDIA 1
+
+/**
+ * A frame is two codestreams, of the field with the second line and then of the
+ * other.
+ */
+#define EMUELLA_J2K_MJ2_FIELDS_BOTTOM_FIRST 3
+
+/**
+ * A frame is two codestreams, of the field with the first line and then of the
+ * other.
+ */
+#define EMUELLA_J2K_MJ2_FIELDS_TOP_FIRST 2
+
+/**
+ * A frame is two codestreams, of fields whose order is not known.
+ */
+#define EMUELLA_J2K_MJ2_FIELDS_UNKNOWN_ORDER 1
+
+/**
+ * A frame is one codestream.
+ */
+#define EMUELLA_J2K_MJ2_FIELDS_WHOLE 0
+
+/**
+ * Motion JPEG 2000 frames (`mjp2`).
+ */
+#define EMUELLA_J2K_MJ2_FORMAT_MOTION_JPEG_2000 0
+
+/**
+ * Uncompressed audio in offset binary (`raw `).
+ */
+#define EMUELLA_J2K_MJ2_FORMAT_OFFSET_BINARY 1
+
+/**
+ * Another format, whose samples are not read as frames or audio.
+ */
+#define EMUELLA_J2K_MJ2_FORMAT_OTHER 3
+
+/**
+ * Uncompressed audio in two's complement, most significant byte first
+ * (`twos`).
+ */
+#define EMUELLA_J2K_MJ2_FORMAT_TWOS_COMPLEMENT 2
+
+/**
+ * The samples of a track are sound, at least some of it uncompressed.
+ */
+#define EMUELLA_J2K_MJ2_MEDIA_AUDIO 1
+
+/**
+ * The samples of a track are anything else, and are not read.
+ */
+#define EMUELLA_J2K_MJ2_MEDIA_OTHER 2
+
+/**
+ * The samples of a track are pictures, at least some of them Motion JPEG 2000
+ * frames.
+ */
+#define EMUELLA_J2K_MJ2_MEDIA_VIDEO 0
+
+/**
+ * How the material was scanned is not stated.
+ */
+#define EMUELLA_J2K_MJ2_ORIGINAL_NOT_STATED 0
+
+/**
+ * The material was scanned as two fields, the one with the first line earlier.
+ */
+#define EMUELLA_J2K_MJ2_ORIGINAL_TOP_EARLIER 3
+
+/**
+ * The material was scanned as two fields, the one with the first line later.
+ */
+#define EMUELLA_J2K_MJ2_ORIGINAL_TOP_LATER 4
+
+/**
+ * The material was scanned as two fields, in an order that is not known.
+ */
+#define EMUELLA_J2K_MJ2_ORIGINAL_UNKNOWN_ORDER 2
+
+/**
+ * The material was scanned as whole frames.
+ */
+#define EMUELLA_J2K_MJ2_ORIGINAL_WHOLE 1
+
+/**
+ * Whatever a later release adds to a list of values for Motion JPEG 2000
+ * files, where this ABI has no value for it yet.
+ */
+#define EMUELLA_J2K_MJ2_OTHER 255
+
+/**
+ * The field that has the second line of the frame.
+ */
+#define EMUELLA_J2K_MJ2_PICTURE_BOTTOM_FIELD 4
+
+/**
+ * The field of the first codestream of a sample.
+ */
+#define EMUELLA_J2K_MJ2_PICTURE_FIRST_FIELD 1
+
+/**
+ * The whole frame. The lines of two fields are put together.
+ */
+#define EMUELLA_J2K_MJ2_PICTURE_FRAME 0
+
+/**
+ * The field of the second codestream of a sample.
+ */
+#define EMUELLA_J2K_MJ2_PICTURE_SECOND_FIELD 2
+
+/**
+ * The field that has the first line of the frame.
+ */
+#define EMUELLA_J2K_MJ2_PICTURE_TOP_FIELD 3
+
+/**
  * Packet headers in the bit stream, each before its packet's data.
  */
 #define EMUELLA_J2K_PACKET_HEADERS_BIT_STREAM 0
@@ -795,6 +941,17 @@ typedef struct EmuellaJ2kJpxFile EmuellaJ2kJpxFile;
  * The pictures of one presentation thread of a JPX file, made one at a time.
  */
 typedef struct EmuellaJ2kJpxFrames EmuellaJ2kJpxFrames;
+
+/**
+ * A Motion JPEG 2000 file that was opened, immutable and owned by the library.
+ */
+typedef struct EmuellaJ2kMj2Movie EmuellaJ2kMj2Movie;
+
+/**
+ * A Motion JPEG 2000 file that is being written, owned by the library. It holds
+ * where each sample is, and no frame.
+ */
+typedef struct EmuellaJ2kMj2Writer EmuellaJ2kMj2Writer;
 
 typedef struct EmuellaJ2kWorkspace EmuellaJ2kWorkspace;
 
@@ -2908,6 +3065,583 @@ typedef struct EmuellaJ2kJpxContentsV0 {
 } EmuellaJ2kJpxContentsV0;
 
 /**
+ * The part of a picture to show: its size, and the offset of its centre from
+ * that of the picture. Each is a fraction.
+ */
+typedef struct EmuellaJ2kMj2CleanApertureV0 {
+  uint32_t width_numerator;
+  uint32_t width_denominator;
+  uint32_t height_numerator;
+  uint32_t height_denominator;
+  int32_t horizontal_offset_numerator;
+  uint32_t horizontal_offset_denominator;
+  int32_t vertical_offset_numerator;
+  uint32_t vertical_offset_denominator;
+} EmuellaJ2kMj2CleanApertureV0;
+
+/**
+ * A sample entry: what the samples that name it are. The fields that do not
+ * apply to its `format` are zero.
+ */
+typedef struct EmuellaJ2kMj2DescriptionV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Bytes of `EMUELLA_J2K_MJ2_DATA_JP2_HEADER`: the boxes that give the
+   * colour, palette, channels and opacity of every frame, as they would those
+   * of the image in a JP2 file.
+   */
+  size_t jp2_header_bytes;
+  /**
+   * Bytes of `EMUELLA_J2K_MJ2_DATA_PREFIX`. Zero where codestreams are whole.
+   */
+  size_t prefix_bytes;
+  /**
+   * Bytes of `EMUELLA_J2K_MJ2_DATA_PROFILES`, when `has_profiles` is one.
+   */
+  size_t profiles_bytes;
+  /**
+   * Size of a frame, with both of its fields where it has two.
+   */
+  uint32_t width;
+  uint32_t height;
+  /**
+   * Pixels per inch across and down, 16.16 fixed-point numbers, of the
+   * component with the highest resolution.
+   */
+  uint32_t horizontal_resolution;
+  uint32_t vertical_resolution;
+  /**
+   * The shape of a pixel, when `has_pixel_aspect_ratio` is one. Decoded
+   * pictures are not changed by it.
+   */
+  uint32_t horizontal_spacing;
+  uint32_t vertical_spacing;
+  /**
+   * The part of the picture to show, when `has_clean_aperture` is one.
+   * Decoded pictures are not cropped to it.
+   */
+  struct EmuellaJ2kMj2CleanApertureV0 clean_aperture;
+  /**
+   * The rate of audio in the sample entry, a 16.16 fixed-point number.
+   */
+  uint32_t sample_rate;
+  /**
+   * The rate of audio that a Sampling Rate box gives in its place, when
+   * `has_sampling_rate` is one.
+   */
+  uint32_t sampling_rate;
+  /**
+   * Components in each codestream.
+   */
+  uint16_t components;
+  /**
+   * What the pictures hold: 0x18 is colour without alpha, 0x28 greyscale
+   * without alpha, and 0x20 either with alpha.
+   */
+  uint16_t depth;
+  /**
+   * Channels of audio.
+   */
+  uint16_t channels;
+  /**
+   * Bits of each value of audio.
+   */
+  uint16_t bits_per_sample;
+  /**
+   * The format of a sample entry of `EMUELLA_J2K_MJ2_FORMAT_OTHER`.
+   */
+  uint8_t other_format[4];
+  /**
+   * An `EMUELLA_J2K_MJ2_FORMAT_*` value.
+   */
+  uint8_t format;
+  /**
+   * An `EMUELLA_J2K_MJ2_FIELDS_*` value: how many codestreams a frame has.
+   */
+  uint8_t fields;
+  /**
+   * An `EMUELLA_J2K_MJ2_ORIGINAL_*` value: how the material was scanned.
+   */
+  uint8_t original_format;
+  /**
+   * Where chroma samples lie, when `has_subsampling` is one. Decoded pictures
+   * are not changed by it.
+   */
+  uint8_t horizontal_subsampling;
+  uint8_t vertical_subsampling;
+  uint8_t horizontal_subsampling_offset;
+  uint8_t vertical_subsampling_offset;
+  uint8_t has_profiles;
+  uint8_t has_subsampling;
+  uint8_t has_pixel_aspect_ratio;
+  uint8_t has_clean_aperture;
+  uint8_t has_sampling_rate;
+} EmuellaJ2kMj2DescriptionV0;
+
+/**
+ * An entry of an edit list, which says when a track's media is shown.
+ */
+typedef struct EmuellaJ2kMj2EditV0 {
+  /**
+   * How long the edit lasts, in units of the movie's timescale.
+   */
+  uint64_t duration;
+  /**
+   * The time in the media, in units of the track's timescale. Zero for an
+   * empty edit.
+   */
+  uint64_t media_time;
+  /**
+   * An `EMUELLA_J2K_MJ2_EDIT_*` value.
+   */
+  uint8_t kind;
+  uint8_t reserved_bytes[7];
+} EmuellaJ2kMj2EditV0;
+
+/**
+ * A transformation of pictures: `x' = a x + c y + tx` and `y' = b x + d y + ty`.
+ * All six are 16.16 fixed-point numbers.
+ */
+typedef struct EmuellaJ2kMj2MatrixV0 {
+  int32_t a;
+  int32_t b;
+  int32_t c;
+  int32_t d;
+  int32_t tx;
+  int32_t ty;
+} EmuellaJ2kMj2MatrixV0;
+
+/**
+ * What a Motion JPEG 2000 file says of the whole movie.
+ */
+typedef struct EmuellaJ2kMj2MovieInfoV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Brands of 4 bytes for `emuella_j2k_mj2_movie_copy_compatible_brands`.
+   */
+  size_t compatible_brand_count;
+  /**
+   * Tracks, whether or not their samples can be read.
+   */
+  size_t track_count;
+  /**
+   * The duration that the file states, in units of `timescale`, when
+   * `has_duration` is one. Zero where the file says that it is not known.
+   */
+  uint64_t duration;
+  /**
+   * When the movie was made, in seconds since the start of 1904 in UTC.
+   */
+  uint64_t creation_time;
+  /**
+   * When the movie was last changed, on the same clock.
+   */
+  uint64_t modification_time;
+  /**
+   * Units per second of movie time. Never zero.
+   */
+  uint32_t timescale;
+  /**
+   * The preferred rate of playback, a 16.16 fixed-point number.
+   */
+  int32_t rate;
+  /**
+   * The transformation of the whole presentation.
+   */
+  struct EmuellaJ2kMj2MatrixV0 matrix;
+  /**
+   * The preferred volume, an 8.8 fixed-point number.
+   */
+  int16_t volume;
+  uint8_t has_duration;
+  uint8_t reserved_bytes[5];
+} EmuellaJ2kMj2MovieInfoV0;
+
+/**
+ * A sample: one frame, or one value of each channel of audio.
+ */
+typedef struct EmuellaJ2kMj2SampleV0 {
+  /**
+   * Where the bytes of the sample are in the file.
+   */
+  uint64_t offset;
+  /**
+   * When the sample is decoded, in units of the track's timescale.
+   */
+  uint64_t decode_time;
+  /**
+   * When the sample is shown, on the same clock.
+   */
+  uint64_t composition_time;
+  /**
+   * The number of its sample entry, from zero.
+   */
+  size_t description;
+  /**
+   * Its number in decoding order, from zero.
+   */
+  uint32_t index;
+  /**
+   * How long it lasts, in units of the track's timescale.
+   */
+  uint32_t duration;
+  size_t data_bytes;
+} EmuellaJ2kMj2SampleV0;
+
+/**
+ * What a track shows at a time.
+ */
+typedef struct EmuellaJ2kMj2PresentedV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The time in the media that is reached, in units of the track's timescale
+   * and rounded down. It is within the sample.
+   */
+  uint64_t media_time;
+  /**
+   * The number of the edit that shows the sample, when `has_edit` is one.
+   */
+  size_t edit;
+  struct EmuellaJ2kMj2SampleV0 sample;
+  /**
+   * Zero where the track shows nothing at the time, and then every other
+   * field is zero.
+   */
+  uint8_t is_shown;
+  /**
+   * Zero for a track without an edit list.
+   */
+  uint8_t has_edit;
+  uint8_t reserved_bytes[6];
+} EmuellaJ2kMj2PresentedV0;
+
+/**
+ * A track of a Motion JPEG 2000 file.
+ *
+ * The layer, matrices, display size and graphics mode say how a player composes
+ * the tracks. No decoded picture is changed by them.
+ */
+typedef struct EmuellaJ2kMj2TrackV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Edits for `emuella_j2k_mj2_movie_edit`. Without any, the media starts
+   * with the movie.
+   */
+  size_t edit_count;
+  /**
+   * Sample entries for `emuella_j2k_mj2_movie_description`.
+   */
+  size_t description_count;
+  /**
+   * When the track was made, in seconds since the start of 1904 in UTC.
+   */
+  uint64_t creation_time;
+  /**
+   * When the track was last changed, on the same clock.
+   */
+  uint64_t modification_time;
+  /**
+   * The duration that the file states, in units of the movie's timescale,
+   * when `has_duration` is one. Zero where it says that it is not known.
+   */
+  uint64_t duration;
+  /**
+   * The duration of the media that the file states, in units of `timescale`,
+   * when `has_media_duration` is one, likewise.
+   */
+  uint64_t media_duration;
+  /**
+   * The durations of all samples together, in units of `timescale`, when
+   * `has_samples` is one.
+   */
+  uint64_t sample_duration;
+  /**
+   * The number that identifies the track in every other function. Never zero.
+   */
+  uint32_t id;
+  /**
+   * Units per second of the media. Never zero.
+   */
+  uint32_t timescale;
+  /**
+   * Samples, when `has_samples` is one. A sample of video is one frame,
+   * whether it has one field or two.
+   */
+  uint32_t sample_count;
+  /**
+   * Width at which to show the pictures, a 16.16 fixed-point number, before
+   * the matrix applies. It need not be the width of the frames.
+   */
+  uint32_t width;
+  /**
+   * Height at which to show the pictures, likewise.
+   */
+  uint32_t height;
+  /**
+   * The transformation of this track's pictures.
+   */
+  struct EmuellaJ2kMj2MatrixV0 matrix;
+  /**
+   * Depth in the composition. Lower numbers are nearer the viewer.
+   */
+  int16_t layer;
+  /**
+   * Tracks of one non-zero group are alternatives to each other.
+   */
+  int16_t alternate_group;
+  /**
+   * Relative volume of an audio track, an 8.8 fixed-point number.
+   */
+  int16_t volume;
+  /**
+   * Place of audio in the stereo field, an 8.8 fixed-point number from -1
+   * (left) to 1 (right). Zero for other media.
+   */
+  int16_t balance;
+  /**
+   * How pictures combine with those behind them, by its number in ISO/IEC
+   * 15444-3, 4.6. Zero for other media.
+   */
+  uint16_t graphics_mode;
+  /**
+   * Red, green and blue for the modes that use a colour.
+   */
+  uint16_t opcolor[3];
+  /**
+   * The kind of media as the file names it, such as `vide`, `soun` or
+   * `hint`.
+   */
+  uint8_t handler[4];
+  /**
+   * The language of the media, three letters of ISO 639-2.
+   */
+  uint8_t language[3];
+  /**
+   * An `EMUELLA_J2K_MJ2_MEDIA_*` value.
+   */
+  uint8_t media;
+  /**
+   * Zero where a player is to treat the track as if it were not there. It can
+   * be read all the same.
+   */
+  uint8_t enabled;
+  /**
+   * One for a track that takes part in the presentation.
+   */
+  uint8_t in_movie;
+  /**
+   * One for a track that takes part in a preview of the presentation.
+   */
+  uint8_t in_preview;
+  /**
+   * One where `width` and `height` give a ratio alone and not a size.
+   */
+  uint8_t size_is_aspect_ratio;
+  uint8_t has_duration;
+  uint8_t has_media_duration;
+  /**
+   * Zero for a track whose samples cannot be read.
+   */
+  uint8_t has_samples;
+  uint8_t reserved_bytes[5];
+} EmuellaJ2kMj2TrackV0;
+
+/**
+ * The place of a track in the movie. A null pointer to this structure is as one
+ * with every field after `reserved` zero.
+ */
+typedef struct EmuellaJ2kMj2TrackOptionsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Tracks of one non-zero group are alternatives to each other.
+   */
+  int16_t alternate_group;
+  /**
+   * The language of the media, three small letters of ISO 639-2, or all zero
+   * for one that is not stated (`und`).
+   */
+  uint8_t language[3];
+  /**
+   * One for a track that is to be treated as if it were not there.
+   */
+  uint8_t disabled;
+  /**
+   * One for a track that takes no part in the presentation, or in a preview
+   * of it.
+   */
+  uint8_t not_in_movie;
+  uint8_t reserved_byte;
+} EmuellaJ2kMj2TrackOptionsV0;
+
+/**
+ * What to say of a track of uncompressed audio, whose timescale is its rate.
+ */
+typedef struct EmuellaJ2kMj2AudioOptionsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The place of the track in the movie, or null.
+   */
+  const struct EmuellaJ2kMj2TrackOptionsV0 *track;
+  /**
+   * Samples a second, from 1 to 65535.
+   */
+  uint32_t sample_rate;
+  /**
+   * Channels, whose values follow each other in every sample.
+   */
+  uint16_t channels;
+  /**
+   * 8 or 16.
+   */
+  uint16_t bits_per_sample;
+  /**
+   * Place in the stereo field, an 8.8 fixed-point number from -1 (left) to 1
+   * (right).
+   */
+  int16_t balance;
+  /**
+   * Relative volume, an 8.8 fixed-point number, zero without `has_volume`,
+   * which is full.
+   */
+  int16_t volume;
+  /**
+   * `EMUELLA_J2K_MJ2_FORMAT_OFFSET_BINARY` or
+   * `EMUELLA_J2K_MJ2_FORMAT_TWOS_COMPLEMENT`.
+   */
+  uint8_t format;
+  uint8_t has_volume;
+  uint8_t reserved_bytes[2];
+} EmuellaJ2kMj2AudioOptionsV0;
+
+/**
+ * What to say of a track of frames. The first frame gives the size and the
+ * components of all.
+ */
+typedef struct EmuellaJ2kMj2VideoOptionsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * The colour, palette, channels and resolution of each frame, as those of a
+   * JP2 file of it. Not null, `format` is `EMUELLA_J2K_FORMAT_JP2`, and there
+   * is no header and no metadata.
+   */
+  const struct EmuellaJ2kFileOptionsV0 *file;
+  /**
+   * The place of the track in the movie, or null.
+   */
+  const struct EmuellaJ2kMj2TrackOptionsV0 *track;
+  /**
+   * Units per second in which the frames' durations are given. Not zero.
+   */
+  uint32_t timescale;
+  /**
+   * The shape of a pixel, both zero without `has_pixel_aspect_ratio`.
+   */
+  uint32_t horizontal_spacing;
+  uint32_t vertical_spacing;
+  /**
+   * Width and height at which to show the pictures, 16.16 fixed-point
+   * numbers, both zero without `has_display_size`, which is those of a frame.
+   */
+  uint32_t display_width;
+  uint32_t display_height;
+  /**
+   * The part of the picture to show, all zero without `has_clean_aperture`.
+   */
+  struct EmuellaJ2kMj2CleanApertureV0 clean_aperture;
+  /**
+   * The transformation of the pictures, all zero without `has_matrix`, which
+   * is none.
+   */
+  struct EmuellaJ2kMj2MatrixV0 matrix;
+  /**
+   * How the pictures combine with those behind them, by its number in ISO/IEC
+   * 15444-3, 4.6. Zero without `has_graphics_mode`, which is the mode that
+   * the opacity among the channels calls for.
+   */
+  uint16_t graphics_mode;
+  /**
+   * The red, green and blue that the transparent mode leaves out. Zero for
+   * any other.
+   */
+  uint16_t opcolor[3];
+  /**
+   * Depth in the composition. Lower numbers are nearer the viewer.
+   */
+  int16_t layer;
+  /**
+   * An `EMUELLA_J2K_MJ2_FIELDS_*` value: whether a frame is one codestream,
+   * or two of its fields.
+   */
+  uint8_t fields;
+  /**
+   * An `EMUELLA_J2K_MJ2_ORIGINAL_*` value: how the material was scanned.
+   */
+  uint8_t original_format;
+  uint8_t has_graphics_mode;
+  uint8_t has_pixel_aspect_ratio;
+  uint8_t has_clean_aperture;
+  uint8_t has_display_size;
+  uint8_t has_matrix;
+  uint8_t reserved_bytes[11];
+} EmuellaJ2kMj2VideoOptionsV0;
+
+/**
+ * What to say of the whole movie.
+ */
+typedef struct EmuellaJ2kMj2WriteOptionsV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * When the movie and its tracks were made and last changed, in seconds
+   * since the start of 1904 in UTC.
+   */
+  uint64_t creation_time;
+  /**
+   * Units per second of movie time, in which edits are measured. Not zero.
+   */
+  uint32_t timescale;
+  /**
+   * The transformation of the whole presentation, all zero without
+   * `has_matrix`, which is none.
+   */
+  struct EmuellaJ2kMj2MatrixV0 matrix;
+  /**
+   * The preferred volume, an 8.8 fixed-point number, zero without
+   * `has_volume`, which is full.
+   */
+  int16_t volume;
+  uint8_t has_matrix;
+  uint8_t has_volume;
+} EmuellaJ2kMj2WriteOptionsV0;
+
+/**
+ * A codestream of a frame to write.
+ */
+typedef struct EmuellaJ2kMj2CodestreamV0 {
+  /**
+   * One whole Part 1 or HTJ2K codestream, from its SOC marker to its EOC
+   * marker.
+   */
+  const uint8_t *data;
+  size_t data_bytes;
+} EmuellaJ2kMj2CodestreamV0;
+
+/**
  * The operation was given a cancellation handle, and saw its request.
  */
 #define EMUELLA_J2K_STATUS_CANCELLED 9
@@ -3407,71 +4141,6 @@ EmuellaJ2kStatus emuella_j2k_encode(const struct EmuellaJ2kEncodeImageV0 *image,
                                     struct EmuellaJ2kError **error_output);
 
 /**
- * Encode an image to a raw codestream, or to a JP2 or JPH file.
- *
- * A null `file` gives the raw codestream. `options`, `markers` and `control`
- * may be null for the defaults. The bytes are those of the Rust facade's
- * `encode_general_with` and `encode_general_file` for the same description.
- * Read the result with `emuella_j2k_encoded_size` and
- * `emuella_j2k_encoded_copy`, or `emuella_j2k_encoded_write`. Failure clears
- * `output` to null and publishes nothing.
- *
- * Set both ceilings of `control` where the image or its parameters come from
- * someone who is not trusted; `EmuellaJ2kEncodeControlV0` says why.
- *
- * A description that cannot be encoded, a quality layer's target included,
- * fails with `INVALID_ARGUMENT`, a sample outside its declared precision with
- * `INVALID_INPUT`, and an exceeded limit of `control` or bound of the encoder
- * with `RESOURCE_LIMIT`. A stride, step or dimensions whose products overflow,
- * and memory that the system does not give the encoder, are also
- * `INVALID_INPUT`, with the cause in the diagnostic.
- *
- * # Safety
- * Every non-null input structure must provide a readable, initialised
- * size/version prefix and as much of the initialised structure as its
- * `struct_size` states. An image's components must be
- * `component_count` such structures, each `struct_size` bytes after the one
- * before. Every pointer with a non-zero count must name that many readable,
- * initialised, consecutive values, padding in and between rows of samples
- * included. All of it must stay readable and unwritten throughout this
- * synchronous call, by any thread; nothing is retained after it. `output` must
- * provide writable storage for one handle and a non-null `error_output` for
- * one error pointer, disjoint from every input and from each other. Returned
- * handles belong to the caller and must be released exactly once with their
- * matching destroy function. Null, misaligned and overflowing arguments are
- * rejected where checked; these checks do not establish allocation validity.
- */
-EmuellaJ2kStatus emuella_j2k_encode(const struct EmuellaJ2kEncodeImageV0 *image,
-                                    const struct EmuellaJ2kEncodeOptionsV0 *options,
-                                    const struct EmuellaJ2kEncodeMarkersV0 *markers,
-                                    const struct EmuellaJ2kEncodeControlV0 *control,
-                                    const struct EmuellaJ2kFileOptionsV0 *file,
-                                    struct EmuellaJ2kEncoded **output,
-                                    struct EmuellaJ2kError **error_output);
-
-/**
- * Encode as `emuella_j2k_encode` does, until `cancel` is requested.
- *
- * A request that is seen returns `EMUELLA_J2K_STATUS_CANCELLED` and clears
- * `output` to null. It is looked for before each code-block, each level of a
- * wavelet transform and each tile. A null `cancel` is an encode that cannot be
- * stopped.
- *
- * # Safety
- * The obligations of `emuella_j2k_encode` apply. `cancel` must be null or an
- * exact live cancellation handle from this library, not destroyed during the
- * call.
- */
-EmuellaJ2kStatus emuella_j2k_encode_cancellable(const struct EmuellaJ2kEncodeImageV0 *image,
-                                                const struct EmuellaJ2kEncodeOptionsV0 *options,
-                                                const struct EmuellaJ2kEncodeMarkersV0 *markers,
-                                                const struct EmuellaJ2kEncodeControlV0 *control,
-                                                const struct EmuellaJ2kFileOptionsV0 *file,
-                                                const struct EmuellaJ2kCancel *cancel,
-                                                struct EmuellaJ2kEncoded **output,
-                                                struct EmuellaJ2kError **error_output);
-
-/**
  * Encode as `emuella_j2k_encode` does, until `cancel` is requested.
  *
  * A request that is seen returns `EMUELLA_J2K_STATUS_CANCELLED` and clears
@@ -3512,43 +4181,6 @@ EmuellaJ2kStatus emuella_j2k_encode_requirements(const struct EmuellaJ2kEncodeIm
                                                  struct EmuellaJ2kError **error_output);
 
 /**
- * Tell what an image needs to be encoded, making every check of
- * `emuella_j2k_encode` that comes before the samples.
- *
- * `samples` and `sample_bytes` of each component are not read; the other
- * fields are. `options` and `markers` may be null for the defaults.
- *
- * # Safety
- * The obligations of `emuella_j2k_encode` for `image`, `options`, `markers`
- * and `error_output` apply, but for the samples. `output` must provide
- * writable storage for one structure, disjoint from every input.
- */
-EmuellaJ2kStatus emuella_j2k_encode_requirements(const struct EmuellaJ2kEncodeImageV0 *image,
-                                                 const struct EmuellaJ2kEncodeOptionsV0 *options,
-                                                 const struct EmuellaJ2kEncodeMarkersV0 *markers,
-                                                 struct EmuellaJ2kEncodeRequirementsV0 *output,
-                                                 struct EmuellaJ2kError **error_output);
-
-/**
- * Copy an encoded codestream or file to caller-owned memory.
- *
- * A `capacity` below the size that `emuella_j2k_encoded_size` gives fails with
- * `INVALID_ARGUMENT` before a byte is written. Bytes beyond the size are left
- * as they are.
- *
- * # Safety
- * `encoded` must be null or an exact live handle from this library, kept alive
- * for the call. `destination` must provide `capacity` writable bytes,
- * exclusively accessible during the call and disjoint from the handle. A
- * non-null `error_output` must provide writable, disjoint storage for one error
- * pointer.
- */
-EmuellaJ2kStatus emuella_j2k_encoded_copy(const struct EmuellaJ2kEncoded *encoded,
-                                          uint8_t *destination,
-                                          size_t capacity,
-                                          struct EmuellaJ2kError **error_output);
-
-/**
  * Copy an encoded codestream or file to caller-owned memory.
  *
  * A `capacity` below the size that `emuella_j2k_encoded_size` gives fails with
@@ -3578,16 +4210,6 @@ EmuellaJ2kStatus emuella_j2k_encoded_copy(const struct EmuellaJ2kEncoded *encode
 void emuella_j2k_encoded_destroy(struct EmuellaJ2kEncoded *encoded);
 
 /**
- * Destroy an encoded codestream or file.
- *
- * # Safety
- * `encoded` must be null or the exact live handle returned by this library. A
- * non-null handle transfers ownership back exactly once, after every call
- * using it has returned, and must not be used again or destroyed concurrently.
- */
-void emuella_j2k_encoded_destroy(struct EmuellaJ2kEncoded *encoded);
-
-/**
  * Read the exact size of an encoded codestream or file.
  *
  * # Safety
@@ -3598,41 +4220,6 @@ void emuella_j2k_encoded_destroy(struct EmuellaJ2kEncoded *encoded);
 EmuellaJ2kStatus emuella_j2k_encoded_size(const struct EmuellaJ2kEncoded *encoded,
                                           size_t *output,
                                           struct EmuellaJ2kError **error_output);
-
-/**
- * Read the exact size of an encoded codestream or file.
- *
- * # Safety
- * `encoded` must be null or an exact live handle from this library, kept alive
- * for the call. `output` must provide writable storage for one value and a
- * non-null `error_output` for one error pointer, disjoint from each other.
- */
-EmuellaJ2kStatus emuella_j2k_encoded_size(const struct EmuellaJ2kEncoded *encoded,
-                                          size_t *output,
-                                          struct EmuellaJ2kError **error_output);
-
-/**
- * Pass an encoded codestream or file to a writer callback.
- *
- * The callback runs on the calling thread, once for each piece of at most
- * `max_piece_bytes`, in ascending offsets without gaps. Its first non-zero
- * return ends the writing with `WRITER_IO`, and what it took is the caller's to
- * discard. The handle does not change, so the writing may start again.
- *
- * # Safety
- * `encoded` must be null or an exact live handle from this library, kept alive
- * for the call. `writer` must provide a readable, initialised size/version
- * prefix and, when it advertises the full size, the complete structure, with a
- * context valid for its callback throughout the call. The callback must use
- * the platform C calling convention, return normally without unwinding, read
- * no more than `length` bytes, neither write to them nor retain the pointer,
- * and not destroy the handle. It may otherwise call this library, with the
- * same handle too. A non-null
- * `error_output` must provide writable, disjoint storage for one error pointer.
- */
-EmuellaJ2kStatus emuella_j2k_encoded_write(const struct EmuellaJ2kEncoded *encoded,
-                                           const struct EmuellaJ2kWriterV0 *writer,
-                                           struct EmuellaJ2kError **error_output);
 
 /**
  * Pass an encoded codestream or file to a writer callback.
@@ -4786,6 +5373,427 @@ EmuellaJ2kStatus emuella_j2k_jpx_write(const struct EmuellaJ2kJpxContentsV0 *con
                                        struct EmuellaJ2kError **error_output);
 
 /**
+ * Copy the brands that a file is compatible with, 4 bytes for each of its
+ * `compatible_brand_count`.
+ *
+ * A `capacity` below what is needed fails with `INVALID_ARGUMENT` before a byte
+ * is written, here and in every function that copies the bytes of a movie.
+ *
+ * # Safety
+ * `movie` must be null or an exact live handle from this library, kept alive for
+ * the call. `destination` must provide `capacity` writable bytes, exclusively
+ * accessible during the call and disjoint from the handle. A non-null
+ * `error_output` must provide writable, disjoint storage for one error pointer.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_movie_copy_compatible_brands(const struct EmuellaJ2kMj2Movie *movie,
+                                                              uint8_t *destination,
+                                                              size_t capacity,
+                                                              struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy bytes of sample entry `index` of a track, those that `data`, an
+ * `EMUELLA_J2K_MJ2_DATA_*` value, names. An entry that is not one of frames has
+ * none, and is `INVALID_ARGUMENT`.
+ *
+ * # Safety
+ * As `emuella_j2k_mj2_movie_copy_compatible_brands`.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_movie_copy_description_data(const struct EmuellaJ2kMj2Movie *movie,
+                                                             uint32_t track,
+                                                             size_t index,
+                                                             uint8_t data,
+                                                             uint8_t *destination,
+                                                             size_t capacity,
+                                                             struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy the bytes of `count` samples of a track from number `first`, one after
+ * another, as they are in the file. Each has its `data_bytes`.
+ *
+ * The bytes of audio are its values, for each sample one of every channel in
+ * turn. Those of a frame are the boxes that hold its codestreams, without what
+ * `EMUELLA_J2K_MJ2_DATA_PREFIX` has.
+ *
+ * # Safety
+ * As `emuella_j2k_mj2_movie_copy_compatible_brands`.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_movie_copy_samples(const struct EmuellaJ2kMj2Movie *movie,
+                                                    uint32_t track,
+                                                    uint32_t first,
+                                                    size_t count,
+                                                    uint8_t *destination,
+                                                    size_t capacity,
+                                                    struct EmuellaJ2kError **error_output);
+
+/**
+ * Open a Motion JPEG 2000 file, any file whose File Type box lists `mjp2`.
+ *
+ * The library reads the whole file with one call of the source callback, once
+ * its length is known to be within `max_file_bytes` of `options`, and keeps the
+ * bytes. It reads the boxes that describe the movie, and no frame. Every
+ * operation on the handle reads those boxes again, so ask for the entries of a
+ * long list together. `options` may be null for
+ * `EMUELLA_J2K_CONTAINER_DEFAULT_MAX_FILE_BYTES`.
+ *
+ * Another kind of file, one that is encrypted or has its media elsewhere and
+ * one in movie fragments are `UNSUPPORTED`, damage is `INVALID_INPUT`, and a
+ * file that is too long `RESOURCE_LIMIT`. A track of a format that is not read
+ * is no reason to refuse the file.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_decoder_create` for `source`, `output` and
+ * `error_output` apply for the duration of this call only: the handle retains
+ * no source, context or callback. A non-null `options` must provide a readable,
+ * initialised size/version prefix and, when it advertises the full size, the
+ * complete initialised structure, for this call and disjoint from writable
+ * outputs. The handle belongs to the caller and must be released exactly once
+ * with `emuella_j2k_mj2_movie_destroy`.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_movie_create_positioned(const struct EmuellaJ2kSourceV0 *source,
+                                                         const struct EmuellaJ2kContainerOptionsV0 *options,
+                                                         struct EmuellaJ2kMj2Movie **output,
+                                                         struct EmuellaJ2kError **error_output);
+
+/**
+ * Decode a picture of frame `index` of a track, which counts from zero in
+ * decoding order: the frame, or one of its fields.
+ *
+ * `picture` is an `EMUELLA_J2K_MJ2_PICTURE_*` value. `request` and `icc` mean
+ * what they mean in `emuella_j2k_container_decode_with`, for a JP2 file with
+ * the codestream and header of the picture, and `icc` may be null. The matrices,
+ * layers, graphics mode and clean aperture of the tracks are not applied, and
+ * the decode cannot be cancelled.
+ *
+ * A track that is not one of frames is `UNSUPPORTED`, and a frame that there is
+ * not `INVALID_ARGUMENT`. Damage to a frame is a failure for that frame alone.
+ *
+ * # Safety
+ * `movie` must be null or an exact live handle from this library, kept alive for
+ * the call. `request`, and `icc` unless it is null, must each provide a readable,
+ * initialised size/version prefix and, when it advertises the full size, the
+ * complete initialised structure, for this call and disjoint from writable
+ * outputs. `output` must provide writable storage for one handle and a non-null
+ * `error_output` for one error pointer, disjoint from each other and from the
+ * handle. The image belongs to the caller, does not need the movie, and must be
+ * released exactly once with `emuella_j2k_image_destroy`.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_movie_decode(const struct EmuellaJ2kMj2Movie *movie,
+                                              uint32_t track,
+                                              uint32_t index,
+                                              uint8_t picture,
+                                              const struct EmuellaJ2kContainerDecodeRequestV0 *request,
+                                              const struct EmuellaJ2kIccOptionsV0 *icc,
+                                              struct EmuellaJ2kImage **output,
+                                              struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe sample entries of a track, which the `description` of a sample
+ * counts.
+ *
+ * # Safety
+ * As `emuella_j2k_mj2_movie_track`.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_movie_description(const struct EmuellaJ2kMj2Movie *movie,
+                                                   uint32_t track,
+                                                   size_t first,
+                                                   size_t count,
+                                                   struct EmuellaJ2kMj2DescriptionV0 *output,
+                                                   struct EmuellaJ2kError **error_output);
+
+/**
+ * Destroy a movie handle. The images that came from it stay as they are.
+ *
+ * # Safety
+ * `movie` must be null or the exact live handle returned by this library. A
+ * non-null handle transfers ownership back exactly once, after every call using
+ * it has returned, and must not be used again or destroyed concurrently.
+ */
+void emuella_j2k_mj2_movie_destroy(struct EmuellaJ2kMj2Movie *movie);
+
+/**
+ * Describe edits of a track, in the order of its list.
+ *
+ * # Safety
+ * As `emuella_j2k_mj2_movie_track`.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_movie_edit(const struct EmuellaJ2kMj2Movie *movie,
+                                            uint32_t track,
+                                            size_t first,
+                                            size_t count,
+                                            struct EmuellaJ2kMj2EditV0 *output,
+                                            struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe a movie.
+ *
+ * # Safety
+ * `movie` must be null or an exact live handle from this library, kept alive for
+ * the call. `output` must provide writable storage for one structure and a
+ * non-null `error_output` for one error pointer, disjoint from each other.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_movie_info(const struct EmuellaJ2kMj2Movie *movie,
+                                            struct EmuellaJ2kMj2MovieInfoV0 *output,
+                                            struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe samples of a track in decoding order: where each is in the file,
+ * how many bytes it has, and when it is decoded and shown.
+ *
+ * A track without `has_samples` is `UNSUPPORTED`.
+ *
+ * # Safety
+ * As `emuella_j2k_mj2_movie_track`.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_movie_sample(const struct EmuellaJ2kMj2Movie *movie,
+                                              uint32_t track,
+                                              uint32_t first,
+                                              size_t count,
+                                              struct EmuellaJ2kMj2SampleV0 *output,
+                                              struct EmuellaJ2kError **error_output);
+
+/**
+ * Find the sample that a track shows `time / timescale` seconds after the movie
+ * starts, through its edit list where there is one.
+ *
+ * The time may be in units of the movie, of the track or of anything else, and
+ * is not rounded. A `timescale` of 0 is `INVALID_ARGUMENT`. Before the media
+ * starts, in an empty edit and after the end, `is_shown` is 0. A time at which
+ * the file can be read in two ways is `UNSUPPORTED`, and so is a track without
+ * `has_samples`.
+ *
+ * # Safety
+ * As `emuella_j2k_mj2_movie_info`.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_movie_sample_at(const struct EmuellaJ2kMj2Movie *movie,
+                                                 uint32_t track,
+                                                 uint64_t time,
+                                                 uint32_t timescale,
+                                                 struct EmuellaJ2kMj2PresentedV0 *output,
+                                                 struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe `count` of the tracks of a movie, from number `first`, which counts
+ * from zero in the order of the file.
+ *
+ * Every other function takes the `id` of a track, which this one gives. A track
+ * that there is not is `INVALID_ARGUMENT` in all of them.
+ *
+ * Every function that describes a list of a movie takes `first` and `count` so,
+ * and writes `count` structures at `output`, or none: entries that the list does
+ * not have are `INVALID_ARGUMENT`. With a `count` of 0 it writes nothing, and
+ * `output` may be null.
+ *
+ * # Safety
+ * `movie` must be null or an exact live handle from this library, kept alive for
+ * the call. `output` must provide aligned, writable storage for `count`
+ * structures and a non-null `error_output` for one error pointer, disjoint from
+ * each other and from the handle.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_movie_track(const struct EmuellaJ2kMj2Movie *movie,
+                                             size_t first,
+                                             size_t count,
+                                             struct EmuellaJ2kMj2TrackV0 *output,
+                                             struct EmuellaJ2kError **error_output);
+
+/**
+ * Add a track of uncompressed audio, and give the number that identifies it, as
+ * `emuella_j2k_mj2_writer_add_video_track` does.
+ *
+ * A sample size other than 8 or 16 bits and a rate above 65535 samples a second
+ * are `UNSUPPORTED`.
+ *
+ * # Safety
+ * As `emuella_j2k_mj2_writer_add_video_track`.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_writer_add_audio_track(const struct EmuellaJ2kMj2Writer *mj2,
+                                                        const struct EmuellaJ2kMj2AudioOptionsV0 *options,
+                                                        uint32_t *track_output,
+                                                        struct EmuellaJ2kError **error_output);
+
+/**
+ * Add a track of frames, and give the number that identifies it here and in the
+ * file. Tracks count from 1, in the order in which they are added.
+ *
+ * What `options` names is copied. An option that is out of its range or
+ * contradicts another is `INVALID_ARGUMENT`, and a graphics mode that ISO/IEC
+ * 15444-3 does not define `UNSUPPORTED`. What the options say of the frames is
+ * checked with the first frame.
+ *
+ * One call at a time may use a handle. A call that finds another in progress is
+ * `INVALID_ARGUMENT`, in every function that takes one, and so is a call that a
+ * writer callback makes with the handle that it is called for.
+ *
+ * # Safety
+ * `mj2` must be null or an exact live handle from this library, kept alive for
+ * the call. `options`, and each structure that it names and that is not null,
+ * must provide a readable, initialised size/version prefix and, when it
+ * advertises the full size, the complete initialised structure, and every pointer
+ * with a non-zero count must name that many readable, initialised values, all for
+ * this call and disjoint from writable outputs. `track_output` must provide
+ * writable storage for one number and a non-null `error_output` for one error
+ * pointer, disjoint from each other and from the handle.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_writer_add_video_track(const struct EmuellaJ2kMj2Writer *mj2,
+                                                        const struct EmuellaJ2kMj2VideoOptionsV0 *options,
+                                                        uint32_t *track_output,
+                                                        struct EmuellaJ2kError **error_output);
+
+/**
+ * Start a Motion JPEG 2000 file, and pass the start of it to `writer`.
+ *
+ * Every function that adds to the file takes a writer, and passes it what the
+ * call adds, in pieces of at most its `max_piece_bytes`. The offsets are of the
+ * whole file and go on from call to call without gaps, so nothing has to be
+ * written twice or kept, and the writer may be a pipe. What is appended is what
+ * the Rust facade's `Mj2Writer` appends. The callback runs on the calling
+ * thread, after everything that the call checks or encodes.
+ *
+ * A failure before the callback leaves the file as it was, and the caller may go
+ * on. A callback that returns non-zero ends the call with `WRITER_IO`, and the
+ * file with it: every later call but `emuella_j2k_mj2_writer_destroy` is
+ * `INVALID_ARGUMENT`, and so it is after a panic. What the callback took is the
+ * caller's to discard then. A file is whole only once
+ * `emuella_j2k_mj2_writer_finish` has returned `OK`.
+ *
+ * # Safety
+ * `writer` and `options` must each provide a readable, initialised size/version
+ * prefix and, when it advertises the full size, the complete initialised
+ * structure, for this call and disjoint from writable outputs. The writer's
+ * context must be valid for its callback throughout the call, and neither is
+ * used after it. The callback must use the platform C calling convention, return
+ * normally without unwinding, read no more than `length` bytes, and neither write
+ * to them nor retain the pointer. `output` must provide writable storage for one
+ * handle and a non-null `error_output` for one error pointer, disjoint from each
+ * other and from the inputs. The handle belongs to the caller and must be
+ * released exactly once with `emuella_j2k_mj2_writer_destroy`.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_writer_create(const struct EmuellaJ2kWriterV0 *writer,
+                                               const struct EmuellaJ2kMj2WriteOptionsV0 *options,
+                                               struct EmuellaJ2kMj2Writer **output,
+                                               struct EmuellaJ2kError **error_output);
+
+/**
+ * Destroy a file that was being written. Nothing is passed to a writer: without
+ * `emuella_j2k_mj2_writer_finish`, what was written is no Motion JPEG 2000 file.
+ *
+ * # Safety
+ * `mj2` must be null or the exact live handle returned by this library. A
+ * non-null handle transfers ownership back exactly once, after every call using it
+ * has returned, and must not be used again or destroyed concurrently.
+ */
+void emuella_j2k_mj2_writer_destroy(struct EmuellaJ2kMj2Writer *mj2);
+
+/**
+ * Encode a frame as `emuella_j2k_encode_cancellable` does and add it, to be
+ * shown after the last one of its track for `duration` units of the track's
+ * timescale.
+ *
+ * `image` is the whole frame. For a track of two fields, every other line of each
+ * component goes in each field, and `options`, `markers` and `control` apply to
+ * each. `options`, `markers`, `control` and `cancel` may be null. A failure, or a
+ * request to cancel, passes nothing to the writer and leaves the file as it was.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_mj2_writer_write_frame` for `mj2`, `writer` and
+ * `error_output` apply, and those of `emuella_j2k_encode_cancellable` for
+ * `image`, `options`, `markers`, `control` and `cancel`.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_writer_encode_frame(const struct EmuellaJ2kMj2Writer *mj2,
+                                                     const struct EmuellaJ2kWriterV0 *writer,
+                                                     uint32_t track,
+                                                     const struct EmuellaJ2kEncodeImageV0 *image,
+                                                     const struct EmuellaJ2kEncodeOptionsV0 *options,
+                                                     const struct EmuellaJ2kEncodeMarkersV0 *markers,
+                                                     const struct EmuellaJ2kEncodeControlV0 *control,
+                                                     const struct EmuellaJ2kCancel *cancel,
+                                                     uint32_t duration,
+                                                     struct EmuellaJ2kError **error_output);
+
+/**
+ * End the file with the box that describes the movie. Nothing can be added after
+ * that, and the handle has only to be destroyed.
+ *
+ * A file without a track of frames, a track without samples, and an edit that
+ * lasts no time, shows media that its track does not have or is an empty one at
+ * the end are `INVALID_ARGUMENT`. The caller may put that right and call this
+ * again.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_mj2_writer_write_frame` for `mj2`, `writer` and
+ * `error_output` apply.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_writer_finish(const struct EmuellaJ2kMj2Writer *mj2,
+                                               const struct EmuellaJ2kWriterV0 *writer,
+                                               struct EmuellaJ2kError **error_output);
+
+/**
+ * Set the edit list of a track, which says when its media is shown, in place of
+ * any that it had. Without one, or with none in it, the whole media starts with
+ * the movie.
+ *
+ * The edits are copied. They may be given before the media that they show, so
+ * `emuella_j2k_mj2_writer_finish` checks them.
+ *
+ * # Safety
+ * `mj2` must be null or an exact live handle from this library, kept alive for
+ * the call. `edits` must name `edit_count` readable, initialised structures, or
+ * may be null for none. A non-null `error_output` must provide writable, disjoint
+ * storage for one error pointer.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_writer_set_edits(const struct EmuellaJ2kMj2Writer *mj2,
+                                                  uint32_t track,
+                                                  const struct EmuellaJ2kMj2EditV0 *edits,
+                                                  size_t edit_count,
+                                                  struct EmuellaJ2kError **error_output);
+
+/**
+ * Add samples of audio, copied byte for byte, to be heard after the last ones of
+ * their track.
+ *
+ * A sample has one value for each channel in turn, each of one byte or, for 16
+ * bits, two with the most significant first. A long track is best given in parts,
+ * since the file has a box and an entry in a table for each call. Bytes that are
+ * not one or more whole samples are `INVALID_ARGUMENT`.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_mj2_writer_write_frame` for `mj2`, `writer` and
+ * `error_output` apply. `samples` must provide `sample_bytes` readable,
+ * initialised bytes, unwritten throughout the call.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_writer_write_audio(const struct EmuellaJ2kMj2Writer *mj2,
+                                                    const struct EmuellaJ2kWriterV0 *writer,
+                                                    uint32_t track,
+                                                    const uint8_t *samples,
+                                                    size_t sample_bytes,
+                                                    struct EmuellaJ2kError **error_output);
+
+/**
+ * Add a frame that is already encoded, to be shown after the last one of its
+ * track for `duration` units of the track's timescale.
+ *
+ * `codestreams` has one codestream of the whole frame, or two of its fields in
+ * the order that the track states. Each is copied byte for byte, and its packets
+ * are not decoded. A codestream that is damaged or has bytes after it is
+ * `INVALID_INPUT`, and one that does not suit the track, or a duration of 0,
+ * `INVALID_ARGUMENT`.
+ *
+ * # Safety
+ * `mj2` must be null or an exact live handle from this library, kept alive for
+ * the call. The obligations of `emuella_j2k_mj2_writer_create` for `writer` and
+ * `error_output` apply, and the callback must not destroy the handle.
+ * `codestreams` must name `codestream_count` readable, initialised structures,
+ * each naming `data_bytes` readable, initialised bytes, all unwritten throughout
+ * the call.
+ */
+EmuellaJ2kStatus emuella_j2k_mj2_writer_write_frame(const struct EmuellaJ2kMj2Writer *mj2,
+                                                    const struct EmuellaJ2kWriterV0 *writer,
+                                                    uint32_t track,
+                                                    const struct EmuellaJ2kMj2CodestreamV0 *codestreams,
+                                                    size_t codestream_count,
+                                                    uint32_t duration,
+                                                    struct EmuellaJ2kError **error_output);
+
+/**
  * Return a library-owned NUL-terminated package version string.
  */
 const char *emuella_j2k_package_version(void);
@@ -4817,25 +5825,6 @@ EmuellaJ2kStatus emuella_j2k_workspace_create(struct EmuellaJ2kWorkspace **outpu
  * be used again or destroyed concurrently.
  */
 void emuella_j2k_workspace_destroy(struct EmuellaJ2kWorkspace *workspace);
-
-/**
- * Write a JP2 or JPH file around a codestream, whose bytes do not change.
- *
- * The bytes are those of the Rust facade's `wrap_codestream`. A codestream
- * that is damaged or truncated fails with `INVALID_INPUT`, and one that the
- * file cannot describe with the status of the reason. Failure clears `output`
- * to null and publishes nothing.
- *
- * # Safety
- * `codestream` must provide `codestream_bytes` readable, initialised bytes.
- * `file` must not be null. The obligations of `emuella_j2k_encode` for `file`,
- * `output` and `error_output`, and for inputs that must stay unwritten, apply.
- */
-EmuellaJ2kStatus emuella_j2k_wrap_codestream(const uint8_t *codestream,
-                                             size_t codestream_bytes,
-                                             const struct EmuellaJ2kFileOptionsV0 *file,
-                                             struct EmuellaJ2kEncoded **output,
-                                             struct EmuellaJ2kError **error_output);
 
 /**
  * Write a JP2 or JPH file around a codestream, whose bytes do not change.

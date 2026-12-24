@@ -8,7 +8,8 @@ compatibility promise before the first release.
 The package is an adapter over the [Rust facade](rust-api.md). It calls the
 facade and adds no codec behaviour: admission, sample values, descriptions and
 refusals are the facade's. It inspects, decodes and encodes raw J2K and HTJ2K
-codestreams, and JP2 and JPH files, and it reads [JPX files](#jpx-files).
+codestreams, and JP2 and JPH files, and it reads and writes [JPX
+files](#jpx-files) and [Motion JPEG 2000 files](#motion-jpeg-2000-files).
 
 ## Build and load
 
@@ -45,8 +46,8 @@ In Node, give the module's bytes instead:
 Each call runs to its end on the thread that makes it, and a large image takes
 seconds. Work in a worker to keep a page responsive.
 
-The module is 4.1 MB, or 1.2 MB with gzip, and holds the whole codec. Its
-JavaScript is 29 kB. Serve the module as `application/wasm`, so that a browser
+The module is 4.9 MB, or 1.5 MB with gzip, and holds the whole codec. Its
+JavaScript is 39 kB. Serve the module as `application/wasm`, so that a browser
 compiles it while it arrives.
 
 ### Example
@@ -86,6 +87,9 @@ the facade's refusal, if any, and otherwise an `UnsupportedError` with feature
 `"component_layout"`, because rendered channels are described only by the
 decoded image.
 
+A raw codestream that uses the [extensions of Part 2](part2-encoding.md) decodes
+as it does natively, but this page makes no promise of it.
+
 ### Options
 
 Options are one object, and every property is optional. `undefined` and `null`
@@ -123,7 +127,8 @@ file](#jpx-files), which are each a `bigint`. The codec's counts, sizes and
 coordinates there are 32 bits or fewer, and places in the data are below 2^53, so
 each is exact. Two that a JPX file can give are not when they are above 2^53 − 1:
 the place of a fragment in another file, which is never read, and a time in
-milliseconds. They are then the nearest `number`.
+milliseconds. They are then the nearest `number`, as are the times, durations and
+dates of a [Motion JPEG 2000 file](#motion-jpeg-2000-files) above that.
 
 ### Samples
 
@@ -179,8 +184,9 @@ codestream, layer or picture. Look at the list before the samples: nothing else
 says that a rule is broken.
 
 `Decoder` also takes a JPX file that lists `jp2 `, as the JP2 file that it is. It
-gives the first image and does not say which rules of JPX the file breaks. Choose
-`JpxFile` to have the list and everything else in the file.
+gives the first image, in `components` mode alone when the file has several
+codestreams, and does not say which rules of JPX the file breaks. Choose `JpxFile`
+to have the list and everything else in the file.
 
 | Member | Facade operation | Result |
 | --- | --- | --- |
@@ -221,6 +227,179 @@ holds the last picture and the layers that a later one uses again. It releases a
 of this after the last picture or an error, or when a `for` loop is left early. If
 you call `next()` yourself and stop before the end, call `return()` or `free()`.
 
+### Writing one
+
+`writeJpx(contents)` is the facade's `write_jpx`. It gives a `Uint8Array` with the
+same bytes for the same contents, and decodes and codes nothing: codestreams go in
+as they are. [Writing a file](jpx.md#writing-a-file) says what the facade fills in
+and what it refuses.
+
+```js
+const slides = pictures.map((picture) => ({ data: encode(picture) }));
+const file = writeJpx({
+  codestreams: slides,
+  defaultLayerHeader: { colorSpecifications: [{ method: "enumerated", space: 16 }] },
+  composition: {
+    width: 640,
+    height: 480,
+    repeats: null, // without end
+    instructionSets: [{ tick: 1, instructions: slides.map(() => ({ life: 2000 })) }],
+  },
+});
+```
+
+| Property | Value |
+| --- | --- |
+| `codestreams` | required: `{data, pieces}` for each, where `pieces` has the length of each fragment, or is absent for a codestream in one |
+| `defaultLayerHeader` | required, with `colorSpecifications`: what a layer has without its own. The other properties are those of `layer(index)` |
+| `defaultCodestreamHeader` | what a codestream has without its own, as `codestream(index)` gives it. The facade makes an `imageHeader` and `componentFormats` that are absent |
+| `codestreamHeaders`, `layerHeaders` | a header, or `{}`, for each codestream and layer, or an empty list |
+| `codestreamGroups` | codestreams that are kept together after the others, as lists of `{data, pieces}` and of such lists |
+| `pieceOrder` | `{codestream, piece}` for every piece, in the order in which they are to be in the file |
+| `composition` | `width`, `height`, `repeats` and `instructionSets`, each with its `instructions`, `repeats` and `tick` |
+| `extensions` | layer extensions: `repetitions`, `codestreamHeaders`, `groups` of `layerHeaders` and `instructionSets`, `start` and `frames` |
+| `metadata` | boxes as `metadata()` lists them. Only a `kind` of `"contents"` needs its `type`, and `place` is the file's top level by default |
+| `statedFeatures`, `vendorFeatures` | the standard features that only the caller knows of, and `{id, display}` for those of a vendor |
+| `baseline` | `true` for a file that every baseline reader shows |
+
+The [rules for options](#options) hold for these objects, with one exception: a
+`repeats` or a `life` of `null` is what it is in reading, without end and until the
+user goes on. Leave the property out for its default, 0. An instruction persists
+unless `persist` is `false`.
+
+What reading gives can be written again: `codestream(index)`, `layer(index)`, a
+set with its `instructions(set)` in place of their number, and the metadata. The
+`offset`, `length` and `fragments` of a codestream and the `codestreams` of a layer
+tell of the file that was read, and are not used. A set whose `reserved` is not
+`null` is refused, since an instruction set that the standard reserves cannot be
+written. Any name that reading does not give there is refused as unknown. A colour
+without a `precedence` has 0, and one without an `approximation` has 1, which says
+that it is exact.
+
+## Motion JPEG 2000 files
+
+`new Mj2Movie(data)` takes a [Motion JPEG 2000 file](motion-jpeg-2000.md), in the
+forms that a `Decoder` takes, copies it and reads the boxes that describe it.
+
+```js
+const movie = new Mj2Movie(data);
+try {
+  const video = movie.info.tracks.find(({ media }) => media.kind === "video");
+  const shown = movie.sampleAt(video.id, 12_500, 1000); // after 12.5 seconds
+  if (shown) {
+    const { width, height, data } = movie.decodeRgba(video.id, shown.sample.index);
+    context.putImageData(new ImageData(data, width, height), 0, 0);
+  }
+} finally {
+  movie.free();
+}
+```
+
+| Member | Facade operation | Result |
+| --- | --- | --- |
+| `info` | `Mj2Movie::read` | the brands, `timescale`, `duration`, dates, `rate`, `volume` and `matrix`, and the `tracks` |
+| `track(id)` | `Mj2Movie::track` | one of the tracks: its `edits`, `timescale`, `sampleCount` and `media`, with the `descriptions` of its samples, and the rest that a track has |
+| `sample(track, index)` | `Mj2Track::sample` | the `offset` and `length` of a sample in the file, its `description`, `duration`, `decodeTime` and `compositionTime` |
+| `sampleData(track, first, count)` | `Mj2Track::samples_from` | the bytes of `count` samples from `first` on, one after another, or of that one without a `count` |
+| `sampleAt(track, time, timescale)` | `Mj2Track::sample_at` | the `sample` that the movie shows at `time / timescale` seconds, with the `edit` and the `mediaTime` that lead to it, or `null` where the track shows nothing |
+| `decode(track, index, options)` | `Mj2Track::frame` and `Mj2Frame::decode_partial`, `decode` or `decode_rendered_partial` | a frame, as `Decoder.decode` gives an image |
+| `decodeRgba(track, index, options)` | the same | the frame as [canvas pixels](#canvas-pixels) |
+| `free()` | | releases the copy of the file |
+
+A track is named by its `id`, and a sample by its place from 0. The names and the
+units are those of the [command line](command-line.md#what-info---mj2-tells) in
+camel case, except that a description has the bytes of its `jp2Header` and
+`prefix` and not their number.
+
+A sample of audio is one value of each channel, so take many of them in one call.
+`sampleData` gives them as they are in the file. The bytes of a frame are the box,
+or two boxes for two fields, with its codestream in it, so give a frame to
+`decode` and not its bytes to a `Decoder`. Samples of a file may share their
+bytes, so `sampleData` refuses to give more bytes than the whole file has.
+
+`decode` and `decodeRgba` take the [options of a decoder](#options), and
+`picture`: `"frame"`, the default, or one field of a frame that has two, as
+`"first_field"`, `"second_field"`, `"top_field"` or `"bottom_field"`.
+
+Every call reads the boxes of the file again, and no other frame than the one it
+is for. For a film of 500,000 frames that took some 10 milliseconds in Node.
+
+### Writing a movie
+
+`Mj2Writer` is the facade's writer. It gives the file in parts, so that no more
+than one frame is in memory:
+
+```js
+const writer = new Mj2Writer({ timescale: 25 });
+try {
+  const video = writer.addVideoTrack({ timescale: 25, color: "srgb" });
+  for await (const image of pictures) {
+    await output.write(writer.encodeFrame(video, image, 1, options));
+  }
+  await output.write(writer.finish());
+} finally {
+  writer.free();
+}
+```
+
+| Member | Facade operation | Result |
+| --- | --- | --- |
+| `new Mj2Writer(options)` | `Mj2Writer::new` | a writer, with `timescale`, `creationTime`, `matrix` and `volume` of the movie |
+| `addVideoTrack(options)` | `add_video_track_owned` | the number of the new track |
+| `addAudioTrack(options)` | `add_audio_track` | the same |
+| `writeFrame(track, codestreams, duration)` | `write_frame` | bytes of the file, with a frame of the codestreams in an `Array`: one, or its two fields |
+| `encodeFrame(track, image, duration, options)` | `encode_frame` | bytes of the file, with the image [encoded](#encoding) as `encode` does |
+| `writeAudio(track, data)` | `write_audio` | bytes of the file, with audio samples as they are |
+| `setEdits(track, edits)` | `set_edits` | nothing: the edits go into the last part |
+| `finish()` | `finish` | the last bytes of the file |
+| `free()` | | releases the writer |
+
+Put the parts one after another in the order of the calls. The file cannot be
+read before the bytes of `finish()` are in it, and the writer gives nothing after
+them. The first part has the beginning of the file as well.
+
+| Property of a video track | Default | Meaning |
+| --- | --- | --- |
+| `timescale` | required | the units of a second in the durations of its frames |
+| `color`, `palette`, `channels`, `captureResolution`, `displayResolution` | as for a [file](#files) | what the channels of every frame are |
+| `fields` | `"whole"` | whether a frame is two fields, and which is first: `"top_first"`, `"bottom_first"` or `"unknown_order"` |
+| `originalFormat` | none | how the picture was taken: `"whole"`, `"top_earlier"`, `"top_later"` or `"unknown_order"` |
+| `displaySize`, `matrix`, `layer`, `graphicsMode`, `opcolor`, `pixelAspectRatio`, `cleanAperture` | the frame as it is | how to show it |
+
+| Property of an audio track | Default | Meaning |
+| --- | --- | --- |
+| `encoding` | required | `"twos_complement"`, with the most significant byte first, or `"offset_binary"` |
+| `channels`, `bitsPerSample`, `sampleRate` | required | the last in samples a second |
+| `volume`, `balance` | `256`, `0` | in units of 1/256 |
+
+Both have `enabled`, `inMovie`, `alternateGroup` and `language` as well. An edit is
+a `duration` in units of the movie, a `content` of `"empty"`, `"media"` or
+`"dwell"`, and for the last two a `time` in units of the track. The [rules for
+options](#options) hold for all of these, and [the
+facade's](motion-jpeg-2000.md#writing) for the file.
+
+A call that is refused gives and changes nothing, and the writer goes on. There is
+one exception: when the browser has no memory for a part, the part is lost and the
+file with it, so the writer refuses every later call.
+
+### Movies and memory
+
+A browser limits reading much more than writing:
+
+- An `Mj2Movie` has a copy of the whole file in the module. A file of more than
+  2,147,483,647 bytes is refused, and the browser must have memory for that copy
+  beside the caller's own until the caller lets go of it. The module's 4 GiB also
+  has to hold the frame that is decoded. A small device allows far less. To show
+  a longer film, make files of its parts.
+- An `Mj2Writer` holds where each frame and run of audio is, some 35 bytes of the
+  module's memory for each, and never the frames. The film can thus be far larger
+  than the module's memory, and than what `Mj2Movie` can read: a test writes 256
+  MiB and the module does not grow. The parts are the caller's. Write each to a
+  file, such as a `FileSystemWritableFileStream`, or send it away before the next;
+  a `Blob` of all of them takes what the browser has for one.
+- One frame needs what [one image](#limits) of its size needs, and memory is used
+  again for the next.
+
 ## Encoding
 
 | Function | Facade operation | Result |
@@ -229,6 +408,8 @@ you call `next()` yourself and stop before the end, call `return()` or `free()`.
 | `encodeFile(image, file, options)` | `encode_general_file` | a JP2 or JPH file |
 | `encodeRequirements(image, options)` | `general_encode_requirements` | `componentSamples`, `codeBlocks` and `workingBytes`, with every check that comes before the samples |
 | `wrapCodestream(codestream, file)` | `wrap_codestream` | a file that holds the codestream's bytes unchanged |
+| `writeJpx(contents)` | `write_jpx` | a [JPX file](#writing-one) of codestreams, layers and pictures that they make |
+| `new Mj2Writer(options)` | `Mj2Writer` | a [Motion JPEG 2000 file](#writing-a-movie), a frame at a time |
 | `profileLimits(profile)` | the methods of `GeneralEncodeProfile` | `maxFrameBytes` and `maxComponentBytes`, or `null` for either without a limit, with one above 2^53 − 1, or with a zero in the frame rate, which encoding refuses |
 
 Encoded data is a `Uint8Array` of its own. It has the same bytes as the native
@@ -394,9 +575,10 @@ initialise that; `init` on the same import returns the stopped instance.
 
 ## Memory
 
-The module has its own memory, of at most 4 GiB. Only a `Decoder`, a `JpxFile` and
-a `JpxFrames` hold any of it between calls: the copy of the data, what inspection
-found, and what the [next picture](#jpx-files) needs. `free()` releases that, as
+The module has its own memory, of at most 4 GiB. Only a `Decoder`, a `JpxFile`, a
+`JpxFrames`, an `Mj2Movie` and an `Mj2Writer` hold any of it between calls: the
+copy of the data, what inspection found, what the [next picture](#jpx-files)
+needs, and [where the frames are](#movies-and-memory). `free()` releases that, as
 `using` does where the engine has it. Otherwise the garbage collector does at some
 later time, so call `free()` for large inputs.
 
@@ -418,8 +600,10 @@ memory to the system, drop the instance, or its worker.
 | input | 2,147,483,647 bytes, the most that one allocation can hold | `ResourceLimitError` |
 | each array of samples to encode | the same | `ResourceLimitError` |
 | `maxWorkingBytes`, to encode | 2,147,483,648 bytes by default, for all storage but the copy of the arrays and the result | `ResourceLimitError`, before any sample is copied if the image's shape alone needs more |
-| `maxOutputBytes`, to encode | 2,147,483,647 bytes by default | `ResourceLimitError`, before any comment is copied if the comments alone need more |
+| `maxOutputBytes`, to encode | 2,147,483,647 bytes by default | `ResourceLimitError`, before any comment is copied into the codestream if the comments alone need more. The package copies them into the module first |
 | `maxOutputSamples`, to decode | 134,217,728 samples in all components by default; the facade's own bounds apply above it | `ResourceLimitError` |
+| the codestreams or audio of one call of an `Mj2Writer` | 2,147,483,647 bytes | `ResourceLimitError` |
+| all lists of the contents of a JPX file to write, in one another too | 1,048,576 entries together, each counted as often as something names it, and 32 groups of codestreams in one another | `InvalidArgumentError` |
 | `maxBoxes` and `maxBytes` of a JPX file | 65,536 boxes, and 268,435,456 bytes copied or joined from them, by default | `ResourceLimitError` |
 | `maxFrameInstructions`, `maxFrameSamples` and `maxHeldSamples` of `compose` | 65,536 instructions, 1,073,741,824 samples of work and 268,435,456 samples held, for a picture, by default | `ResourceLimitError` |
 
@@ -451,11 +635,11 @@ are half as long here.
   boxes of a JP2 or JPH file. `JpxFile.metadata()` has those of a JPX file.
 - Reading the [code points](colour-code-points.md) of a JPH file's colour as
   values, and writing them. Such a file is still rendered.
-- Writing JPX files, and Motion JPEG 2000 files, whose [names here](adapters.md)
-  are settled and not built, and JPIP.
+- Iterators over the samples and frames of a Motion JPEG 2000 file, which are
+  found by their numbers in any order, and decoding of its audio.
+- JPIP.
 - Encoding with the [extensions of Part 2](part2-encoding.md): no option chooses
-  one. Raw codestreams that use them decode as they do natively, but this page
-  makes no promise of them.
+  one.
 
 ## Tests
 
@@ -472,6 +656,16 @@ fixtures of the Python binding are its inputs.
   fixtures that the Python binding uses, on truncated and altered copies of them,
   and on files that say that they hold far more than they do. It also covers who
   owns a file and its pictures.
+- `tests/jpx_write.mjs` compares written JPX files with those of the native facade,
+  writes again what is read of one, and covers codestreams in pieces and groups,
+  animation, every refusal of this package and who owns the contents.
+- `tests/mj2.mjs` compares the description, samples, times, frames, fields and
+  refusals of Motion JPEG 2000 files with the native facade's, on files of every
+  kind of track, on truncated and altered copies of them, and on files that say
+  that they hold far more than they do. It also covers who owns a file.
+- `tests/mj2_write.mjs` compares every byte of written files with the native
+  facade's, and covers refused calls, after which the writer goes on, every
+  refusal of this package and who owns what a call gives and takes.
 - `tests/encode.mjs` compares encoded bytes, refusals and requirements with the
   native facade's, on the binding's own cases and on more regions of interest. It
   also covers the forms of images and options, and sizes beyond 32 bits.
@@ -483,9 +677,10 @@ fixtures of the Python binding are its inputs.
   `tests/types.mjs` and the example. Otherwise the test prints that this part
   was skipped.
 - `tests/example.mjs` runs the example's worker and server in Node.
-- `tests/memory.mjs` shows that memory does not grow over repeated calls. It
-  leaves the module little memory and accepts only a right result or an error,
-  and a build with the `fault-injection` feature panics to show what follows.
+- `tests/memory.mjs` shows that memory does not grow over repeated calls, nor
+  with the length of a movie that is written. It leaves the module little
+  memory and accepts only a right result or an error, and a build with the
+  `fault-injection` feature panics to show what follows.
 
 No test here runs a browser. The example was tried by hand in headless
 Chromium 151: it encoded a picture with opacity to JP2 and JPH, with and

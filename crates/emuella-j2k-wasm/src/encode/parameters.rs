@@ -30,7 +30,7 @@ const DEFAULT_MAX_OUTPUT_BYTES: u64 = i32::MAX as u64;
 /// tiles or layers. The facade bounds each list itself.
 const MAX_ENTRIES: u32 = 65_535;
 
-const WIDTH_HEIGHT: [&str; 2] = ["width", "height"];
+pub(super) const WIDTH_HEIGHT: [&str; 2] = ["width", "height"];
 
 const PROGRESSIONS: [(&str, ProgressionOrder); 5] = [
     ("LRCP", ProgressionOrder::Lrcp),

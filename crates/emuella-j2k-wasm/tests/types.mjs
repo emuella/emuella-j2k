@@ -8,17 +8,22 @@
 import init, {
   Decoder,
   JpxFile,
+  Mj2Movie,
+  Mj2Writer,
   encode,
   encodeFile,
   encodeRequirements,
   initSync,
   profileLimits,
   wrapCodestream,
+  writeJpx,
 } from "../package/emuella_j2k_wasm.js";
 
 /** @typedef {import("../package/emuella_j2k_wasm.js").EncodeOptions} EncodeOptions */
 /** @typedef {import("../package/emuella_j2k_wasm.js").FileOptions} FileOptions */
 /** @typedef {import("../package/emuella_j2k_wasm.js").J2kError} J2kError */
+/** @typedef {import("../package/emuella_j2k_wasm.js").JpxContents} JpxContents */
+/** @typedef {import("../package/emuella_j2k_wasm.js").Mj2VideoOptions} Mj2VideoOptions */
 
 const { memory } = await init();
 initSync({ module: new Uint8Array(8) });
@@ -85,6 +90,103 @@ export function presenting(/** @type {ArrayBuffer} */ data) {
   // @ts-expect-error: no number
   file.codestream();
   return new Decoder(file.readCodestream(0));
+}
+
+export function rewriting(/** @type {ArrayBuffer} */ data) {
+  using file = new JpxFile(data);
+  const [set] = file.info.composition?.instructionSets ?? [];
+  /** @type {JpxContents} */
+  const contents = {
+    codestreams: [{ data: file.readCodestream(0), pieces: [40, 100n] }],
+    codestreamGroups: [[{ data }, [{ data }]]],
+    defaultLayerHeader: { colorSpecifications: [{ method: "enumerated", space: 17 }] },
+    codestreamHeaders: [file.codestream(0)],
+    layerHeaders: [file.layer(0)],
+    composition: {
+      width: 4,
+      height: 3,
+      repeats: null,
+      instructionSets: [{ ...set, instructions: file.instructions(0) }, { instructions: [{}] }],
+    },
+    metadata: [...file.metadata(), { kind: "contents", type: "xml ", data }],
+  };
+  /** @type {Uint8Array<ArrayBuffer>} */
+  const written = writeJpx(contents);
+  // @ts-expect-error: no colour
+  writeJpx({ codestreams: [{ data }] });
+  // @ts-expect-error: a codestream without its object
+  writeJpx({ ...contents, codestreams: [data] });
+  // @ts-expect-error: a kind of metadata without its type
+  writeJpx({ ...contents, metadata: [{ kind: "contents", data }] });
+  return written;
+}
+
+export function watching(/** @type {ArrayBuffer} */ data) {
+  using movie = new Mj2Movie(data);
+  const { timescale, tracks } = movie.info;
+  for (const { id, media } of tracks) {
+    if (media.kind === "video") {
+      for (const description of media.descriptions) {
+        // @ts-expect-error: a description of another format has no size
+        description.width;
+        if ("width" in description) {
+          /** @type {Uint8Array<ArrayBuffer>} */
+          const _header = description.jp2Header;
+        }
+      }
+      // @ts-expect-error: there may be nothing to show
+      movie.sampleAt(id, 0, timescale).sample;
+      const shown = movie.sampleAt(id, 5n, timescale);
+      if (shown) {
+        const { data: pixels, width, height } = movie.decodeRgba(id, shown.sample.index);
+        return new ImageData(pixels, width, height);
+      }
+    }
+  }
+  // @ts-expect-error: a misspelt picture
+  movie.decode(1, 0, { picture: "top" });
+  /** @type {Uint8Array<ArrayBuffer>} */
+  const _sound = movie.sampleData(2, 0n, movie.track(2).sampleCount);
+  // @ts-expect-error: a sample has no bytes of its own
+  movie.sample(1, 0).data;
+  // @ts-expect-error: no number of a frame
+  movie.decode(1);
+  return movie.decode(1, 0, { picture: "top_field", mode: "rendered", reduce: 1 }).planes;
+}
+
+export function filming(/** @type {ImageData[]} */ pictures, /** @type {Int16Array} */ sound) {
+  using writer = new Mj2Writer({ timescale: 600n });
+  /** @type {Mj2VideoOptions} */
+  const options = {
+    timescale: 25,
+    color: "srgb",
+    fields: "whole",
+    cleanAperture: {
+      width: [20, 1],
+      height: [31, 2],
+      horizontalOffset: [-1, 2],
+      verticalOffset: [0, 1],
+    },
+  };
+  const video = writer.addVideoTrack(options);
+  const audio = writer.addAudioTrack({
+    encoding: "twos_complement",
+    channels: 2,
+    bitsPerSample: 16,
+    sampleRate: 48_000,
+    language: "eng",
+  });
+  /** @type {Uint8Array<ArrayBuffer>[]} */
+  const file = pictures.map((picture) => writer.encodeFrame(video, picture, 1, { guardBits: 2 }));
+  file.push(writer.writeFrame(video, [new Uint8Array(3)], 1n), writer.writeAudio(audio, sound));
+  writer.setEdits(video, [{ duration: 5, content: "empty" }]);
+  // @ts-expect-error: no colour
+  writer.addVideoTrack({ timescale: 25 });
+  // @ts-expect-error: one codestream without its list
+  writer.writeFrame(video, new Uint8Array(3), 1);
+  // @ts-expect-error: no duration
+  writer.encodeFrame(video, pictures[0]);
+  return [...file, writer.finish()];
 }
 
 export function encoding(/** @type {ImageData} */ picture, /** @type {Uint16Array} */ plane) {

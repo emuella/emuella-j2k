@@ -27,7 +27,7 @@ for example in python_binding_fixtures wasm_answers; do
     -p emuella-j2k-test-support --example "$example" -- "$output/fixtures"
 done
 
-for tests in decode jpx encode interface memory declarations example; do
+for tests in decode jpx jpx_write mj2 mj2_write encode interface memory declarations example; do
   echo "WebAssembly package tests: $tests"
   node "$repository_root/crates/emuella-j2k-wasm/tests/$tests.mjs" \
     "$output/package" "$output/faults" "$output/fixtures"
