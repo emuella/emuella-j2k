@@ -30,7 +30,7 @@ that a name may start with a hyphen.
 writes one message to standard error, writes nothing to standard output, and
 exits with status 2.
 
-The other commands, `inspect`, `compare-pgx`, `measure-pgx`,
+The other commands, `inspect`, `compare-pgx`, `measure-pgx`, `measure-jpx`,
 `compare-rendered-tiff-rgb` and `compare-component-pgm`, serve the project's own
 measurements and are described with [testing](testing.md). Their output may
 change, so a script should not use them.

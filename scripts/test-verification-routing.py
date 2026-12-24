@@ -212,6 +212,7 @@ class RoutingTests(unittest.TestCase):
         self.assertIn("env -u CARGO_TARGET_DIR -u CARGO_BUILD_BUILD_DIR sh scripts/check-c-api.sh", full)
         self.assertIn("python3 scripts/test-layer2-rendered-pixel.py", full)
         self.assertIn("python3 scripts/test-layer2-extended-codestreams.py", full)
+        self.assertIn("python3 scripts/test-layer2-jpx-files.py", full)
         # Every core feature together, so that the core work comparisons also
         # run with parallel decoding (#243).
         self.assertIn("python3 scripts/run-nextest.py core-all-features -p emuella-j2k-core --all-features --lib", full)

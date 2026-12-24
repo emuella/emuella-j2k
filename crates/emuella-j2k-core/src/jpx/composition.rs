@@ -166,7 +166,9 @@ pub struct JpxFrame {
 /// # Errors
 /// - [`J2kError::InvalidParameter`] when the file has no Composition box.
 /// - [`J2kError::Unsupported`], naming the rule, for a file that breaks one of
-///   [`JpxRule`]; for instructions of which [`JpxInstructionSet::reserved`] has
+///   [`JpxRule`] in a way that leaves a picture in doubt
+///   ([`JpxDeparture::doubt`]), while [`JpxFile::departures`] lists every rule
+///   that the file breaks; for instructions of which [`JpxInstructionSet::reserved`] has
 ///   something to say; and for options that ask for less than a whole layer.
 /// - [`J2kError::LimitExceeded`] when the picture has more samples than the
 ///   limits admit.

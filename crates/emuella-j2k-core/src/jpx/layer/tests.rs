@@ -1267,13 +1267,16 @@ fn options_choose_the_layout_and_nothing_less_than_the_layer() {
 }
 
 #[test]
-fn files_that_break_a_rule_give_no_layer() {
+fn a_file_with_another_minor_version_gives_its_layer_and_says_so() {
     let stream = Stream::new((1, 1), &[plane(8, &[1])]);
     let mut file = one(&[1], &stream, &[space(17)]);
-    render(&file).unwrap();
+    let kept = render(&file).unwrap();
     // The minor version, after the boxes' headers and the brand.
     file[12 + 8 + 7] = 0;
-    unsupported_by(render(&file), "M.8");
+    assert_eq!(render(&file).unwrap(), kept);
+    let file = read_jpx(&file, &JpxLimits::default()).unwrap();
+    let rules: Vec<JpxRule> = file.departures().iter().map(|one| one.rule).collect();
+    assert_eq!(rules, [JpxRule::MinorVersion]);
 }
 
 #[test]
