@@ -128,7 +128,7 @@ class FacadeParity(unittest.TestCase):
         if not FIXTURES:
             raise unittest.SkipTest("EMUELLA_PYTHON_FIXTURES is not set")
         cls.root = pathlib.Path(FIXTURES)
-        cls.cases = json.loads((cls.root / "encode.json").read_text())["cases"]
+        cls.cases = json.loads((cls.root / "encode.json").read_text(encoding="utf-8"))["cases"]
 
     def assert_answer(self, expected, call):
         if "error" not in expected:

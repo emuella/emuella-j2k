@@ -380,12 +380,13 @@ def main() -> int:
         or "PYTHON: ${{ runner.temp }}/binding-python/bin/python" not in ci_workflow
     ):
         errors.append("hosted CI does not test the Python binding with pinned numpy")
+    windows_jobs = ci_workflow.partition("\n  windows-tests:\n")[2]
     for command in (
-        "python scripts/run-nextest.py workspace --workspace",
-        "python scripts/check-c-api-windows.py",
-        "sh scripts/check-python-binding.sh",
+        "run: python scripts/run-nextest.py workspace --workspace",
+        "run: python scripts/check-c-api-windows.py",
+        "run: sh scripts/check-python-binding.sh",
     ):
-        if command not in ci_workflow:
+        if command not in windows_jobs:
             errors.append(f"hosted CI does not run on Windows: {command}")
     if "python3 scripts/generate-binary-dependency-notices.py --check" not in ci_contract:
         errors.append("hosted CI does not verify binary dependency notices")
