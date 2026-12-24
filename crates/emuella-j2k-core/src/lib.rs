@@ -22923,6 +22923,8 @@ mod ht_lossy_public_tests;
 #[cfg(all(test, feature = "std"))]
 mod ht_lossy_tests;
 #[cfg(all(test, feature = "std"))]
+mod ht_one_bitplane_tests;
+#[cfg(all(test, feature = "std"))]
 mod ht_route_parity_tests;
 #[cfg(all(test, feature = "std"))]
 mod ht_window_tests;
