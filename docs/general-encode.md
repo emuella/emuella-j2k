@@ -1006,10 +1006,11 @@ an error in the caller's description, and would not round trip.
 All parameters, plane sizes and counts are checked before any working storage
 is reserved, apart from what the checks need, which is reserved within the
 limit: the matrices of component stages, the sub-bands and weights of
-decompositions and kernels, and the packet list of one tile at a time when tiles
-divide into tile-parts. The counted limits are the codestream's or the decoder's
-own, so the decoder admits what the encoder writes, at least region by region,
-but for bounds on the storage of a tile that the encoder does not check. The
+decompositions and kernels, the packet schedules of [progression order
+changes](#progression-order-changes), and the packet list of one tile at a time
+when tiles divide into tile-parts. The counted limits are the codestream's or the
+decoder's own, so the decoder admits what the encoder writes, at least region by
+region, but for bounds on the storage of a tile that the encoder does not check. The
 decoder bounds the packet state of a tile in bytes, so the encoder can write a
 tile of very many small precincts that the decoder refuses, for a region too.
 Nor does the decoder hold more than 256 Mi coefficients of a tile's whole

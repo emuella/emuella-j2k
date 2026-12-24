@@ -63,6 +63,21 @@ const LINE: usize = 2 * MIDDLE + 1;
 /// The filters of more differ little in it from one to the next.
 const FULL: usize = 5;
 
+/// The bytes that [`Filter::new`] holds at most and frees again: two lines in
+/// which the steps that reach furthest have room.
+pub(super) const MOST_PEAK: usize = peak_bytes(radius(REACH));
+
+/// How far a waveform reaches after [`FULL`] halvings by steps that reach as
+/// far as `reach`: every halving doubles the distances and adds the reach of
+/// one filter.
+const fn radius(reach: usize) -> usize {
+    (reach + 1) * ((1 << FULL) - 1)
+}
+
+const fn peak_bytes(radius: usize) -> usize {
+    2 * (2 * radius + 1) * size_of::<f64>()
+}
+
 /// One lifting step of the forward transform: add to each sample of one parity
 /// a sum over its neighbours.
 #[derive(Debug, Clone, Copy)]
@@ -341,14 +356,12 @@ impl Filter {
     fn find_most(&mut self, execution: &Execution<'_>) -> Result<usize> {
         let reach = self.reach() + 1;
         let own = [false, true].map(|high| self.analysis(high));
-        // Every halving doubles the distances and adds the reach of one.
-        let radius = reach * ((1 << FULL) - 1);
+        let radius = radius(self.reach());
         let mut lines = [Store::new(execution), Store::new(execution)];
         for line in &mut lines {
             line.room(2 * radius + 1)?;
             line.resize(2 * radius + 1, 0.0_f64);
         }
-        let peak = 2 * (2 * radius + 1) * size_of::<f64>();
         let [from, to] = &mut lines;
         for halvings in 1..=OWN as u8 {
             for high in 0..1_u8 << halvings {
@@ -387,7 +400,7 @@ impl Filter {
         for finer in 1..=FULL {
             self.most[finer][0] = self.most[finer - 1][sequence(1, 0)];
         }
-        Ok(peak)
+        Ok(peak_bytes(radius))
     }
 
     fn energy(&self, axis: Axis) -> f64 {

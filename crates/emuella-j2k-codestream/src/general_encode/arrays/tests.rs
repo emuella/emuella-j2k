@@ -40,8 +40,8 @@ fn with(part2: GeneralEncodePart2<'_>) -> GeneralEncodeMarkers<'_> {
     GeneralEncodeMarkers::default().with_part2(part2)
 }
 
-/// The segments between the last component of SIZ and COD.
-fn before_cod(codestream: &[u8], components: usize) -> &[u8] {
+/// The segments of the main header after SIZ.
+fn after_siz(codestream: &[u8], components: usize) -> &[u8] {
     let start = 2 + 2 + 38 + 3 * components;
     let end = codestream
         .windows(4)
@@ -84,7 +84,7 @@ fn segments_follow_annex_a() {
     // difference, from -127.5 to 127.5. Both are signed of 8 bits.
     assert_eq!(codestream[40..42], [0, 3]);
     assert_eq!(codestream[42..51], [0x87, 1, 1, 0x87, 1, 1, 0x89, 1, 1]);
-    let header = before_cod(&codestream, 3);
+    let header = after_siz(&codestream, 3);
     let segments = segments(header);
     let (_, cod) = segments.iter().find(|(own, _)| *own == 0xff52).unwrap();
     assert_eq!(cod[4], 2, "SGcod names an array-based transformation");
@@ -141,7 +141,7 @@ fn each_form_follows_annex_a() {
     let components = vec![plane(20, true); 258];
     let image = GeneralEncodeImage::new(4, 4, &components);
     let codestream = encode_with_markers(&image, &options(), &with(staged(&stages))).unwrap();
-    let found = segments(before_cod(&codestream, 258));
+    let found = segments(after_siz(&codestream, 258));
     let of = |marker| {
         let own = found.iter().filter(move |(own, _)| *own == marker);
         own.map(|(_, body)| *body).collect::<Vec<_>>()
@@ -204,7 +204,7 @@ fn long_series_take_several_segments() {
     let components = vec![plane(8, true); 100];
     let image = GeneralEncodeImage::new(4, 4, &components);
     let codestream = encode_with_markers(&image, &options(), &with(staged(&stages))).unwrap();
-    let found = segments(before_cod(&codestream, 100));
+    let found = segments(after_siz(&codestream, 100));
     let arrays: Vec<_> = found.iter().filter(|(own, _)| *own == 0xff74).collect();
     assert_eq!(arrays.len(), 2);
     assert_eq!(arrays[0].1[..6], [0, 0, 0x0d, 1, 0, 1]);
@@ -220,7 +220,7 @@ fn long_series_take_several_segments() {
     let components = vec![plane(8, true); 16_384];
     let image = GeneralEncodeImage::new(1, 1, &components);
     let codestream = encode_with_markers(&image, &options(), &with(staged(&stages))).unwrap();
-    let found = segments(before_cod(&codestream, 16_384));
+    let found = segments(after_siz(&codestream, 16_384));
     let stages: Vec<_> = found.iter().filter(|(own, _)| *own == 0xff75).collect();
     assert_eq!(stages.len(), 2);
     assert_eq!(stages[0].1[..7], [0, 0, 1, 0, 1, 0, 1]);
@@ -352,7 +352,7 @@ fn point_transforms_come_before_the_stages() {
     let image = GeneralEncodeImage::new(4, 4, &components);
     let codestream = encode_with_markers(&image, &options(), &with(part2)).unwrap();
     assert_eq!(codestream[6..8], [0x83, 0]);
-    let found = segments(before_cod(&codestream, 2));
+    let found = segments(after_siz(&codestream, 2));
     let depths = found.iter().find(|(own, _)| *own == 0xff78).unwrap();
     assert_eq!(depths.1, [0, 2, 9, 7]);
     let curve = found.iter().find(|(own, _)| *own == 0xff76).unwrap();
@@ -977,7 +977,7 @@ fn comments_that_share_a_buffer_stand_beside_stages() {
         let mut output = Vec::with_capacity(whole);
         encode_into(&image, &options, &markers, &control, &mut output).unwrap();
         assert_eq!(output.len(), whole);
-        let header = 4 + 38 + 3 * 60 + before_cod(&bare, 60).len();
+        let header = 4 + 38 + 3 * 60 + after_siz(&bare, 60).len();
         let sot = header
             + bare[header..]
                 .windows(4)

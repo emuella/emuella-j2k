@@ -489,6 +489,8 @@ fn one_together(seed: u64) -> Option<u32> {
         encode_with_control(&image, &options, markers, &control)
     };
     let named = || format!("seed {seed}: {area:?} {options:?} {markers:?}");
+    // Only these can need more bit-planes than there are.
+    let deep = depths.iter().any(|depth| *depth > 8);
     let codestream = match encode(&markers, false, 1) {
         Ok(codestream) => codestream,
         Err(
@@ -497,7 +499,7 @@ fn one_together(seed: u64) -> Option<u32> {
                 parameter: "guard_bits" | "quantization",
                 ..
             },
-        ) if depths.iter().any(|depth| *depth > 8) => return None,
+        ) if deep => return None,
         Err(error) => panic!("{error}: {}", named()),
     };
     assert_eq!(encode(&markers, false, 3).as_ref(), Ok(&codestream));
@@ -513,6 +515,7 @@ fn one_together(seed: u64) -> Option<u32> {
             parameter: "region",
             ..
         }) => {}
+        Err(Error::MagnitudeOverflow { .. }) if deep => {}
         Err(error) => panic!("{error}: {}", named()),
     }
 
@@ -588,6 +591,7 @@ fn one_together(seed: u64) -> Option<u32> {
             }
         }
         Err(Error::LayerTargetTooSmall { .. }) => assert!(weighed),
+        Err(Error::MagnitudeOverflow { .. }) if deep => {}
         Err(Error::InvalidParameter { parameter, .. }) => {
             assert!(parameter == "quality_layers" && !weighed || parameter == "region");
         }

@@ -1045,9 +1045,10 @@ pub fn encode(image: &GeneralEncodeImage<'_>, options: &GeneralEncodeOptions) ->
 /// As [`encode`], and refuses markers outside [`GeneralEncodeMarkers`]'s
 /// documented ranges and volumes that leave out a packet, before allocating
 /// working storage, but for what these checks need: the matrices of component
-/// stages, and the sub-bands and weights of decompositions and kernels. The
-/// room in TLM, PPM and PPT marker segments depends on the coded data, so a
-/// codestream that needs more is refused as
+/// stages, the sub-bands and weights of decompositions and kernels, the packet
+/// schedules that volumes make, and the packets of one tile at a time where
+/// tiles divide into tile-parts. The room in TLM, PPM and PPT marker segments
+/// depends on the coded data, so a codestream that needs more is refused as
 /// [`GeneralEncodeError::LimitExceeded`] once that is known.
 pub fn encode_with_markers(
     image: &GeneralEncodeImage<'_>,
@@ -1274,6 +1275,11 @@ fn check_image(
 /// some to spare: `general_encode_allocations`, in `emuella-j2k-test-support`,
 /// measures them.
 const CODER_BYTES: usize = 1 << 17;
+
+// `requirements` adds up what is held while an image is coded. What finding the
+// filter of a kernel takes for a while, beside the shapes made by then, is not
+// more only because it is less than this.
+const _: () = assert!(wavelet::MOST_PEAK <= CODER_BYTES);
 
 /// What an image needs of a thread that codes it alone, found from its
 /// geometry.
