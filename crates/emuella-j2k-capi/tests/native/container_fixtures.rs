@@ -178,6 +178,7 @@ pub fn expected_color_model(model: emuella_j2k::ColorModel) -> u8 {
         emuella_j2k::ColorModel::Rgba => 3,
         emuella_j2k::ColorModel::RgbaPremultiplied => 4,
         emuella_j2k::ColorModel::YCbCr => 5,
+        emuella_j2k::ColorModel::Cmyk => 6,
         _ => 0,
     }
 }
