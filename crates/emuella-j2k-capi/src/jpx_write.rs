@@ -1174,4 +1174,4 @@ pub unsafe extern "C" fn emuella_j2k_jpx_write(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

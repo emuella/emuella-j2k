@@ -376,10 +376,11 @@ This too is implemented from the text and self-checked.
 resolution, from every quality layer or the first few. It serves every raw
 codestream, JP2 file and JPH file whose whole image this presentation renders,
 with the ICC options of `PartialDecodeOptions` where the whole image needs those
-of `DecodeOptions`, and refuses every other file as `decode` does. The one
-exception is a raw codestream that needs a capability of ISO/IEC 15444-2, which
-only `decode` renders. `decode_rendered_partial_info` describes the output from
-the headers, and `decode_rendered_partial_into` writes to the caller's storage.
+of `DecodeOptions`, and refuses every other file as `decode` does. That includes
+a raw codestream that uses the [extensions of ISO/IEC
+15444-2](part2-signalling.md) that `decode` serves. `decode_rendered_partial_info`
+describes the output from the headers, and `decode_rendered_partial_into` writes
+to the caller's storage.
 
 - At full resolution, a part equals the same part cut from the whole rendered
   image, sample for sample. That includes the upsampling of

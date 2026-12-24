@@ -657,6 +657,8 @@ fn what_makes_no_file_is_refused_and_leaves_none() {
     assert!(!old());
 }
 
+const TOO_MANY_ENTRIES: &str = "at most 1048576 entries together";
+
 /// What is said of every layer counts for each of them.
 /// This is for Unix alone: Windows starts no program with more than 32,767
 /// characters, which are too few to ask for so many entries.
@@ -665,28 +667,37 @@ fn what_makes_no_file_is_refused_and_leaves_none() {
 fn a_file_has_a_bounded_number_of_entries() {
     let folder = with_pictures("jpx-write-entries");
     let before = names(&folder);
-    let layers = |count: usize, codestreams: &str| {
-        let layers = (1..=count).map(|n| format!(" --layer {n} --codestreams {codestreams}"));
-        layers.collect::<String>()
-    };
-    let entries = "at most 1048576 entries together";
-    // 256 channels and 5 entries of its own for each layer.
-    let channels = (0..256).map(|channel| format!("{channel}=color:{}", channel + 1));
+    // A layer of each picture has 1000 channels and 7 entries more. Windows
+    // starts a program with at most 32,767 characters.
+    let channels = (0..1000).map(|channel| format!("{channel}=color:{}", channel + 1));
     let channels = channels.collect::<Vec<_>>().join(",");
     let line = |count| {
-        let layers = layers(count, "0");
-        format!("encode --channels {channels} --layer 0 --codestreams 0{layers} grey.pgm a.jpx")
+        let pictures = "small.pgm ".repeat(count);
+        format!("encode --channels {channels} {pictures}a.jpx")
     };
-    let error = fail(&folder, &line(4100));
-    assert!(error.contains(entries), "{error}");
-    let error = fail(&folder, &line(4000));
-    assert!(!error.contains(entries), "{error}");
+    let error = fail(&folder, &line(1100));
+    assert!(error.contains(TOO_MANY_ENTRIES), "{error}");
+    let error = fail(&folder, &line(1000));
+    assert!(!error.contains(TOO_MANY_ENTRIES), "{error}");
+    assert_eq!(names(&folder), before);
+}
+
+/// So do the channels that a layer has without `--channels`. That takes a
+/// longer line than Windows starts a program with: only the options say which
+/// codestreams a layer has, and no file does.
+#[cfg(unix)]
+#[test]
+fn a_file_has_a_bounded_number_of_implied_entries() {
+    let folder = with_pictures("jpx-write-implied-entries");
+    let before = names(&folder);
     // 1000 channels of a layer, defined since the first layer's are. The
     // command does not look for how many colours a profile has.
-    let layers = layers(530, &["0"; 1000].join(","));
+    let codestreams = ["0"; 1000].join(",");
+    let layers = (1..=530).map(|n| format!(" --layer {n} --codestreams {codestreams}"));
+    let layers = layers.collect::<String>();
     let first = "--color icc --icc-profile grey.icc --layer 0 --codestreams 0 --channels 0=opacity";
     let error = fail(&folder, &format!("encode {first}{layers} grey.pgm a.jpx"));
-    assert!(error.contains(entries), "{error}");
+    assert!(error.contains(TOO_MANY_ENTRIES), "{error}");
     assert_eq!(names(&folder), before);
 }
 

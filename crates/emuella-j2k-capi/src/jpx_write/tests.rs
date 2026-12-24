@@ -521,7 +521,7 @@ unsafe fn write_raw(contents: *const EmuellaJ2kJpxContentsV0) -> Result<Vec<u8>,
     }
 }
 
-fn written(contents: &JpxContents<'_>) -> Result<Vec<u8>, String> {
+pub(crate) fn written(contents: &JpxContents<'_>) -> Result<Vec<u8>, String> {
     let kept = Kept::default();
     let raw = kept.contents(contents);
     // SAFETY: The description and all that it names are kept for the call.
@@ -1227,7 +1227,6 @@ fn larger_structures_are_read_at_their_own_distance() {
 
         // One that says that it is of another version than the first.
         let raw = &raw;
-        within!(raw.layer_headers[1]).struct_size += 0;
         let second = raw
             .layer_headers
             .wrapping_byte_add(size_of::<Larger<EmuellaJ2kJpxLayerHeaderV0>>());
