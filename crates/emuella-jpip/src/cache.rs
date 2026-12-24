@@ -238,19 +238,6 @@ impl Cache {
         if new_bytes > self.limits.bytes || ranges > self.limits.ranges_per_bin {
             return Err(Error::Limit);
         }
-        // At most one bounded merged interval is allocated; existing untouched
-        // ranges remain in place. Temporary payload overhead is <= the byte cap.
-        let mut merged = alloc::vec![0; combined];
-        if let Some(bin) = old {
-            for s in &bin.segments {
-                if s.offset >= start && s.offset + s.bytes.len() as u64 <= stop {
-                    let at = (s.offset - start) as usize;
-                    merged[at..at + s.bytes.len()].copy_from_slice(&s.bytes);
-                }
-            }
-        }
-        let at = (message.offset - start) as usize;
-        merged[at..at + message.bytes.len()].copy_from_slice(message.bytes);
         while self.bytes - old_bytes + new_bytes > self.limits.bytes
             || (!self.bins.contains_key(&message.key) && self.bins.len() >= self.limits.bins)
         {
@@ -265,15 +252,31 @@ impl Cache {
         }
         self.clock = self.clock.saturating_add(1);
         let bin = self.bins.entry(message.key).or_default();
-        bin.segments
-            .retain(|s| !(s.offset >= start && s.offset + s.bytes.len() as u64 <= stop));
         if combined > 0 {
-            bin.segments.push(Segment {
-                offset: start,
-                bytes: merged,
-            });
+            // The ranges are in order. The first one that the message goes on
+            // from grows where it is, so a bin that comes a little at a time is
+            // not copied each time. It may have room for twice its bytes.
+            let first = bin
+                .segments
+                .partition_point(|s| s.offset + (s.bytes.len() as u64) < start);
+            let mut parts = bin.segments.drain(first..first + touched).peekable();
+            let mut bytes = parts
+                .next_if(|s| s.offset == start)
+                .map_or_else(Vec::new, |s| s.bytes);
+            let mut extend = |offset: u64, more: &[u8]| {
+                let held = (start + bytes.len() as u64 - offset) as usize;
+                bytes.extend_from_slice(more.get(held..).unwrap_or_default());
+            };
+            extend(message.offset, message.bytes);
+            parts.for_each(|s| extend(s.offset, &s.bytes));
+            bin.segments.insert(
+                first,
+                Segment {
+                    offset: start,
+                    bytes,
+                },
+            );
         }
-        bin.segments.sort_unstable_by_key(|s| s.offset);
         bin.final_length = final_length;
         bin.used = self.clock;
         self.bytes = self.bytes - old_bytes + new_bytes;

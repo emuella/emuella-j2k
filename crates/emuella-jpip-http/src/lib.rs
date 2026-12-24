@@ -1,12 +1,13 @@
-//! A JPIP server (ISO/IEC 15444-9) over HTTP/1.1, on the standard library
-//! alone. Plain HTTP, without encryption or authentication.
+//! A JPIP server and client (ISO/IEC 15444-9) over HTTP/1.1, on the standard
+//! library alone. Plain HTTP, without encryption or authentication.
 //!
 //! ```
 //! use emuella_j2k::{
-//!     GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeOptions, encode_general,
+//!     DataBinRebuild, DecodeOptions, GeneralEncodeComponent, GeneralEncodeImage,
+//!     GeneralEncodeOptions, decode, encode_general,
 //! };
-//! use emuella_jpip_http::{Catalogue, Server, ServerOptions};
-//! use std::io::{Read, Write};
+//! use emuella_jpip::{FrameSize, Query, Round};
+//! use emuella_jpip_http::{Catalogue, Client, ClientOptions, Server, ServerOptions};
 //!
 //! # struct InMemory(Vec<u8>);
 //! # impl emuella_j2k::CodestreamSource for InMemory {
@@ -26,16 +27,23 @@
 //! catalogue.add("small", "small-1", InMemory(codestream))?;
 //! let server = Server::start(catalogue, ServerOptions::default())?;
 //!
-//! let mut client = std::net::TcpStream::connect(server.address())?;
-//! client.write_all(b"GET /small?fsiz=2,2 HTTP/1.0\r\n\r\n")?;
-//! let mut response = Vec::new();
-//! client.read_to_end(&mut response)?;
-//! assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+//! let url = format!("http://{}/small", server.address());
+//! let mut client = Client::new(&url, ClientOptions::default())?;
+//! let mut window = Query::default();
+//! window.fsiz = Some(FrameSize { size: [2, 2], round: Round::Down });
+//! while !client.fetch(&window)?.is_complete() {}
+//! let DataBinRebuild::Rebuilt(picture) = client.picture()? else {
+//!     panic!("the headers have not come");
+//! };
+//! let picture = decode(&picture.bytes, &DecodeOptions::default())?;
+//! assert_eq!(picture.info.width, 2);
+//! client.close();
 //! server.stop();
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 mod answer;
 mod catalogue;
+mod client;
 mod http;
 mod limits;
 mod names;
@@ -43,7 +51,9 @@ mod plan;
 mod server;
 mod store;
 mod view;
+mod wire;
 
 pub use catalogue::*;
+pub use client::*;
 pub use limits::*;
 pub use server::*;

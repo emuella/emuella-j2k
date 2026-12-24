@@ -247,6 +247,9 @@ impl<'a> MainHeader<'a> {
             let segment = segment_at(&bytes[at..])?
                 .ok_or_else(|| damaged("the main header data-bin ends inside a marker segment"))?;
             limits.check(bytes.len(), segments.len() + 1, 0)?;
+            if segment.marker == Marker::Siz && !segments.is_empty() {
+                return Err(damaged("the main header data-bin has a second SIZ"));
+            }
             segments.push(MarkerSegment {
                 marker: segment.marker,
                 offset: at,
@@ -739,6 +742,12 @@ impl<'a> HeldPackets<'a, '_> {
     fn pass_sop(&self, run: &mut Run<'a>, passed: u64) -> Result<bool> {
         let bytes = run.bytes;
         let starts = bytes.starts_with(&SOP);
+        // A server may have removed POC from the tile header data-bin, so the
+        // number says nothing of a packet that is found by its precinct.
+        let numbered = matches!(self.order, Order::TileParts { .. });
+        let number = ((passed % 65_536) as u16).to_be_bytes();
+        let segment = [SOP[0], SOP[1], 0, 4, number[0], number[1]];
+        let known = &segment[..if numbered { 6 } else { 4 }];
         if !self.sop {
             return if starts {
                 Err(damaged(
@@ -748,23 +757,23 @@ impl<'a> HeldPackets<'a, '_> {
                 Ok(true)
             };
         }
-        if bytes.len() < 6 && !run.whole && (starts || SOP.starts_with(bytes)) {
-            return Ok(false);
-        }
         if !starts {
-            return Ok(true);
+            // One byte or none does not tell yet.
+            return Ok(run.whole || !SOP.starts_with(bytes));
         }
-        let Some((segment, rest)) = bytes.split_at_checked(6) else {
-            return Err(damaged("an SOP marker segment is cut short"));
+        let misfit = || damaged("an SOP marker segment does not fit its packet");
+        if bytes.iter().zip(known).any(|(held, known)| held != known) {
+            return Err(misfit());
+        }
+        let Some((_, rest)) = bytes.split_at_checked(6) else {
+            return if run.whole {
+                Err(damaged("an SOP marker segment is cut short"))
+            } else {
+                Ok(false)
+            };
         };
-        // A server may have removed POC from the tile header data-bin, so the
-        // number says nothing of a packet that is found by its precinct.
-        let numbered = matches!(self.order, Order::TileParts { .. });
-        if read_u16(segment, 2)? != 4
-            || (numbered && u64::from(read_u16(segment, 4)?) != passed % 65_536)
-            || (self.packed.is_none() && rest.starts_with(&SOP))
-        {
-            return Err(damaged("an SOP marker segment does not fit its packet"));
+        if self.packed.is_none() && rest.starts_with(&SOP) {
+            return Err(misfit());
         }
         run.bytes = rest;
         Ok(true)
@@ -944,9 +953,10 @@ impl PacketByteSource for HeldPackets<'_, '_> {
 /// # Errors
 /// [`RebuildError::Codestream`] for data-bins that cannot be those of a
 /// codestream, whatever is still to come, and for a codestream that the
-/// general decoder does not read. While the header of a tile is not held,
-/// marker segments of the main header that do not agree give
-/// [`CodestreamRebuild::Waiting`] instead, as that header may replace them. [`RebuildError::Limit`] for `limits`.
+/// general decoder does not read. While the header of a tile is not held, COD
+/// and QCD that do not agree with the rest of the main header give
+/// [`CodestreamRebuild::Waiting`] instead, as a tile header may replace those
+/// two, though never SIZ. [`RebuildError::Limit`] for `limits`.
 pub fn rebuild_codestream<'a>(
     held: &dyn Fn(DataBin) -> Option<HeldDataBin<'a>>,
     form: DataBinForm,
@@ -996,8 +1006,8 @@ pub fn rebuild_codestream<'a>(
     let opened = GeneralPart1Source::open(source::SliceSource::new(&headers.bytes), limits.index);
     let opened = match opened {
         Ok(opened) => opened,
-        // What the main header says of its tiles may be true only of those
-        // whose own headers do not say otherwise.
+        // COD and QCD of the main header are true only of the tiles whose own
+        // headers do not replace them.
         Err(CodestreamError::InvalidMarker { .. }) if tiles.iter().any(|tile| !tile.has_header) => {
             let first = tiles.iter().position(|tile| !tile.has_header);
             return Ok(CodestreamRebuild::Waiting(
