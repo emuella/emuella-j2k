@@ -2,7 +2,7 @@
 
 use crate::arguments::{Argument, Arguments, set};
 use crate::json::Json;
-use crate::{print_text, read_input};
+use crate::{jpx, print_text, read_input};
 use emuella_j2k_core::{
     CodestreamKind, CodingInfo, ColorModel, ComponentInfo, ComponentLayout, DecodeMode,
     DecodeOptions, FileColorInfo, FileMetadata, FileMetadataBox, FileMetadataLimits,
@@ -16,22 +16,34 @@ use std::fmt::{self, Write};
 
 pub(crate) const HELP: &str = "\
 usage: emuella-j2k info [--json] INPUT
+       emuella-j2k info --jpx [--json] [--max-boxes N] INPUT
 
 Describe a raw codestream, or a JP2 or JPH file, without decoding a sample.
+With --jpx, describe everything in a JPX file, and tell on standard error which
+rules of the standard it breaks.
 
 options:
-  --json   write JSON instead of text
-  --help   show this help
+  --jpx           read a JPX file, which can be a JP2 file too
+  --json          write JSON instead of text
+  --max-boxes N   refuse a JPX file of more boxes than N
+  --help          show this help
 ";
 
 pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     let mut arguments = Arguments::new(arguments);
     let mut input = None;
     let mut json = None;
+    let mut as_jpx = None;
+    let mut max_boxes = None;
     while let Some(argument) = arguments.next()? {
         match argument {
             Argument::Option(name) => match name.as_str() {
                 "--json" => set(&mut json, &name, ())?,
+                "--jpx" => set(&mut as_jpx, &name, ())?,
+                "--max-boxes" => {
+                    let value = arguments.number(&name)?;
+                    set(&mut max_boxes, &name, value)?;
+                }
                 "--help" => {
                     return print_text(HELP);
                 }
@@ -45,9 +57,24 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
         }
     }
     let input = input.ok_or_else(|| format!("info needs an INPUT\n{HELP}"))?;
+    if max_boxes.is_some() && as_jpx.is_none() {
+        return Err("--max-boxes needs --jpx".to_owned());
+    }
     let bytes = read_input(&input)?;
-    let description = Description::read(&bytes)
-        .map_err(|error| format!("cannot describe {}: {error}", input.display()))?;
+    let failed = |error: String| format!("cannot describe {}: {error}", input.display());
+    if as_jpx.is_some() {
+        let file = jpx::read(&bytes, &jpx::limits(max_boxes), &input).map_err(failed)?;
+        jpx::check_description(&file).map_err(failed)?;
+        return print_text(&if json.is_some() {
+            format!("{}\n", jpx::json(&file, bytes.len()))
+        } else {
+            jpx::text(&file, bytes.len())
+        });
+    }
+    let description = Description::read(&bytes).map_err(|error| {
+        let hint = jpx::hint(&bytes, "--jpx describes a JPX file");
+        failed(format!("{error}{hint}"))
+    })?;
     print_text(&if json.is_some() {
         format!("{}\n", description.json())
     } else {
@@ -512,14 +539,14 @@ impl<'a> Description<'a> {
 
 /// Lines of a label and a value.
 #[derive(Default)]
-struct Text(String);
+pub(crate) struct Text(pub(crate) String);
 
 impl Text {
     /// Control characters are escaped, so that a file's text cannot drive the
     /// terminal it is printed on or forge a line.
-    fn line(&mut self, label: &str, value: impl fmt::Display) {
+    pub(crate) fn line(&mut self, label: &str, value: impl fmt::Display) {
         // Writing to a string does not fail.
-        let _ = write!(self.0, "{label:<16}");
+        let _ = write!(self.0, "{label:<15} ");
         for character in value.to_string().chars() {
             if character.is_control() {
                 self.0.extend(character.escape_default());
@@ -531,12 +558,12 @@ impl Text {
     }
 }
 
-fn plural(count: impl Into<u32>, noun: &str) -> String {
+pub(crate) fn plural(count: impl Into<u32>, noun: &str) -> String {
     let ending = if count.into() == 1 { "" } else { "s" };
     format!("{noun}{ending}")
 }
 
-fn uuid(id: [u8; 16]) -> String {
+pub(crate) fn uuid(id: [u8; 16]) -> String {
     let mut text = String::new();
     for (index, byte) in id.iter().enumerate() {
         if matches!(index, 4 | 6 | 8 | 10) {
