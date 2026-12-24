@@ -1608,14 +1608,12 @@ them exactly.
 ### The older HT encoder without a rate target
 
 `encode_htj2k` writes one guard bit, so FFmpeg's first cause above applies to
-it. Of 4000 random images with one decomposition level, 1790 were left out: they
-have a sub-band whose largest magnitude is one, which that encoder [writes
-wrongly](https://github.com/emuella/emuella-j2k/issues/291). OpenJPEG and
-OpenJPH read the other 2210 exactly, raw and as JPH. FFmpeg misread 1676 of the
-raw files, every one with a sub-band that fills its bit-planes, and none of the
-44 without one. It did not open the JPH files by itself because it takes them
-for another container; told that they are JPEG 2000, it gave what it gave for
-the raw codestream. Its output is no evidence against either form.
+it. OpenJPEG and OpenJPH read all of 4000 random images with one decomposition
+level exactly, raw and as JPH. FFmpeg misread 2079 of the raw files, every one
+with a sub-band that fills its bit-planes, and none of the 44 without one. It
+did not open the JPH files by itself because it takes them for another
+container; told that they are JPEG 2000, it gave what it gave for the raw
+codestream. Its output is no evidence against either form.
 
 ## Time and memory
 
