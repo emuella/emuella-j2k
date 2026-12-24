@@ -375,6 +375,11 @@ codestream writes them, an exponent and a mantissa: `--derived-step E:M` for the
 lowest sub-band, from which the others follow, and `--steps E:M,...` for every
 sub-band, from the lowest resolution up and in the order HL, LH, HH.
 
+`--step` and `--derived-step` both write derived quantisation, that of the lowest
+sub-band alone, which some decoders do not take, [OpenJPH among
+them](general-encode.md#independent-readers). `--steps` writes a step for each
+sub-band, which OpenJPH does take.
+
 One of these options makes quality layers, each of which a decoder can stop
 after. Each has one value for every layer, and a value says what the layers up
 to its own hold together, so the values never fall. The last limits the whole.
