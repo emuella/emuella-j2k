@@ -3,13 +3,20 @@
 
 import assert from "node:assert/strict";
 
-import { answers, assertThrows, fixture, hash, load, run, withDecoder } from "./support.mjs";
+import {
+  answers,
+  assertThrows,
+  camel,
+  fixture,
+  hash,
+  load,
+  run,
+  withDecoder,
+} from "./support.mjs";
 
 const codec = await load();
 const manifest = answers("manifest.json").fixtures;
 const breadth = answers("wasm.json");
-
-const camel = (name) => name.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
 
 /** A record of the manifest with the names that JavaScript uses. */
 function renamed(value) {

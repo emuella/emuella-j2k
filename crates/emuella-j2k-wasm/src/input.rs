@@ -6,7 +6,7 @@ use wasm_bindgen::prelude::*;
 use crate::errors::{invalid, resource_limit};
 
 /// The most bytes that one Rust allocation can hold in a 32-bit address space.
-const MAX_INPUT_BYTES: f64 = i32::MAX as f64;
+pub(crate) const MAX_INPUT_BYTES: f64 = i32::MAX as f64;
 
 #[wasm_bindgen]
 extern "C" {
@@ -28,16 +28,16 @@ extern "C" {
 }
 
 /// Copy the bytes of a typed array, a `DataView`, an `ArrayBuffer` or a
-/// `SharedArrayBuffer`.
-pub(crate) fn copy(data: &JsValue) -> Result<Vec<u8>, JsValue> {
+/// `SharedArrayBuffer`, which a refusal calls `name`.
+pub(crate) fn copy(name: &str, data: &JsValue) -> Result<Vec<u8>, JsValue> {
     let refused = || {
-        invalid(
-            "data must be a typed array, a DataView, an ArrayBuffer or a SharedArrayBuffer \
+        invalid(&format!(
+            "{name} must be a typed array, a DataView, an ArrayBuffer or a SharedArrayBuffer \
              that is not detached",
-        )
+        ))
     };
-    let number = |name: &str| -> Result<f64, JsValue> {
-        Reflect::get(data, &JsValue::from_str(name))?
+    let number = |property: &str| -> Result<f64, JsValue> {
+        Reflect::get(data, &JsValue::from_str(property))?
             .as_f64()
             .ok_or_else(refused)
     };
@@ -54,7 +54,7 @@ pub(crate) fn copy(data: &JsValue) -> Result<Vec<u8>, JsValue> {
     let length = number("byteLength")?;
     if length > MAX_INPUT_BYTES {
         return Err(resource_limit(&format!(
-            "the input is {length} bytes and a WebAssembly module can hold {MAX_INPUT_BYTES}"
+            "{name} has {length} bytes and a WebAssembly module can hold {MAX_INPUT_BYTES}"
         )));
     }
     let view: Uint8Array = ByteView::new(&buffer, offset, length)

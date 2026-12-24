@@ -80,9 +80,9 @@ requests remain bounded while the project prepares its first release.
   inspection, decode to numpy arrays from memory or as needed from a path or
   file object, metadata reading and encode from arrays, and its typed
   exceptions.
-- [WebAssembly package](wasm.md) covers the experimental package that inspects
-  and decodes in a browser, a worker or Node: its options, typed arrays, canvas
-  pixels, errors, memory and limits.
+- [WebAssembly package](wasm.md) covers the experimental package that inspects,
+  decodes and encodes in a browser, a worker or Node: its options, typed arrays,
+  canvas pixels, errors, memory and limits, and an example page.
 
 ## Integrate or contribute
 
