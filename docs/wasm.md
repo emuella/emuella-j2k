@@ -46,8 +46,8 @@ In Node, give the module's bytes instead:
 Each call runs to its end on the thread that makes it, and a large image takes
 seconds. Work in a worker to keep a page responsive.
 
-The module is 4.7 MB, or 1.4 MB with gzip, and holds the whole codec. Its
-JavaScript is 38 kB. Serve the module as `application/wasm`, so that a browser
+The module is 4.9 MB, or 1.5 MB with gzip, and holds the whole codec. Its
+JavaScript is 39 kB. Serve the module as `application/wasm`, so that a browser
 compiles it while it arrives.
 
 ### Example

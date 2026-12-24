@@ -346,6 +346,57 @@ fn several_codestreams_make_a_layer() {
     succeed(&folder, "decode c.jpx c.png --frame 0");
 }
 
+/// A channel that is no colour of the layer needs a definition: without one it
+/// is another colour, which no reader can show.
+#[test]
+fn channels_beyond_the_colours_are_defined() {
+    let folder = with_pictures("jpx-write-channels");
+    let [red, green, blue] = planes();
+    let samples = [red, green, blue, plane(3)];
+    let four = samples.each_ref();
+    let four = four.map(|plane| GeneralEncodeComponent::new(8, false, plane, WIDTH));
+    let options = GeneralEncodeOptions::default();
+    let markers = GeneralEncodeMarkers::default();
+    let stream = encoded(&four, (WIDTH, HEIGHT), &options, &markers);
+    fs::write(folder.join("four.j2k"), stream).unwrap();
+    let before = names(&folder);
+    for (line, message) in [
+        (
+            "--color srgb four.j2k",
+            "layer 0, of four.j2k, has 4 channels, and its colourspace has 3",
+        ),
+        (
+            "--color sycc four.j2k",
+            "has 3; name another with --color, or say with --channels",
+        ),
+        (
+            "--color grayscale four.j2k",
+            "has 1; name another with --color, or say with --channels",
+        ),
+        (
+            "--layer 0 --codestreams 0,1 grey.pgm grey.pgm",
+            "has 2 channels",
+        ),
+        (
+            "--layer 0 --codestreams 0,1 --channels 0=color:1,1=opacity \
+             --layer 1 --codestreams 0,1 grey.pgm grey.pgm",
+            "layer 1, of grey.pgm, has 2 channels",
+        ),
+    ] {
+        let error = fail(&folder, &format!("encode {line} a.jpx"));
+        assert!(error.contains(message), "{line}: {error}");
+        assert_eq!(names(&folder), before, "{line}");
+    }
+    let channels = "0=color:1,1=color:2,2=color:3,3=";
+    for kind in ["opacity", "unspecified"] {
+        succeed(
+            &folder,
+            &format!("encode --force --color srgb --channels {channels}{kind} four.j2k a.jpx"),
+        );
+        succeed(&folder, "decode --force a.jpx a.png --layer 0");
+    }
+}
+
 #[test]
 fn a_layer_is_described() {
     let folder = with_pictures("jpx-write-description");
@@ -602,9 +653,10 @@ fn a_file_has_a_bounded_number_of_entries() {
     assert!(error.contains(entries), "{error}");
     let error = fail(&folder, &line(4000));
     assert!(!error.contains(entries), "{error}");
-    // 1000 channels of a layer, defined since the first layer's are.
+    // 1000 channels of a layer, defined since the first layer's are. The
+    // command does not look for how many colours a profile has.
     let layers = layers(530, &["0"; 1000].join(","));
-    let first = "--layer 0 --codestreams 0 --channels 0=opacity";
+    let first = "--color icc --icc-profile grey.icc --layer 0 --codestreams 0 --channels 0=opacity";
     let error = fail(&folder, &format!("encode {first}{layers} grey.pgm a.jpx"));
     assert!(error.contains(entries), "{error}");
     assert_eq!(names(&folder), before);
