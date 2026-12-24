@@ -180,8 +180,8 @@ but for the one that is half a step from zero, and those of the two together hal
 a step. The parity of an index decides the next state. The text leaves the choice
 of indices to the encoder and gives a method without requiring it (D.3, pages 59
 and 60). This one keeps, for each of the eight states, the best way into it, and
-so finds the indices whose values have the least sum of squared errors over the code-block. It does not
-weigh the bits that they take.
+so finds the indices whose values have the least sum of squared errors over the
+code-block. It does not weigh the bits that they take.
 
 With HT code-blocks the encoder writes the cleanup pass of the last bit-plane.
 `GeneralEncodeHtPasses::Refinement` would replace that pass, without which a
