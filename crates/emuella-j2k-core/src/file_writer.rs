@@ -16,6 +16,7 @@ pub use channels::{
 pub use metadata::read_file_metadata;
 
 use crate::*;
+use alloc::vec;
 use alloc::vec::Vec;
 
 /// The most components a codestream may have (`Csiz`, Table A.9, PDF page 42).
