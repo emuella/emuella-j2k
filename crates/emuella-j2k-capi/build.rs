@@ -10,8 +10,9 @@ fn main() {
     cbindgen::Builder::new()
         // The ABI is defined in these source files; avoid nested Cargo discovery
         // when this library is verified from an unpacked package archive.
+        // Its modules are found from the root, and one that is named here too is
+        // declared twice.
         .with_src(crate_dir.join("src/lib.rs"))
-        .with_src(crate_dir.join("src/encode.rs"))
         .with_config(config)
         .generate()
         .expect("generate C API header")

@@ -8,7 +8,8 @@ not decoded. [`Mj2Writer`](#writing) writes such a file a frame at a time.
 
 `emuella_j2k_container::mj2` finds everything in the file, and
 `emuella-j2k-core` decodes and writes. The facade offers both under the names that start
-with `Mj2`.
+with `Mj2`. [The adapters](adapters.md#motion-jpeg-2000) say what each of them is
+called in C and Python.
 
 Clauses that name Part 3 are of ISO/IEC 15444-3:2007, retrieval revision
 `f3a61550b0f5964081650e1d1fa109da57631fb2`. Those that name Part 12 are of
@@ -292,6 +293,7 @@ the bounds of a JP2 file, with `DecodeLimits` for the whole picture.
 |---|---|
 | `new` | Starts the file. `Mj2WriteOptions` has the movie's timescale, creation time, matrix and volume |
 | `add_video_track`, `add_audio_track` | Add a track, described by `Mj2VideoOptions` or `Mj2AudioOptions`, and return its number |
+| `add_video_track_owned` | As `add_video_track`, but with a copy of what the options borrow, so that the writer can outlive it |
 | `write_frame` | Adds a frame of codestreams that exist: one, or its two fields |
 | `encode_frame` | Encodes a frame with the [general encoder](general-encode.md), as one codestream or as two fields, and adds it |
 | `write_audio` | Adds samples of audio, copied as they are |

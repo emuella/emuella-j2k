@@ -61,6 +61,7 @@ const everyCall = (codec, decoder, jpx, frames) => [
   () => codec.encodeFile(grey, { color: "grayscale" }),
   () => codec.encodeRequirements(grey),
   () => codec.wrapCodestream(damaged, file),
+  () => codec.writeJpx({}),
   () => codec.profileLimits({ name: "cinema_2k", frameRate: { frames: 24, seconds: 1 } }),
   ...(decoder
     ? [

@@ -89,35 +89,37 @@ not to the size of the codestreams. `max_boxes` bounds it.
 
 | Facade | C, `emuella_j2k_` | Python | Command line | WebAssembly |
 |---|---|---|---|---|
-| `write_jpx` | `jpx_write` | `write_jpx(contents)` | *`encode` to `.jpx`* | *`writeJpx(contents)`* |
+| `write_jpx` | `jpx_write` | `write_jpx(contents)` | `encode` to `.jpx` | `writeJpx(contents)` |
 | `write_jpx_into` | – | – | – | – |
-| `JpxContents` and the types in it | `JpxContentsV0` and an array for each list | `JpxContents`, and the dictionaries that reading gives | *options for layers, times and metadata* | *an object, as reading gives it* |
+| `JpxContents` and the types in it | `JpxContentsV0` and an array for each list | `JpxContents`, and the dictionaries that reading gives | options for layers, times and metadata | an object, as reading gives it |
 
 `write_jpx_into` writes in a buffer of the caller. The adapters return a file in
 storage of their own, as they do for JP2 files. All of them count at most
 1,048,576 entries of lists in a description, and 32 groups of codestreams in one
-another. What the command line can
-describe is for its options to say: a file of every kind is for a program to
-write.
+another. What the command line can describe is for
+[its options](command-line.md#several-pictures) to say: a file of every kind is
+for a program to write.
 
 ## Motion JPEG 2000
 
 | Facade | C, `emuella_j2k_` | Python | Command line | WebAssembly |
 |---|---|---|---|---|
-| `Mj2Movie::read`, its fields | *`mj2_movie_create_positioned`, `mj2_movie_info`* | *`Mj2Movie(data)`, `info`* | *`info`* | *`new Mj2Movie(bytes)`, `info`* |
-| `Mj2Movie::track`, the fields of a track, `sample_count`, `sample_duration` | *`mj2_movie_track`* | *`track(id)`* | *`info`, `--track ID`* | *`track(id)`* |
-| `Mj2Track::sample`, `samples_from` | *`mj2_movie_sample`* | *`sample(track, index)`* | *`decode` of an audio track* | *`sample(track, index)`* |
-| `Mj2Track::sample_at` | *`mj2_movie_sample_at`* | *`sample_at(track, time, timescale)`* | *`decode --time T`* | *`sampleAt(track, time, timescale)`* |
-| `Mj2Track::frame`, `frames_from`, `Mj2Frame::decode` | *`mj2_movie_decode`* | *`decode(track, index)`* | *`decode --frame N`* | *`decode(track, index)`* |
-| `Mj2Frame::decode_partial`, `decode_rendered_partial` | *the same, with a region and a reduction* | *the same* | *`--region`, `--reduce`* | *the same* |
-| `Mj2Writer::new`, `add_video_track`, `add_audio_track` | *`mj2_writer_create`, `mj2_writer_add_video_track`, `mj2_writer_add_audio_track`* | *`Mj2Writer`, `add_video_track`, `add_audio_track`* | *`encode` to `.mj2`* | *`Mj2Writer`, `addVideoTrack`, `addAudioTrack`* |
-| `write_frame`, `encode_frame`, `write_audio` | *`mj2_writer_write_frame`, `mj2_writer_encode_frame`, `mj2_writer_write_audio`* | *`write_frame`, `encode_frame`, `write_audio`* | *`encode`, without audio* | *`writeFrame`, `encodeFrame`, `writeAudio`* |
-| `set_edits`, `finish` | *`mj2_writer_set_edits`, `mj2_writer_finish`* | *`set_edits`, `finish`* | *`encode`, without edits* | *`setEdits`, `finish`* |
+| `Mj2Movie::read`, its fields | `mj2_movie_create_positioned`, `mj2_movie_info` | `Mj2Movie(data)`, `info` | *`info`* | *`new Mj2Movie(bytes)`, `info`* |
+| `Mj2Movie::track`, the fields of a track, `sample_count`, `sample_duration` | `mj2_movie_track` | `track(id)` | *`info`, `--track ID`* | *`track(id)`* |
+| `Mj2Track::sample`, `samples_from` | `mj2_movie_sample`, `mj2_movie_copy_samples` | `sample(track, index)`, `sample_data(track, first, count)` | *`decode` of an audio track* | *`sample(track, index)`, `sampleData(track, first, count)`* |
+| `Mj2Track::sample_at` | `mj2_movie_sample_at` | `sample_at(track, time, timescale)` | *`decode --time T`* | *`sampleAt(track, time, timescale)`* |
+| `Mj2Track::frame`, `frames_from`, `Mj2Frame::decode` | `mj2_movie_decode` | `decode(track, index)` | *`decode --frame N`* | *`decode(track, index)`* |
+| `Mj2Frame::decode_partial`, `decode_rendered_partial` | the same, with a region and a reduction | the same | *`--region`, `--reduce`* | *the same* |
+| `Mj2Writer::new`, `add_video_track`, `add_audio_track` | `mj2_writer_create`, `mj2_writer_add_video_track`, `mj2_writer_add_audio_track` | `Mj2Writer`, `add_video_track`, `add_audio_track` | *`encode` to `.mj2`* | *`Mj2Writer`, `addVideoTrack`, `addAudioTrack`* |
+| `write_frame`, `encode_frame`, `write_audio` | `mj2_writer_write_frame`, `mj2_writer_encode_frame`, `mj2_writer_write_audio` | `write_frame`, `encode_frame`, `write_audio` | *`encode`, without audio* | *`writeFrame`, `encodeFrame`, `writeAudio`* |
+| `set_edits`, `finish` | `mj2_writer_set_edits`, `mj2_writer_finish` | `set_edits`, `finish` | *`encode`, without edits* | *`setEdits`, `finish`* |
 
 What will be left out:
 
 - **`samples_from` and `frames_from` as iterators.** A sample is found by its number
-  in any order, so a caller counts.
+  in any order, so a caller counts. The bytes of many can be had in one call.
+- **The codestreams of a frame by themselves.** The bytes of its sample have them,
+  in the boxes that the file has.
 - **Audio and edits from the command line.** It has no audio input, and a list of
   edits is for a program to write.
 - **Decoding of audio.** The facade gives and takes the samples as they are.

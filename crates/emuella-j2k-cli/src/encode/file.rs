@@ -1,4 +1,5 @@
-//! What a JP2 or JPH file says of its picture besides the codestream.
+//! What a JP2 or JPH file, or a layer of a JPX file, says of its picture besides
+//! the codestream.
 
 use super::values::{choice, list};
 use crate::arguments::{Arguments, number, set};
@@ -45,11 +46,10 @@ enum Metadata {
 /// files.
 #[derive(Debug)]
 pub(super) struct Description<'a> {
-    format: FileFormat,
-    color: FileColor<'a>,
+    pub(super) color: FileColor<'a>,
     palette: Option<FilePalette<'a>>,
-    channels: Vec<FileChannelDefinition>,
-    resolution: Option<ResolutionInfo>,
+    pub(super) channels: Vec<FileChannelDefinition>,
+    pub(super) resolution: Option<ResolutionInfo>,
     metadata: Vec<FileMetadata<'a>>,
 }
 
@@ -126,12 +126,12 @@ impl FileOptions {
         Ok(true)
     }
 
-    /// Refuse options that contradict each other, or that a raw codestream,
-    /// which has no `format`, has no place for.
-    pub(super) fn check(&self, format: Option<FileFormat>) -> Result<(), String> {
-        if let (None, Some(name)) = (format, &self.first) {
+    /// Refuse options that contradict each other, or that a `raw` codestream has
+    /// no place for.
+    pub(super) fn check(&self, raw: bool) -> Result<(), String> {
+        if let (true, Some(name)) = (raw, &self.first) {
             return Err(format!(
-                "{name} is for JP2 and JPH files, and OUTPUT is a raw codestream"
+                "{name} is for JP2, JPH and JPX files, and OUTPUT is a raw codestream"
             ));
         }
         let profile = matches!(self.color, None | Some(Color::Icc | Color::AnyIcc));
@@ -158,6 +158,36 @@ impl FileOptions {
         self.files().map(read_input).collect()
     }
 
+    /// These options for one layer, whose colour, channels and resolutions are
+    /// those of `every` layer where they do not say. Metadata is what they say
+    /// alone.
+    pub(super) fn over(&self, every: &Self) -> Self {
+        let color = if self.color.is_some() || self.icc_profile.is_some() {
+            self
+        } else {
+            every
+        };
+        Self {
+            color: color.color,
+            icc_profile: color.icc_profile.clone(),
+            channels: self.channels.as_ref().or(every.channels.as_ref()).cloned(),
+            capture: self.capture.or(every.capture),
+            display: self.display.or(every.display),
+            metadata: Vec::new(),
+            first: None,
+        }
+    }
+
+    /// Whether the options say what the channels are.
+    pub(super) fn has_channels(&self) -> bool {
+        self.channels.is_some()
+    }
+
+    /// How many channels the options say something of.
+    pub(super) fn channel_count(&self) -> usize {
+        self.channels.as_ref().map_or(0, Vec::len)
+    }
+
     /// Whether components 0 to 2 are red, green and blue as far as the options
     /// and `kind`, of what was read, tell.
     pub(super) fn rgb(&self, kind: Kind) -> bool {
@@ -180,11 +210,10 @@ impl FileOptions {
     /// Describe a file of `source`, with the contents of [`Self::files`].
     pub(super) fn describe<'a>(
         &'a self,
-        format: FileFormat,
         source: &'a Source,
-        files: &'a [Vec<u8>],
+        files: impl IntoIterator<Item = &'a [u8]>,
     ) -> Result<Description<'a>, String> {
-        let mut files = files.iter().map(Vec::as_slice);
+        let mut files = files.into_iter();
         let given = self.icc_profile.as_ref().and_then(|_| files.next());
         let color = match self.color {
             Some(Color::Grayscale) => FileColor::Grayscale,
@@ -217,7 +246,8 @@ impl FileOptions {
                 (Space::Srgb, Kind::Rgb) => FileColor::Srgb,
                 (Space::Srgb, Kind::Component) => {
                     return Err(
-                        "PGX files do not say what their colours are; choose a --color".to_owned(),
+                        "PGX files and raw codestreams do not say what their colours are; choose a --color"
+                            .to_owned(),
                     );
                 }
             },
@@ -248,6 +278,25 @@ impl FileOptions {
         };
         let resolution = (self.capture.is_some() || self.display.is_some())
             .then(|| ResolutionInfo::new(self.capture, self.display));
+        Ok(Description {
+            color,
+            palette,
+            channels,
+            resolution,
+            metadata: self.boxes(files),
+        })
+    }
+
+    /// The metadata, with the contents of [`Self::files`].
+    pub(super) fn metadata<'a>(
+        &'a self,
+        files: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Vec<FileMetadata<'a>> {
+        self.boxes(files.into_iter().skip(self.icc_profile.iter().count()))
+    }
+
+    /// The metadata, with the contents of the files of that alone.
+    fn boxes<'a>(&'a self, mut files: impl Iterator<Item = &'a [u8]>) -> Vec<FileMetadata<'a>> {
         let metadata = self.metadata.iter().map(|metadata| match metadata {
             Metadata::Xml(_) => FileMetadata::Xml(files.next().unwrap_or_default()),
             Metadata::Uuid(id, _) => FileMetadata::Uuid {
@@ -259,14 +308,7 @@ impl FileOptions {
                 FileMetadata::IntellectualProperty(files.next().unwrap_or_default())
             }
         });
-        Ok(Description {
-            format,
-            color,
-            palette,
-            channels,
-            resolution,
-            metadata: metadata.collect(),
-        })
+        metadata.collect()
     }
 
     /// Whether the colour of a file is the profile that `source` came with,
@@ -279,8 +321,8 @@ impl FileOptions {
 }
 
 impl Description<'_> {
-    pub(super) fn options(&self) -> FileWriteOptions<'_> {
-        let mut options = FileWriteOptions::new(self.format, self.color)
+    pub(super) fn options(&self, format: FileFormat) -> FileWriteOptions<'_> {
+        let mut options = FileWriteOptions::new(format, self.color)
             .with_channels(&self.channels)
             .with_metadata(&self.metadata);
         if let Some(palette) = self.palette {
@@ -394,7 +436,7 @@ mod tests {
             };
             assert!(options.take(&name, &mut arguments)?, "{name}");
         }
-        options.check(Some(FileFormat::Jp2))?;
+        options.check(false)?;
         Ok(options)
     }
 
@@ -479,7 +521,7 @@ mod tests {
             let error = options(line).unwrap_err();
             assert!(error.contains(message), "{line:?}: {error}");
         }
-        let raw = options(&["--xml=a", "--color=srgb"]).unwrap().check(None);
+        let raw = options(&["--xml=a", "--color=srgb"]).unwrap().check(true);
         assert!(raw.unwrap_err().starts_with("--xml is for JP2"));
     }
 }

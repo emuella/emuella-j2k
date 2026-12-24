@@ -556,12 +556,44 @@ fn kernels_that_annex_g_does_not_allow_are_refused() {
     assert_eq!(real(false, 0.5 + 0.5 / 1025.0, &own), "");
     assert_eq!(real(false, 0.5 + 0.5 / 1000.0, &own), gain);
     assert_eq!(real(false, f64::MAX, &[&[f64::MAX], &[f64::MAX]]), gain);
+    // The first step leaves nothing of a constant, so that the gain is one
+    // whatever the second, f, takes of it. The inverse makes of a unit in the
+    // high-pass band 1 - 1.75 f in its place, and to either side -f, -f / 2 and
+    // 0.375 f, whose squares add up to 5.84375 f^2 - 3.5 f + 1. In HH, whose
+    // coefficients cover four samples, that is squared: 2^42 is the most, for
+    // an f of 599.
+    let bounded =
+        "the lifting steps and the scale of a kernel must not make numbers far beyond the samples";
+    for (factor, expected) in [
+        (599.0, ""),
+        (600.0, bounded),
+        (-598.0, ""),
+        (-599.0, bounded),
+        (1e100, bounded),
+        (1e300, bounded),
+        (-1e300, bounded),
+    ] {
+        assert_eq!(
+            real(false, 1.0, &[&[-0.875, 0.375], &[factor]]),
+            expected,
+            "{factor}"
+        );
+    }
+    // Nor do steps that cancel out hide one another.
+    assert_eq!(
+        real(false, 1.0, &[&[1e300, -1e300], &[1e300, -1e300]]),
+        bounded
+    );
+    // K divides the high-pass band, and multiplies the low-pass one.
+    let scaled = |scale: f64| real(false, scale, &[&[], &[(scale - 1.0) / 2.0]]);
+    assert_eq!([1e3, 1e-3].map(scaled), [""; 2]);
+    assert_eq!([1e9, -1e9, 1e-9].map(scaled), [bounded; 3]);
     let half = GeneralEncodeReversibleStep::new(3, 0, &[-7, 3]);
     let quarter = GeneralEncodeReversibleStep::new(5, 0, &[7, 1]);
     assert_eq!(rounded(false, &[half, quarter]), "");
     assert_eq!(rounded(true, &[half, quarter]), gain);
     assert_eq!(rounded(true, &[half, quarter, quarter]), "");
-    // Reversible kernels have no leeway.
+    // Reversible kernels have 1e-9 of leeway, for the check's own rounding.
     let nearly = GeneralEncodeReversibleStep::new(24, 0, &[1]);
     assert_eq!(rounded(false, &[nearly]), gain);
     let kinds = "a reversible kernel goes without quantisation, and an irreversible one with it";

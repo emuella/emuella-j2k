@@ -30,9 +30,9 @@ static uint8_t *general_read_file(const char *directory, const char *name, size_
   assert(file != NULL);
   assert(fseek(file, 0, SEEK_END) == 0);
   long file_length = ftell(file);
-  assert(file_length > 0);
+  assert(file_length >= 0);
   assert(fseek(file, 0, SEEK_SET) == 0);
-  uint8_t *bytes = (uint8_t *)malloc((size_t)file_length);
+  uint8_t *bytes = (uint8_t *)malloc((size_t)file_length + 1);
   assert(bytes != NULL);
   assert(fread(bytes, 1, (size_t)file_length, file) == (size_t)file_length);
   assert(fclose(file) == 0);

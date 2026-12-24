@@ -13,24 +13,37 @@ struct Encoded {
     used: Vec<Part2Extension>,
 }
 
-/// How [`encoded`] codes, besides the extensions: the block coder, the passes
-/// of each layer and the progression order.
-type Coding = (GeneralEncodeBlockCoder, [u8; 2], ProgressionOrder);
+/// How [`encoded`] codes, besides the extensions: the block coder, its style,
+/// the passes of each layer and the progression order.
+type Coding = (
+    GeneralEncodeBlockCoder,
+    GeneralEncodeCodeBlockStyle,
+    [u8; 2],
+    ProgressionOrder,
+);
 
 const CLASSIC: Coding = (
     GeneralEncodeBlockCoder::Classic,
+    GeneralEncodeCodeBlockStyle::NONE,
     [5, 255],
     ProgressionOrder::Rpcl,
 );
+const BYPASS: Coding = (
+    GeneralEncodeBlockCoder::Classic,
+    GeneralEncodeCodeBlockStyle::BYPASS,
+    [7, 255],
+    ProgressionOrder::Pcrl,
+);
 const HIGH_THROUGHPUT: Coding = (
     GeneralEncodeBlockCoder::HighThroughput(GeneralEncodeHtPasses::Refinement),
+    GeneralEncodeCodeBlockStyle::NONE,
     [1, 255],
     ProgressionOrder::Lrcp,
 );
 
 fn encoded(
     name: &str,
-    (coder, layers, progression): Coding,
+    (coder, style, layers, progression): Coding,
     quantizations: [GeneralEncodeQuantization<'_>; 3],
     part2: GeneralEncodePart2<'_>,
     used: &[Part2Extension],
@@ -51,6 +64,7 @@ fn encoded(
         .with_tile_size(25, 21)
         .with_tile_parts(GeneralEncodeTileParts::ByResolution)
         .with_block_coder(coder)
+        .with_code_block_style(style)
         .with_progression(progression);
     let markers = GeneralEncodeMarkers::default()
         .with_quality_layers(GeneralEncodeLayers::Passes(&layers))
@@ -160,6 +174,15 @@ fn streams() -> Vec<Encoded> {
         [reversible, derived, expounded],
         GeneralEncodePart2::default().with_components(&components),
         &[Part2Extension::WholeSampleSymmetricKernel],
+    ));
+
+    // Raw bits from the third bit-plane, so that the first layer ends in them.
+    streams.push(encoded(
+        "bypass start",
+        BYPASS,
+        [reversible, derived, expounded],
+        GeneralEncodePart2::default().with_bypass_start(GeneralEncodeBypassStart::ThirdBitplane),
+        &[Part2Extension::BlockCoderExtensions],
     ));
     streams
 }

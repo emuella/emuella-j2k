@@ -334,13 +334,13 @@ pub fn kernel_fixture() -> GeneralFixture {
         index: 2,
         starts_odd: false,
         scale: None,
-        steps: vec![step(&[-5.0, 1.0], 4.0, 3), step(&[1.0], 2.0, 2)],
+        steps: vec![step(&[-7.0, 3.0], 3.0, 3), step(&[3.0], 1.0, 2)],
     };
     let irreversible = SyntheticKernel {
         index: 3,
         starts_odd: true,
         scale: Some(1.25),
-        steps: vec![step(&[0.25, -0.125], 0.0, 0), step(&[-0.5], 0.0, 0)],
+        steps: vec![step(&[0.25, -0.125], 0.0, 0), step(&[-0.375], 0.0, 0)],
     };
     let mut spec = SyntheticSpec::new(37, 29);
     spec.tile_size = Some((16, 12));

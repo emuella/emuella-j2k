@@ -2729,12 +2729,13 @@ fn encode_block(
     // each of which has three passes but the first, which has one.
     let bypass = spec.bypass_start.filter(|start| *start > 0);
     let encoded = match bypass {
-        Some(start) => tier1::encode_code_block_segments_with_bypass_from(
+        Some(start) => tier1::encode_code_block_with_bypass_from(
             coefficients,
+            width,
             block_spec,
             start + 1,
             &mut data,
-            &mut lengths,
+            tier1::CodeBlockEncodeDetail::Segments(&mut lengths),
             scratch,
         ),
         None => tier1::encode_baseline_code_block_segments_with_scratch(

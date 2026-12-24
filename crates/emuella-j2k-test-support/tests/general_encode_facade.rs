@@ -6,18 +6,20 @@ use std::sync::atomic::AtomicBool;
 
 use emuella_j2k::{
     ColorModel, ComponentLayout, DecodeMode, DecodeOptions, FileColor, FileFormat,
-    FileWriteOptions, GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeComment,
-    GeneralEncodeComponent, GeneralEncodeComponentCollection, GeneralEncodeComponentStage,
-    GeneralEncodeControl, GeneralEncodeDcOffsets, GeneralEncodeDeadzone,
-    GeneralEncodeDecomposition, GeneralEncodeFrameRate, GeneralEncodeHtPasses, GeneralEncodeImage,
+    FileWriteOptions, GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeBypassStart,
+    GeneralEncodeCodeBlockStyle, GeneralEncodeComment, GeneralEncodeComponent,
+    GeneralEncodeComponentCollection, GeneralEncodeComponentStage, GeneralEncodeControl,
+    GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeDecomposition,
+    GeneralEncodeFrameRate, GeneralEncodeHtPasses, GeneralEncodeImage,
     GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
     GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
     GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
     GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeReversibleKernel,
     GeneralEncodeReversibleStep, GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeTileParts,
     GeneralEncodeVolume, ImageData, ImageInfo, ImageView, InspectOptions, J2kError, Part2Extension,
-    Plane, ProgressionOrder, SampleEndian, SampleFormat, decode, encode_general,
-    encode_general_file, encode_general_file_into, encode_general_into, encode_general_with,
+    PartialDecodeOptions, Plane, ProgressionOrder, ResolutionLevel, SampleEndian, SampleFormat,
+    UnsupportedFeature, decode, decode_partial, encode_general, encode_general_file,
+    encode_general_file_into, encode_general_into, encode_general_with,
     general_encode_component_depths, general_encode_components, general_encode_decorrelation,
     general_encode_requirements, inspect, wrap_codestream,
 };
@@ -735,6 +737,19 @@ fn part_2_extensions_are_declared_as_they_are_used() {
             assert_eq!(decoded(&codestream).len(), 1);
         }
     }
+
+    // A bypass start needs classic code-blocks. Rsiz has no bit for it.
+    let bypass =
+        GeneralEncodeOptions::default().with_code_block_style(GeneralEncodeCodeBlockStyle::BYPASS);
+    let start = none.with_bypass_start(GeneralEncodeBypassStart::FourthBitplane);
+    let markers = GeneralEncodeMarkers::default().with_part2(start);
+    let codestream = encode_general_with(&image, &bypass, &markers, &Default::default()).unwrap();
+    let info = inspect(&codestream, &InspectOptions::default()).unwrap();
+    let found = info.codestream.unwrap().part2.unwrap();
+    assert_eq!(found.declared, []);
+    assert_eq!(found.used, [Part2Extension::BlockCoderExtensions]);
+    let plain = encode_general_with(&image, &bypass, &Default::default(), &Default::default());
+    assert_eq!(decoded(&codestream), decoded(&plain.unwrap()));
 }
 
 /// No file of Part 1 or 15 takes an extension, and targets take only offsets.
@@ -772,6 +787,25 @@ fn part_2_is_refused_where_it_has_no_place() {
         );
         assert_eq!(output, [7]);
         let codestream = encode_general_with(&image, &options, &shifted, &control).unwrap();
+        assert!(matches!(
+            wrap_codestream(&codestream, &file),
+            Err(J2kError::Unsupported { .. })
+        ));
+    }
+
+    // Nor has a file place for a bypass start, whose codestream has a CAP
+    // marker segment and none of the bits of Rsiz for one extension.
+    let bypass = options.with_code_block_style(GeneralEncodeCodeBlockStyle::BYPASS);
+    let start =
+        GeneralEncodePart2::default().with_bypass_start(GeneralEncodeBypassStart::SecondBitplane);
+    let start = none.with_part2(start);
+    let codestream = encode_general_with(&image, &bypass, &start, &control).unwrap();
+    for format in [FileFormat::Jp2, FileFormat::Jph] {
+        let file = FileWriteOptions::new(format, FileColor::Grayscale);
+        refused(
+            encode_general_file(&image, &bypass, &start, &control, &file).map(drop),
+            "part2",
+        );
         assert!(matches!(
             wrap_codestream(&codestream, &file),
             Err(J2kError::Unsupported { .. })
@@ -876,11 +910,27 @@ fn decompositions_and_kernels_come_through_the_facade() {
         GeneralEncodeSplit::Both,
         GeneralEncodeSplit::Vertical,
     ];
-    let further = [GeneralEncodeSplit::Both];
-    let shape = GeneralEncodeDecomposition::new(&splits).with_sub_levels(&[2, 1], &further);
-    // LL; HL or LH of a level of one direction; and three of the level of both.
-    // The finest level's one is split both ways.
-    assert_eq!(shape.sub_band_gains().unwrap(), [0, 1, 1, 1, 2, 1, 2, 2, 3]);
+    let further = [
+        GeneralEncodeSplit::Both,
+        GeneralEncodeSplit::Both,
+        GeneralEncodeSplit::None,
+        GeneralEncodeSplit::Both,
+        GeneralEncodeSplit::Horizontal,
+    ];
+    let shape = GeneralEncodeDecomposition::new(&splits).with_sub_levels(&[2], &further);
+    // LL, and then the parts of each level from the coarsest: LH alone, split
+    // across; HL, LH and HH, of which LH stays whole; and HL alone, split both
+    // ways.
+    let gains = [
+        &[0][..],
+        &[1, 2],
+        &[1, 2, 2, 3],
+        &[1],
+        &[2, 3, 3, 4],
+        &[1, 2, 2, 3],
+    ]
+    .concat();
+    assert_eq!(shape.sub_band_gains().unwrap(), gains);
     let steps = [
         GeneralEncodeReversibleStep::new(3, 0, &[-7, 3]),
         GeneralEncodeReversibleStep::new(3, 4, &[1, 1]),
@@ -904,6 +954,18 @@ fn decompositions_and_kernels_come_through_the_facade() {
         codestream
     );
     assert_eq!(decoded(&codestream), planes);
+    // The finest level splits one direction, and there are three.
+    for (discard_levels, reason) in [(1, "unequally"), (3, "unequally"), (4, "fewest")] {
+        let mut options = PartialDecodeOptions::default();
+        options.resolution = ResolutionLevel::Reduced { discard_levels };
+        match decode_partial(&codestream, &options) {
+            Err(J2kError::Unsupported { feature, detail }) => {
+                assert_eq!(feature, UnsupportedFeature::PartialDecodeMode);
+                assert!(detail.contains(reason), "{discard_levels}: {detail}");
+            }
+            other => panic!("{discard_levels}: {other:?}"),
+        }
+    }
     let unfinished = GeneralEncodeDecomposition::new(&splits[..2]);
     assert!(matches!(
         encode(unfinished, &control),

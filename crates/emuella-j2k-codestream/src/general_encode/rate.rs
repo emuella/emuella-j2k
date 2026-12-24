@@ -20,12 +20,11 @@ use super::sets::{self, SetPass};
 use super::trellis;
 use super::wavelet::Filter;
 use super::{
-    CodeBlockDistortionScratch, CodeBlockEncodeCut, CodeBlockEncodeSpec, CodedBlock, CodedEnds,
-    CodedTile, Demand, Encoder, Execution, GeneralEncodeError, GeneralEncodeMarkers,
-    GeneralEncodePacketHeaders, Indices, Layers, MAX_DECOMPOSITION_LEVELS, Packet, Part,
-    PrecinctHeaders, Result, Segment, Steps, Store, SubBand, Tier1Workspace, Tile, TileCoder,
-    encode_baseline_code_block_cuts_with_strided_scratch, for_each_precinct, reserve, share,
-    to_usize,
+    CodeBlockDistortionScratch, CodeBlockEncodeCut, CodeBlockEncodeDetail, CodeBlockEncodeSpec,
+    CodedBlock, CodedEnds, CodedTile, Demand, Encoder, Execution, GeneralEncodeError,
+    GeneralEncodeMarkers, GeneralEncodePacketHeaders, Indices, Layers, MAX_DECOMPOSITION_LEVELS,
+    Packet, Part, PrecinctHeaders, Result, Segment, Steps, Store, SubBand, Tier1Workspace, Tile,
+    TileCoder, encode_code_block_with_bypass_from, for_each_precinct, reserve, share, to_usize,
 };
 use crate::tier1::{
     code_block_pass_squared_errors_by, code_block_pass_squared_errors_with_region,
@@ -250,6 +249,7 @@ impl<E> Default for Slopes<E> {
 pub(super) fn code(
     indices: Indices<'_>,
     spec: CodeBlockEncodeSpec,
+    bypass_from: u8,
     weight: Weight,
     tier1: &mut Tier1Workspace,
     coded: &mut CodedTile<'_>,
@@ -261,12 +261,13 @@ pub(super) fn code(
         trellis,
     } = indices;
     let offset = coded.data.len();
-    let block = encode_baseline_code_block_cuts_with_strided_scratch(
+    let block = encode_code_block_with_bypass_from(
         coefficients,
         stride,
         spec,
+        bypass_from,
         &mut coded.data,
-        &mut workspace.cuts,
+        CodeBlockEncodeDetail::Cuts(&mut workspace.cuts),
         &mut tier1.scratch,
     )?;
     // For another end than the last.

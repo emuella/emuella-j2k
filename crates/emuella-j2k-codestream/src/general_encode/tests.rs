@@ -1765,6 +1765,7 @@ fn coded_block(
         rect,
         bitplanes,
         style,
+        bypass_from: 5,
         weight: None,
     };
     let execution = Execution::unlimited();

@@ -105,6 +105,37 @@ await run({
       Object.keys(codec.encodeRequirements(image)),
       optionNames("EncodeRequirements"),
     );
+    const at = { x: 1, y: 1 };
+    const header = nothing("JpxCodestreamHeader");
+    const set = nothing("JpxInstructionSetSource", { instructions: [nothing("JpxInstructionSource")] });
+    const written = codec.writeJpx(
+      nothing("JpxContents", {
+        codestreams: [
+          nothing("JpxCodestreamSource", { data: codec.encode(image) }),
+          { data: codec.encode(image) },
+          // Of the extension.
+          { data: codec.encode(image) },
+        ],
+        defaultCodestreamHeader: header,
+        codestreamHeaders: [header, header],
+        layerHeaders: [nothing("JpxLayerHeader"), {}],
+        defaultLayerHeader: nothing("JpxLayerHeader", {
+          colorSpecifications: [{ method: "enumerated", space: 17 }],
+        }),
+        composition: nothing("JpxCompositionSource", {
+          ...size,
+          instructionSets: [set],
+        }),
+        extensions: [
+          nothing("JpxLayerExtensionSource", {
+            repetitions: 1,
+            codestreamHeaders: [header],
+            groups: [{ layerHeaders: [{}], instructionSets: [set] }],
+          }),
+        ],
+      }),
+    );
+    assert.equal(new codec.JpxFile(written).info.composition.repeats, null);
     const opened = new codec.JpxFile(fixture("presented.jpx"), nothing("JpxFileOptions"));
     opened.instructions(0, nothing("JpxInstructionOptions"));
     opened.decodeLayer(0, inherited("JpxLayerOptions", "IccOptions"));

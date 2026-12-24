@@ -2,8 +2,9 @@
 //! transforms (Annex K), DC offsets (Annex B), deadzone adjustments (Annex C),
 //! trellis coded quantisation (Annex D), whose quantiser is in `trellis.rs`,
 //! arbitrary decomposition and wavelet kernels (Annexes F and G), which are in
-//! `decomposition.rs` and `wavelet.rs`, and component decorrelation (Annex J),
-//! which is in `arrays.rs`.
+//! `decomposition.rs` and `wavelet.rs`, component decorrelation (Annex J),
+//! which is in `arrays.rs`, and the start of the arithmetic coding bypass
+//! (Annex P).
 //!
 //! [`GeneralEncodePart2`] is what a caller asks for. [`Coded`] is what it
 //! makes of one component: the depth that SIZ declares and that everything
@@ -18,12 +19,13 @@ use alloc::vec::Vec;
 use core::mem::size_of;
 
 use super::{
-    Execution, GeneralEncodeComponent, GeneralEncodeComponentStage, GeneralEncodeDecomposition,
-    GeneralEncodeError, GeneralEncodeImage, GeneralEncodeKernel, GeneralEncodeLayers,
-    GeneralEncodeOptions, GeneralEncodeQuantization, MAX_PRECISION, Result, Steps, SubBand,
-    check_limit, invalid, numbered, put_u16, put_u32, reserve,
+    Execution, GeneralEncodeCodeBlockStyle, GeneralEncodeComponent, GeneralEncodeComponentStage,
+    GeneralEncodeDecomposition, GeneralEncodeError, GeneralEncodeImage, GeneralEncodeKernel,
+    GeneralEncodeLayers, GeneralEncodeOptions, GeneralEncodeQuantization, MAX_PRECISION, Result,
+    Steps, SubBand, check_limit, invalid, numbered, put_u16, put_u32, reserve,
 };
 use crate::part2::Part2ComponentDepth;
+use crate::part2::block_coder::PART1_BYPASS_BITPLANE;
 use crate::part2::point_transform::{Curve, PointFunction};
 
 const DCO: u16 = 0xff70;
@@ -37,6 +39,12 @@ const ARBITRARY_DECOMPOSITION: u16 = 1 << 5;
 const SYMMETRIC_KERNEL: u16 = 1 << 7;
 const MULTIPLE_COMPONENT_TRANSFORMS: u16 = 1 << 8;
 const NON_LINEAR_TRANSFORM: u16 = 1 << 9;
+/// There is a CAP marker segment (Table A.2, note d).
+const EXTENDED: u16 = 1 << 14;
+/// The bit of Pcap for Ccap2, and the bit of Ccap2 for a bypass start
+/// (A.3.13, PDF page 51).
+const PCAP_PART2: u32 = 1 << (32 - 2);
+const BLOCK_CODER: u16 = 1 << 15;
 
 /// The widest samples that a point transform takes, as the decoder returns.
 const MAX_TRANSFORMED_BITS: u8 = 32;
@@ -82,6 +90,46 @@ pub struct GeneralEncodePart2<'a> {
     ///
     /// [`component_depths`]: super::component_depths
     pub component_stages: &'a [GeneralEncodeComponentStage<'a>],
+    /// Where the raw coding passes of code-blocks in the style
+    /// [`GeneralEncodeCodeBlockStyle::BYPASS`] start, or `None` for the place
+    /// that Part 1 gives. It is one for all components, and at least one of
+    /// them must have such code-blocks.
+    ///
+    /// [`GeneralEncodeCodeBlockStyle::BYPASS`]: super::GeneralEncodeCodeBlockStyle::BYPASS
+    pub bypass_start: Option<GeneralEncodeBypassStart>,
+}
+
+/// Where code-blocks in the style
+/// [`GeneralEncodeCodeBlockStyle::BYPASS`](super::GeneralEncodeCodeBlockStyle::BYPASS)
+/// go over to raw bits for their significance propagation and magnitude
+/// refinement passes (Annex P, PDF pages 402 and 403). Bit-planes are counted
+/// from the one that holds the block's most significant bit. Part 1 starts at
+/// the fifth.
+///
+/// The earlier the start, the less arithmetic coding there is to do and to
+/// undo. Raw bits are not compressed, which costs bytes where the image has any
+/// order at that bit-plane. A start changes nothing that the codestream decodes
+/// to with every coding pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GeneralEncodeBypassStart {
+    /// At the second.
+    SecondBitplane,
+    /// At the third.
+    ThirdBitplane,
+    /// At the fourth.
+    FourthBitplane,
+}
+
+impl GeneralEncodeBypassStart {
+    /// The bits of SXcod (Table A.11bis, PDF page 30).
+    const fn code(self) -> u16 {
+        match self {
+            Self::SecondBitplane => 1,
+            Self::ThirdBitplane => 2,
+            Self::FourthBitplane => 3,
+        }
+    }
 }
 
 impl<'a> GeneralEncodePart2<'a> {
@@ -110,6 +158,29 @@ impl<'a> GeneralEncodePart2<'a> {
     ) -> Self {
         self.component_stages = component_stages;
         self
+    }
+
+    /// Returns these extensions with a `bypass_start`.
+    #[must_use]
+    pub const fn with_bypass_start(mut self, bypass_start: GeneralEncodeBypassStart) -> Self {
+        self.bypass_start = Some(bypass_start);
+        self
+    }
+
+    /// The bit-plane, counted from one, in which the bypass starts.
+    pub(super) fn bypass_from(&self) -> u8 {
+        self.bypass_start
+            .map_or(PART1_BYPASS_BITPLANE, |start| 1 + start.code() as u8)
+    }
+
+    /// SXcod, if COD has one (A.2.3, PDF page 28).
+    pub(super) fn extended_coding_style(&self) -> Option<u16> {
+        self.bypass_start.map(GeneralEncodeBypassStart::code)
+    }
+
+    /// The bit of Pcap and the value of Ccap2, if CAP has one.
+    pub(super) fn extended_capability(&self) -> Option<(u32, u16)> {
+        self.bypass_start.map(|_| (PCAP_PART2, BLOCK_CODER))
     }
 
     /// Whether a codestream with these is one of Part 2.
@@ -146,6 +217,9 @@ impl<'a> GeneralEncodePart2<'a> {
         }
         if !self.component_stages.is_empty() {
             used |= MULTIPLE_COMPONENT_TRANSFORMS;
+        }
+        if self.bypass_start.is_some() {
+            used |= EXTENDED;
         }
         if used == 0 { 0 } else { PART2 | used }
     }
@@ -544,6 +618,8 @@ pub(super) struct Coded<'a> {
     /// The guard bits that the offset, or another of the same component
     /// transform, needs beyond those that hold any input under Part 1.
     pub(super) extra_guard_bits: u8,
+    /// The bit-plane, counted from one, in which a bypass starts.
+    pub(super) bypass_from: u8,
 }
 
 impl<'a> GeneralEncodePart2<'a> {
@@ -616,6 +692,7 @@ impl<'a> GeneralEncodePart2<'a> {
             },
             trellis: own.trellis,
             extra_guard_bits: offset.map_or(0, |offset| extra_bits(depth, offset)),
+            bypass_from: self.bypass_from(),
         }
     }
 
@@ -683,6 +760,16 @@ impl<'a> GeneralEncodePart2<'a> {
                     }
                 })?;
             }
+        }
+        let bypasses = |component: &GeneralEncodeComponent<'_>| {
+            let style = component.coding(options).code_block_style;
+            style.contains(GeneralEncodeCodeBlockStyle::BYPASS)
+        };
+        if self.bypass_start.is_some() && !image.components.iter().any(bypasses) {
+            return Err(invalid(
+                "bypass_start",
+                "no component has code-blocks with a bypass to start",
+            ));
         }
         let changes_distortion =
             self.capabilities() & (NON_LINEAR_TRANSFORM | VARIABLE_SCALAR_QUANTISATION) != 0;
@@ -1042,6 +1129,7 @@ impl Coded<'_> {
             deadzone: GeneralEncodeDeadzone::Standard,
             trellis: false,
             extra_guard_bits: 0,
+            bypass_from: PART1_BYPASS_BITPLANE,
         }
     }
 

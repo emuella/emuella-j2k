@@ -1078,7 +1078,7 @@ fn beyond_list(first: usize, count: usize, length: usize) -> AbiFailure {
 /// # Safety
 /// The caller supplies exclusive writable storage of `count` structures at
 /// `output`, or a null or misaligned pointer, which is refused.
-unsafe fn write_list<I, T: Copy>(
+pub(crate) unsafe fn write_list<I, T: Copy>(
     output: *mut T,
     first: usize,
     count: usize,
