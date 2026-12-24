@@ -421,6 +421,8 @@ def main() -> int:
         errors.append("release workflow does not perform locked workspace packaging")
     if "python3 scripts/check-package-contents.py" not in release_workflow:
         errors.append("release workflow does not inspect packaged crate contents")
+    if "python3 scripts/use-crates.py" not in release_workflow:
+        errors.append("release workflow does not use the packaged crates from a clean place")
     if 'python -m pip install --disable-pip-version-check "maturin==1.14.1"' not in (
         release_workflow
     ):

@@ -103,6 +103,24 @@ class ArchiveTests(unittest.TestCase):
                 found = release.inspect(archive(), CONTENTS)
                 self.assertIn(f"archive.tar.gz: {error}", found)
 
+    def test_what_a_notice_names_has_to_be_there(self) -> None:
+        naming = release.Contents(NAME, CONTENTS.files | {"NOTICE": b"See LICENSES/One.txt.\n"},
+                                  CONTENTS.exceptions, CONTENTS.programs)
+        with self.assertRaisesRegex(release.ReleaseError, "not there: LICENSES/One.txt"):
+            release.package(naming, self.place)
+        whole = release.Contents(NAME, naming.files | {"LICENSES/One.txt": b"A licence.\n"},
+                                 CONTENTS.exceptions, CONTENTS.programs)
+        release.package(whole, self.place)
+
+    def test_the_project_s_own_notice_agrees_with_the_archives(self) -> None:
+        with mock.patch.object(release, "answer", return_value=str(self.place)):
+            notices = self.place / "share/doc/rust/COPYRIGHT-library.html"
+            notices.parent.mkdir(parents=True)
+            notices.write_bytes(b"")
+            for crate in ("emuella-j2k-cli", "emuella-j2k-capi"):
+                files = release.legal_files(crate)
+                self.assertEqual(release.notice_errors({"NOTICE": files["NOTICE"]}, files), [])
+
     def test_a_damaged_archive_is_refused(self) -> None:
         path = self.tar(*self.members())
         path.write_bytes(path.read_bytes()[:60])

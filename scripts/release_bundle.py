@@ -26,6 +26,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from package_legal_policy import notice_errors
 from public_tree_policy import content_policy_errors, sha256_bytes
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -83,7 +84,8 @@ def legal_files(crate: str) -> dict[str, bytes]:
     project = ROOT / "crates" / crate
     sources = {
         "LICENSE-APACHE-2.0": ROOT / "LICENSE",
-        "LICENSE-OPENJPH-BSD-2-CLAUSE": ROOT / "LICENSES/OpenJPH-BSD-2-Clause.txt",
+        # Where NOTICE and THIRD_PARTY.md say that it is.
+        "LICENSES/OpenJPH-BSD-2-Clause.txt": ROOT / "LICENSES/OpenJPH-BSD-2-Clause.txt",
         "NOTICE": ROOT / "NOTICE",
         "THIRD_PARTY.md": ROOT / "THIRD_PARTY.md",
         "THIRD_PARTY_DEPENDENCIES.md": project / "THIRD_PARTY_DEPENDENCIES.md",
@@ -148,6 +150,7 @@ def inspect(archive: Path, contents: Contents) -> list[str]:
     }
     errors: list[str] = []
     found: set[str] = set()
+    notices: dict[str, bytes] = {}
     try:
         for member, content, mode in members_of(archive):
             folder, _, name = member.partition("/")
@@ -160,6 +163,8 @@ def inspect(archive: Path, contents: Contents) -> list[str]:
             if content is None:
                 errors.append(f"not a plain file: {name}")
                 continue
+            if PurePosixPath(name).name == "NOTICE":
+                notices[name] = content
             if content != contents.files[name]:
                 errors.append(f"content differs: {name}")
             if bool(mode & stat.S_IXUSR) != (name in contents.programs):
@@ -170,6 +175,7 @@ def inspect(archive: Path, contents: Contents) -> list[str]:
     except (OSError, tarfile.TarError, zipfile.BadZipFile, EOFError) as error:
         errors.append(f"unreadable: {error}")
     errors += [f"missing member: {name}" for name in sorted(set(contents.files) - found)]
+    errors += notice_errors(notices, found)
     return [f"{archive.name}: {error}" for error in errors]
 
 
@@ -222,11 +228,11 @@ def unpack(archive: Path, contents: Contents, place: Path) -> Path:
     return place / contents.name
 
 
-def main(make, description: str) -> int:
-    """Run a packaging script, whose optional argument is where its evidence goes."""
+def main(make, description: str, argument: str = "EVIDENCE_DIRECTORY") -> int:
+    """Run a packaging script, whose optional argument is a directory."""
     sys.dont_write_bytecode = True
     if len(sys.argv) > 2 or sys.argv[1:2] in (["-h"], ["--help"]):
-        print(f"usage: {Path(sys.argv[0]).name} [EVIDENCE_DIRECTORY]\n\n{description}")
+        print(f"usage: {Path(sys.argv[0]).name} [{argument}]\n\n{description}")
         return 0 if len(sys.argv) == 2 else 2
     try:
         make(Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else None)

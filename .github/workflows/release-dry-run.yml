@@ -38,6 +38,7 @@ jobs:
           retention-days: 7
       - run: cargo package --workspace --locked
       - run: python3 scripts/check-package-contents.py
+      - run: python3 scripts/use-crates.py
       - name: Record Cargo package evidence
         run: |
           mkdir -p target/release-evidence/cargo/members

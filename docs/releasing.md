@@ -15,12 +15,16 @@ A release candidate must be built from one reviewed commit. Before publishing:
    `.crate` archive. Do not add `--no-verify`: Cargo's default verification
    extracts and builds the generated package, checking that it can be built
    from the packaged source rather than the workspace checkout.
-4. Build, inspect and use the [binary packages](#binary-packages) on Linux and on
+4. Exercise the packaged libraries in a clean temporary consumer with
+   `python3 scripts/use-crates.py`. It unpacks the archives of step 3, and builds
+   and runs programs that depend on them, outside the repository and without the
+   network. One is the program of [Getting started](getting-started.md).
+5. Build, inspect and use the [binary packages](#binary-packages) on Linux and on
    Windows.
-5. Preserve artifact hashes, member manifests, binary-member hashes, and
+6. Preserve artifact hashes, member manifests, binary-member hashes, and
    metadata evidence, then obtain explicit publication authority.
 
-The `emuella-j2k release dry run` workflow does steps 3 and 4 for the revision that
+The `emuella-j2k release dry run` workflow does steps 3 to 5 for the revision that
 someone starts it on. It has read access alone and no secret, and it publishes
 nothing. Its packages stay with the run for seven days.
 
@@ -39,7 +43,8 @@ an environment without the variables of Cargo, Python and `pkg-config`. The last
 needs maturin beside the Python that runs it.
 
 The inspectors permit only the declared members, and a compiled one only when its
-bytes have the SHA-256 of what the build left.
+bytes have the SHA-256 of what the build left. Every file that a `NOTICE` names has
+to be in the same package, at the path that it gives.
 
 The archives are `.tar.gz` files on Linux and `.zip` files on Windows. Every one
 has the licences, the notices and the inventory of the crates that are compiled in.
