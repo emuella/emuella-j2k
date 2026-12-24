@@ -436,7 +436,7 @@ impl Profile {
                         .checked_mul(output_bytes)
                         .ok_or_else(sample_size_overflow)?,
                 )
-                .map_err(|_| sample_size_overflow())?;
+                .map_err(|_| allocation_failed())?;
             rendered.push(plane);
         }
         let quantise = |plane: &mut Vec<u8>, linear: f64| {
@@ -504,7 +504,7 @@ impl<'a> Linear<'a> {
             let mut table = Vec::new();
             table
                 .try_reserve_exact(entries)
-                .map_err(|_| sample_size_overflow())?;
+                .map_err(|_| allocation_failed())?;
             table.extend((0..entries).map(|value| linear.evaluate(value as u64)));
             linear.table = Some(table);
         }

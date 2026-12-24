@@ -300,11 +300,9 @@ await run({
             assert.ok(later.name === "InternalError" || later instanceof WebAssembly.RuntimeError);
           }
           outcome = "stopped";
-        } else if (outcome === "InvalidInputError") {
-          // How the codec reports most allocations that it could not have.
-          assert.match(error.message, /size overflowed parser limits|could not allocate/);
         } else {
           assert.equal(outcome, "ResourceLimitError", error.stack);
+          assert.equal(error.allocationFailed, true, error.stack);
         }
       }
       decoder?.free();
@@ -331,7 +329,34 @@ await run({
       }
     }
     console.log(`     outcomes: ${JSON.stringify(Object.fromEntries(outcomes))}`);
-    assert.ok(outcomes.has("right") && outcomes.has("stopped"));
+    for (const outcome of ["right", "stopped", "ResourceLimitError"]) {
+      assert.ok(outcomes.has(outcome), outcome);
+    }
+  },
+
+  async "storage is told from a limit, an overflow and damage"() {
+    const kinds = (codec, data, options) => {
+      const { name, allocationFailed } = thrown(() =>
+        withDecoder(codec, data, (decoder) => decoder.decode(options)),
+      );
+      return [name, allocationFailed];
+    };
+    const codec = await load();
+    const { bytes } = large[0];
+    assert.deepEqual(kinds(codec, bytes, { maxOutputSamples: 1 }), ["ResourceLimitError", false]);
+    assert.deepEqual(kinds(codec, damaged), ["InvalidInputError", undefined]);
+    // An image of 2^64 tiles or so, which no count of the codec can hold.
+    const vast = codec.encode(grey);
+    const size = new DataView(vast.buffer, vast.byteOffset);
+    for (const [place, value] of [[8, 2 ** 32 - 1], [12, 2 ** 32 - 1], [24, 1], [28, 1]]) {
+      size.setUint32(place, value);
+    }
+    assert.deepEqual(kinds(codec, vast), ["InvalidInputError", undefined]);
+
+    // The same good file as above, with room for its input but not its picture.
+    const { memory } = codec;
+    memory.grow(MOST_PAGES - memory.buffer.byteLength / PAGE - 16);
+    assert.deepEqual(kinds(codec, bytes), ["ResourceLimitError", true]);
   },
 
   async "a panic stops the module and says so"() {

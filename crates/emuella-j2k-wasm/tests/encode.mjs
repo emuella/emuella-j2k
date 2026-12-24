@@ -197,7 +197,8 @@ await run({
           assertWorkingBytes(Number(actual), Number(native), name);
         }
         assert.equal(error.message.replace(needs, ""), message.replace(needs, ""), name);
-        assert.deepEqual({ ...error }, { name: exception, ...attributes }, name);
+        const limit = exception === "ResourceLimitError" ? { allocationFailed: false } : {};
+        assert.deepEqual({ ...error }, { name: exception, ...limit, ...attributes }, name);
         counts.refusals += 1;
       }
     }

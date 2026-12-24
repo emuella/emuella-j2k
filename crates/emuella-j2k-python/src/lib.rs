@@ -474,8 +474,23 @@ fn packed_image_data(data: ImageData) -> PyResult<Vec<u8>> {
             .into_iter()
             .next()
             .ok_or_else(|| PyRuntimeError::new_err("decoded image had no component plane")),
-        ImageData::Planes(planes) => Ok(planes.into_iter().flatten().collect()),
+        ImageData::Planes(planes) => {
+            let mut samples = room_for(planes.iter().map(Vec::len).sum())?;
+            for plane in planes {
+                samples.extend_from_slice(&plane);
+            }
+            Ok(samples)
+        }
     }
+}
+
+/// Storage for `count` items, or the `RuntimeError` that this codec has for every
+/// failure of the facade.
+fn room_for<T>(count: usize) -> PyResult<Vec<T>> {
+    let mut room = Vec::new();
+    room.try_reserve_exact(count)
+        .map_err(|_| PyRuntimeError::new_err("there is no storage for the decoded image"))?;
+    Ok(room)
 }
 
 fn unpack_little_endian_u16(packed: &[u8]) -> PyResult<Vec<u16>> {
@@ -485,7 +500,8 @@ fn unpack_little_endian_u16(packed: &[u8]) -> PyResult<Vec<u16>> {
         ));
     }
 
-    let mut samples = vec![0_u16; packed.len() / 2];
+    let mut samples = room_for(packed.len() / 2)?;
+    samples.resize(packed.len() / 2, 0_u16);
     #[cfg(target_endian = "little")]
     cast_slice_mut(&mut samples).copy_from_slice(packed);
     #[cfg(target_endian = "big")]

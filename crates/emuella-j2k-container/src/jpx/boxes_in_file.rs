@@ -70,7 +70,7 @@ impl<'a> Item<'a> {
         let offset = self.record.data_offset + start;
         Ok(match &self.data {
             Cow::Borrowed(data) => Cow::Borrowed(checked_slice(data, offset, len)?),
-            Cow::Owned(data) => Cow::Owned(checked_slice(data, offset, len)?.to_vec()),
+            Cow::Owned(data) => Cow::Owned(copied(checked_slice(data, offset, len)?)?),
         })
     }
 
@@ -241,7 +241,7 @@ impl<'a> Reader<'a> {
                     self.charge(record.data_len as u64)?;
                     let contents = checked_slice(data, record.data_offset, record.data_len)?;
                     Item {
-                        data: Cow::Owned(contents.to_vec()),
+                        data: Cow::Owned(copied(contents)?),
                         record: contents_record(record.box_type, 0, record.data_len),
                         open,
                     }
@@ -317,6 +317,20 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Room for so many bytes.
+fn room_for(bytes: usize) -> Result<Vec<u8>> {
+    let mut room = Vec::new();
+    room.try_reserve_exact(bytes)
+        .map_err(|_| JpxError::Allocation(bytes))?;
+    Ok(room)
+}
+
+fn copied(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut copy = room_for(bytes.len())?;
+    copy.extend_from_slice(bytes);
+    Ok(copy)
+}
+
 /// Refuse `requested` when it is above the limit of the given name.
 pub(super) fn within(limit: &'static str, requested: u64, maximum: u64) -> Result<()> {
     if requested > maximum {
@@ -332,6 +346,8 @@ pub(super) fn within(limit: &'static str, requested: u64, maximum: u64) -> Resul
 /// `error` at `position`, for one whose own is not a position in the file.
 pub(super) fn placed(error: ContainerError, position: usize) -> ContainerError {
     match error {
+        // Its position is part of what it is recognised by.
+        error if error.is_allocation_failure() => error,
         ContainerError::InvalidBox {
             box_type, message, ..
         } => ContainerError::InvalidBox {
@@ -432,7 +448,8 @@ pub(super) fn join<'a>(
     let length = |fragment: &JpxFragment| u64::from(fragment.length);
     let total = first.len() as u64 + rest.clone().map(length).sum::<u64>();
     within("max_bytes", total, maximum)?;
-    let mut joined = Vec::with_capacity(total as usize);
+    let total = usize::try_from(total).map_err(|_| ContainerError::SizeOverflow)?;
+    let mut joined = room_for(total)?;
     joined.extend_from_slice(first);
     for fragment in rest {
         joined.extend_from_slice(checked_slice(

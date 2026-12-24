@@ -74,6 +74,7 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
     /// [`inspect_part1_source`] requires.
     pub fn open_index(source: S, limits: Part1SourceIndexLimits) -> Result<Self> {
         let opened = Self::open(source, limits).map_err(|error| match error {
+            error if error.is_allocation_failure() => error,
             CodestreamError::Source {
                 offset,
                 requested,

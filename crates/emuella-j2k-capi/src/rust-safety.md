@@ -413,6 +413,18 @@ unsafe {
 ```
 
 ```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_error_allocation_failed;
+emuella_j2k_error_allocation_failed(std::ptr::null(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_error_allocation_failed;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_error_allocation_failed(std::ptr::null(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
 use emuella_j2k_capi::emuella_j2k_encode_requirements;
 emuella_j2k_encode_requirements(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
 ```

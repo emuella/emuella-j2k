@@ -211,7 +211,7 @@ impl TileGrid {
         let mut components = Vec::new();
         components
             .try_reserve_exact(styles.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         let mut precincts = 0_usize;
         for (index, style) in styles.iter().enumerate() {
             let component = u16::try_from(index).map_err(|_| CodestreamError::SizeOverflow)?;
@@ -930,7 +930,7 @@ impl GeneralPart1Tiles<'_> {
                 if walked.len() == walked.capacity() {
                     walked
                         .try_reserve(walked.len().max(64))
-                        .map_err(|_| CodestreamError::SizeOverflow)?;
+                        .map_err(|_| CodestreamError::allocation_failed())?;
                 }
                 walked.push((
                     // Fewer than 2^22 precincts.
@@ -954,11 +954,11 @@ impl GeneralPart1Tiles<'_> {
         let mut packets = Vec::new();
         packets
             .try_reserve_exact(walked.len())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         packets.resize(walked.len(), PacketRange::default());
         let mut next = Vec::new();
         next.try_reserve_exact(grid.precincts)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         next.resize(grid.precincts, 0_u16);
         for (slot, packet) in walked {
             let slot = slot as usize;

@@ -185,10 +185,7 @@ impl Samples {
 
 /// Make room for one more, at a cost that is constant over many calls.
 fn make_room<T>(values: &mut Vec<T>) -> Result<()> {
-    values.try_reserve(1).map_err(|_| J2kError::InvalidInput {
-        offset: None,
-        message: "could not allocate the sample tables of a movie".into(),
-    })
+    values.try_reserve(1).map_err(|_| allocation_failed())
 }
 
 fn refuse<T>(parameter: &'static str, message: &'static str) -> Result<T> {
@@ -431,7 +428,7 @@ impl<'a> Mj2Writer<'a> {
         let index = self.index(track)?;
         let mut kept = Vec::new();
         kept.try_reserve_exact(edits.len())
-            .map_err(|_| sample_size_overflow())?;
+            .map_err(|_| allocation_failed())?;
         kept.extend_from_slice(edits);
         self.tracks[index].edits = kept;
         Ok(())

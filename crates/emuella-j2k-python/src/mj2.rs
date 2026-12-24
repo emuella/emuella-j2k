@@ -16,6 +16,7 @@ use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyDict};
 
+use crate::dict::{filled, no_storage};
 use crate::encode::parameters::choice;
 use crate::general::{
     DecodedImage, Request, codec_error, partial_options, rendered_options, request,
@@ -69,12 +70,12 @@ fn contents(source: &Source, maximum: u64) -> CodecResult<Vec<u8>> {
     if length > maximum {
         return Err(over_limit(length, maximum));
     }
+    let length = usize::try_from(length).map_err(|_| over_limit(length, usize::MAX as u64))?;
     let mut bytes = Vec::new();
-    usize::try_from(length)
-        .ok()
-        .and_then(|length| bytes.try_reserve_exact(length).ok().map(|()| length))
-        .map(|length| bytes.resize(length, 0))
-        .ok_or_else(|| over_limit(length, isize::MAX as u64))?;
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| no_storage(length))?;
+    bytes.resize(length, 0);
     source.read_exact_at(0, &mut bytes).map_err(read_error)?;
     Ok(bytes)
 }
@@ -241,7 +242,7 @@ impl Mj2Movie {
             let length = length_within(samples.clone(), maximum)?;
             Ok((samples, length))
         })?;
-        PyBytes::new_with(py, length, |bytes| {
+        filled(py, length, |bytes| {
             // Nobody else has the object yet.
             py.detach(move || {
                 let mut rest = bytes;
@@ -251,7 +252,6 @@ impl Mj2Movie {
                     rest = end;
                 }
             });
-            Ok(())
         })
     }
 

@@ -64,6 +64,7 @@ impl<'a> Colour<'a> {
                 match (restricted_icc::parse(profile), any_icc) {
                     (Ok(profile), _) => Ok(Self::RestrictedIcc(Box::new(profile))),
                     (Err(refusal), None) => Err(refusal),
+                    (Err(error @ J2kError::AllocationFailed { .. }), _) => Err(error),
                     (Err(_), Some(request)) => {
                         Ok(Self::AnyIcc(Box::new(icc::transform(profile, request)?)))
                     }

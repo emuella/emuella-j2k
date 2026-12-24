@@ -597,19 +597,18 @@ is one of these:
 | `LayerTargetError` | the layer numbered `layer`, from 0, cannot meet its `target`: its headers alone take `needed` bytes, or every coding pass reaches only `reached` thousandths of a decibel; the other is `null` |
 | `InvalidInputError` | the codestream or file is damaged, truncated or not JPEG 2000 |
 | `UnsupportedError` | valid but not supported; `feature` names what, as in the Python binding |
-| `ResourceLimitError` | a limit would be exceeded, or the module or the browser has no memory for the data or the result |
+| `ResourceLimitError` | a limit would be exceeded, or the module or the browser has no memory for the work, the data or the result; `allocationFailed` is `true` for memory and `false` for a limit |
 | `InternalError` | the module stopped, or a defect in this package |
 
-Choose by `name` and `feature`, not by the message. An exception that the
+Choose by `name`, `feature` and `allocationFailed`, not by the message. An exception that the
 caller's own object throws while it is read passes through unchanged. Calling a
 decoder after `free()` throws a plain `Error`, but do not rely on it: after
 some 8,000 such calls the instance refuses every call. A getter among the
 options may use the package, but must not free the decoder whose call reads it.
 
-The codec reports most storage that it could not have as an `InvalidInputError`,
-as it does natively. Its message says that a size overflowed the parser's
-limits, or that some bytes could not be allocated. If a valid image fails so,
-decode less of it at a time, or encode it in tiles.
+If an image fails with an `allocationFailed` of `true`, decode less of it at a
+time, or encode it in tiles. A size that overflows the module's 32-bit
+arithmetic is an `InvalidInputError`, as damaged input is.
 
 ### After an InternalError
 

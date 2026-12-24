@@ -47,7 +47,7 @@ impl<'a> TileTransform<'a> {
         let mut packed = Vec::new();
         packed
             .try_reserve_exact(grids.iter().map(|(_, outputs, _)| outputs.len()).sum())
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         // One thread keeps its storage from grid to grid.
         let most = grids.iter().map(|(.., samples)| *samples).max();
         let mut kept = None;

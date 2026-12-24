@@ -6,6 +6,8 @@ file. `test_source_decode.py` tests what every source may do wrong.
 """
 
 import io
+import os
+import struct
 import unittest
 
 import numpy
@@ -199,6 +201,46 @@ class Refusals(unittest.TestCase):
             with self.subTest(source=type(argument).__name__):
                 with self.assertRaises(TypeError):
                     open_file(argument)
+
+    def test_storage_is_told_from_an_overflow_and_from_damage(self):
+        class Alike:
+            """A file of boxes that are all alike, of which only the headers are read."""
+
+            def __init__(self, length, size, boxes=1):
+                self.header = struct.pack(">I4sQ", length, b"jp2h", size)
+                self.size = size
+                self.end = size * boxes
+                self.offset = 0
+
+            def seek(self, offset, whence=os.SEEK_SET):
+                self.offset = self.end + offset if whence == os.SEEK_END else offset
+                return self.offset
+
+            def tell(self):
+                return self.offset
+
+            def read(self, size):
+                start = self.offset % self.size
+                return self.header[start : start + size]
+
+        def refusal(*boxes):
+            with self.assertRaises(emuella_j2k.J2kError) as raised:
+                emuella_j2k.SourceFileDecoder(
+                    Alike(*boxes), max_boxes=1 << 17, max_bytes=(1 << 64) - 1
+                )
+            return type(raised.exception)
+
+        self.assertTrue(
+            issubclass(emuella_j2k.AllocationFailedError, emuella_j2k.ResourceLimitError)
+        )
+        # No machine of 64 bits has an address space of 2^48 bytes to give.
+        self.assertIs(
+            refusal(0xFFFFFFF8, 0xFFFFFFF8, 1 << 16), emuella_j2k.AllocationFailedError
+        )
+        self.assertIs(refusal(0xFFFFFFF8, 0xFFFFFFF8, 1 << 18), emuella_j2k.ResourceLimitError)
+        # A length that overflows, and one that is damaged.
+        self.assertIs(refusal(1, 1 << 40), emuella_j2k.InvalidInputError)
+        self.assertIs(refusal(7, 1 << 40), emuella_j2k.InvalidInputError)
 
     def test_requests(self):
         decoder = emuella_j2k.SourceFileDecoder(io.BytesIO(self.data))

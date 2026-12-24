@@ -24,7 +24,7 @@ impl BlockWorkers {
         let mut slots = Vec::new();
         slots
             .try_reserve_exact(workers)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         if slots.capacity() != workers {
             return Err(CodestreamError::SizeOverflow);
         }
@@ -63,7 +63,7 @@ impl BlockWorkers {
         let mut blocks = Vec::new();
         blocks
             .try_reserve_exact(count)
-            .map_err(|_| CodestreamError::SizeOverflow)?;
+            .map_err(|_| CodestreamError::allocation_failed())?;
         if blocks.capacity() != count {
             return Err(CodestreamError::SizeOverflow);
         }

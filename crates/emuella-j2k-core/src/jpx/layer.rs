@@ -504,7 +504,7 @@ impl<'a> Source<'a> {
         }
         let mut held = Vec::new();
         held.try_reserve_exact(width as usize)
-            .map_err(|_| sample_size_overflow())?;
+            .map_err(|_| allocation_failed())?;
         held.extend((0..width).map(|x| across.sample(member.across.shown(x)) as u32));
         Ok(Self {
             component,
@@ -626,7 +626,7 @@ impl<'a> Rendering<'a> {
             let mut plane = Vec::new();
             plane
                 .try_reserve_exact(bytes)
-                .map_err(|_| sample_size_overflow())?;
+                .map_err(|_| allocation_failed())?;
             planes.push(plane);
         }
         let width = width as usize;

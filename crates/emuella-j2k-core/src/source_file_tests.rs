@@ -912,3 +912,80 @@ fn what_a_request_cannot_use_is_refused() {
         inspect(&file[..at], &InspectOptions::default()).err()
     );
 }
+
+/// A file of `boxes` boxes that are all alike: each takes `size` bytes and
+/// starts with `header`. No more of them than their headers can be read.
+#[cfg(target_pointer_width = "64")]
+struct Alike {
+    header: [u8; 16],
+    size: u64,
+    boxes: u64,
+}
+
+#[cfg(target_pointer_width = "64")]
+impl CodestreamSource for Alike {
+    fn len(&self) -> core::result::Result<u64, SourceError> {
+        Ok(self.size * self.boxes)
+    }
+
+    fn read_exact_at(
+        &self,
+        offset: u64,
+        output: &mut [u8],
+    ) -> core::result::Result<(), SourceError> {
+        let start = (offset % self.size) as usize;
+        output.copy_from_slice(&self.header[start..start + output.len()]);
+        Ok(())
+    }
+}
+
+/// No machine of 64 bits has an address space of 2^48 bytes to give, so the
+/// storage for these headers cannot be had, whatever its memory.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn storage_is_told_from_an_overflow_and_from_damage() {
+    let open = |header: [u8; 16], size, boxes| {
+        let limits = FileMetadataLimits::default()
+            .with_max_bytes(u64::MAX)
+            .with_max_boxes(usize::MAX);
+        let limits = SourceFileLimits::default().with_boxes(limits);
+        let source = Alike {
+            header,
+            size,
+            boxes,
+        };
+        SourceFileDecoder::open_with_limits(source, limits)
+            .err()
+            .unwrap()
+    };
+    let size = 0xffff_fff8_u32;
+    let mut header = *b"....jp2h........";
+    header[..4].copy_from_slice(&size.to_be_bytes());
+    let bytes = u64::from(size) << 16;
+    assert_eq!(
+        open(header, size.into(), 1 << 16),
+        J2kError::AllocationFailed { bytes: Some(bytes) }
+    );
+
+    header[..4].copy_from_slice(&1_u32.to_be_bytes());
+    header[8..].copy_from_slice(&(1_u64 << 40).to_be_bytes());
+    let overflow = open(header, 1 << 40, 1);
+    assert!(
+        matches!(&overflow, J2kError::InvalidInput { offset: None, message }
+            if message.contains("overflowed")),
+        "{overflow:?}"
+    );
+
+    header[..4].copy_from_slice(&7_u32.to_be_bytes());
+    let damage = open(header, 1 << 40, 1);
+    assert!(
+        matches!(
+            damage,
+            J2kError::InvalidInput {
+                offset: Some(0),
+                ..
+            }
+        ),
+        "{damage:?}"
+    );
+}

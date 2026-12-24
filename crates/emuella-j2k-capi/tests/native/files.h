@@ -159,6 +159,121 @@ static void test_files_positioned(const char *directory) {
   free(bytes);
 }
 
+/* A file of boxes that are all alike, of which only the headers can be read. */
+struct AlikeSource {
+  uint8_t header[16];
+  uint64_t size;
+};
+
+static EmuellaJ2kStatus alike_read_at(void *opaque, uint64_t offset, uint8_t *destination,
+                                      size_t length)
+#ifdef __cplusplus
+    noexcept
+#endif
+{
+  const struct AlikeSource *source = (const struct AlikeSource *)opaque;
+  size_t start = (size_t)(offset % source->size);
+  if (start > 16 || length > 16 - start)
+    return EMUELLA_J2K_STATUS_SOURCE_IO;
+  memcpy(destination, source->header + start, length);
+  return EMUELLA_J2K_STATUS_OK;
+}
+
+/* The status of opening `boxes` boxes that state `length`, and whether storage
+ * was the cause. */
+static EmuellaJ2kStatus alike_refusal(uint32_t length, uint64_t size, uint64_t boxes,
+                                      uint32_t max_boxes, uint8_t *allocation_failed) {
+  struct AlikeSource context = {{0, 0, 0, 0, 'j', 'p', '2', 'h', 0, 0, 0, 0, 0, 0, 0, 0}, size};
+  for (int byte = 0; byte < 4; ++byte)
+    context.header[byte] = (uint8_t)(length >> (24 - 8 * byte));
+  for (int byte = 0; byte < 8; ++byte)
+    context.header[8 + byte] = (uint8_t)(size >> (56 - 8 * byte));
+  EmuellaJ2kSourceV0 source;
+  ENCODE_INIT(source);
+  source.length = size * boxes;
+  source.context = &context;
+  source.read_at = alike_read_at;
+  EmuellaJ2kBoxLimitsV0 limits;
+  ENCODE_INIT(limits);
+  limits.max_bytes = UINT64_MAX;
+  limits.max_boxes = max_boxes;
+  EmuellaJ2kContainerDecoder *decoder = NULL;
+  EmuellaJ2kError *error = NULL;
+  EmuellaJ2kStatus status = emuella_j2k_container_decoder_create_positioned(
+      &source, &limits, NULL, &decoder, &error);
+  assert(decoder == NULL && error != NULL && emuella_j2k_error_status(error) == status);
+  uint8_t feature = 0xee;
+  assert(emuella_j2k_error_unsupported_feature(error, &feature) == EMUELLA_J2K_STATUS_OK);
+  assert(feature == EMUELLA_J2K_FEATURE_NONE);
+  assert(emuella_j2k_error_allocation_failed(error, NULL) == EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
+  *allocation_failed = 0xee;
+  assert(emuella_j2k_error_allocation_failed(error, allocation_failed) == EMUELLA_J2K_STATUS_OK);
+  emuella_j2k_error_destroy(error);
+  return status;
+}
+
+/* No machine of 64 bits has an address space of 2^48 bytes to give, so the
+ * storage for the contents of the first boxes cannot be had. */
+static void test_files_without_storage(void) {
+  uint8_t failed = 0xee;
+  if (sizeof(size_t) == 8) {
+    assert(alike_refusal(0xfffffff8u, 0xfffffff8u, 1u << 16, UINT32_MAX, &failed) ==
+           EMUELLA_J2K_STATUS_RESOURCE_LIMIT);
+    assert(failed == 1);
+  }
+  /* A limit, a length that overflows, and one that is damaged. */
+  assert(alike_refusal(0xfffffff8u, 0xfffffff8u, 1u << 16, 9, &failed) ==
+         EMUELLA_J2K_STATUS_RESOURCE_LIMIT);
+  assert(failed == 0);
+  assert(alike_refusal(1, UINT64_C(1) << 40, 1, 9, &failed) == EMUELLA_J2K_STATUS_INVALID_INPUT);
+  assert(failed == 0);
+  assert(alike_refusal(7, UINT64_C(1) << 40, 1, 9, &failed) == EMUELLA_J2K_STATUS_INVALID_INPUT);
+  assert(failed == 0);
+
+  /* This library's own copy of a whole file. */
+  struct AlikeSource context = {{0}, 1};
+  EmuellaJ2kSourceV0 source;
+  ENCODE_INIT(source);
+  source.length = UINT64_C(1) << 60;
+  source.context = &context;
+  source.read_at = alike_read_at;
+  EmuellaJ2kContainerOptionsV0 options;
+  ENCODE_INIT(options);
+  options.max_file_bytes = UINT64_MAX;
+  EmuellaJ2kContainerDecoder *decoder = NULL;
+  EmuellaJ2kError *error = NULL;
+  assert(emuella_j2k_container_decoder_create(&source, &options, &decoder, &error) ==
+         EMUELLA_J2K_STATUS_RESOURCE_LIMIT);
+  assert(decoder == NULL && error != NULL);
+  assert(emuella_j2k_error_allocation_failed(error, &failed) == EMUELLA_J2K_STATUS_OK);
+  assert(failed == (sizeof(size_t) == 8));
+  emuella_j2k_error_destroy(error);
+
+  /* And those of a movie and of a JPX file. */
+  EmuellaJ2kMj2Movie *movie = NULL;
+  error = NULL;
+  assert(emuella_j2k_mj2_movie_create_positioned(&source, &options, &movie, &error) ==
+         EMUELLA_J2K_STATUS_RESOURCE_LIMIT);
+  assert(movie == NULL && error != NULL);
+  assert(emuella_j2k_error_allocation_failed(error, &failed) == EMUELLA_J2K_STATUS_OK);
+  assert(failed == (sizeof(size_t) == 8));
+  emuella_j2k_error_destroy(error);
+  EmuellaJ2kJpxFileOptionsV0 jpx_options;
+  ENCODE_INIT(jpx_options);
+  jpx_options.max_file_bytes = UINT64_MAX;
+  EmuellaJ2kJpxFile *jpx = NULL;
+  EmuellaJ2kJpxFileInfoV0 info;
+  error = NULL;
+  assert(emuella_j2k_jpx_file_create_positioned(&source, &jpx_options, &jpx, &info, &error) ==
+         EMUELLA_J2K_STATUS_RESOURCE_LIMIT);
+  assert(jpx == NULL && error != NULL);
+  assert(emuella_j2k_error_allocation_failed(error, &failed) == EMUELLA_J2K_STATUS_OK);
+  assert(failed == (sizeof(size_t) == 8));
+  emuella_j2k_error_destroy(error);
+  assert(emuella_j2k_error_allocation_failed(NULL, &failed) ==
+         EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
+}
+
 static void test_files_metadata(const char *directory) {
   size_t length = 0;
   uint8_t *bytes = general_read_file(directory, "described.jph", &length);
@@ -233,6 +348,7 @@ static void test_general_cancellation(const char *directory) {
 
 static void test_files(const char *directory) {
   test_files_positioned(directory);
+  test_files_without_storage();
   test_files_metadata(directory);
   test_general_cancellation(directory);
 }

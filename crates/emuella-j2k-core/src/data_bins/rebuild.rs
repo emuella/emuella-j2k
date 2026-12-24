@@ -288,7 +288,7 @@ pub fn rebuild_file<'a>(
                 );
                 file.bytes
                     .try_reserve_exact(codestream.bytes.len() + after.len())
-                    .map_err(|_| invalid("a file is too long for this platform"))?;
+                    .map_err(|_| allocation_of(codestream.bytes.len() + after.len()))?;
                 file.bytes.extend_from_slice(&codestream.bytes);
                 file.bytes.extend_from_slice(&after);
                 image.packets = codestream.packets;
@@ -495,7 +495,7 @@ impl<'a> File<'a, '_> {
         }
         self.bytes
             .try_reserve(bytes.len())
-            .map_err(|_| invalid("a file is too long for this platform"))?;
+            .map_err(|_| allocation_of(bytes.len()))?;
         self.bytes.extend_from_slice(bytes);
         Ok(())
     }

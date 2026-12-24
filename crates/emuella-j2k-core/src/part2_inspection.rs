@@ -54,15 +54,16 @@ pub struct Part2MarkerSegment {
 pub(super) fn declared_info(
     codestream: &codestream::Codestream,
     bytes: &[u8],
-) -> Option<Part2Info> {
+) -> Result<Option<Part2Info>> {
     if codestream.siz.capabilities & 0x8000 == 0 {
-        return None;
+        return Ok(None);
     }
-    // The Part 1 parse made the same walk and found nothing to refuse.
-    part2::parse_part2_signalling(bytes)
-        .ok()
-        .flatten()
-        .map(|signalling| info(&signalling))
+    match part2::parse_part2_signalling(bytes) {
+        Ok(signalling) => Ok(signalling.map(|signalling| info(&signalling))),
+        Err(error) if error.is_allocation_failure() => Err(allocation_failed()),
+        // The Part 1 parse made the same walk and found nothing to refuse.
+        Err(_) => Ok(None),
+    }
 }
 
 /// Whether `metadata` comes from [`inspect`], which applies the output

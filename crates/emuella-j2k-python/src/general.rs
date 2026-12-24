@@ -23,6 +23,8 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
+use crate::dict::{kept, stored};
+
 pyo3::create_exception!(
     emuella_j2k,
     J2kError,
@@ -74,7 +76,13 @@ pyo3::create_exception!(
     emuella_j2k,
     ResourceLimitError,
     J2kError,
-    "The request needs more than a limit allows."
+    "The request needs more than a limit allows, or there was no storage for it."
+);
+pyo3::create_exception!(
+    emuella_j2k,
+    AllocationFailedError,
+    ResourceLimitError,
+    "There was no storage for the work, whatever the limits allow."
 );
 pyo3::create_exception!(
     emuella_j2k,
@@ -105,6 +113,10 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("UnsupportedError", py.get_type::<UnsupportedError>())?;
     module.add("SourceError", py.get_type::<SourceError>())?;
     module.add("ResourceLimitError", py.get_type::<ResourceLimitError>())?;
+    module.add(
+        "AllocationFailedError",
+        py.get_type::<AllocationFailedError>(),
+    )?;
     module.add("CancelledError", py.get_type::<CancelledError>())?;
     module.add("InternalError", py.get_type::<InternalError>())?;
     Ok(())
@@ -123,6 +135,7 @@ pub(crate) fn codec_error(py: Python<'_>, error: CodecError) -> PyErr {
         CodecError::Unsupported { feature, .. } => unsupported(py, feature_name(feature), message),
         CodecError::Source { .. } => SourceError::new_err(message),
         CodecError::LimitExceeded { .. } => ResourceLimitError::new_err(message),
+        CodecError::AllocationFailed { .. } => AllocationFailedError::new_err(message),
         CodecError::SampleOutOfRange { component, x, y } => with_attributes(
             py,
             SampleRangeError::new_err(message),
@@ -550,6 +563,7 @@ fn plane_array<'py>(
             sample.iter().rev().fold(0, fold)
         }
     };
+    let failed = |error| codec_error(py, error);
     let array = match (size, format.signed) {
         (1, false) => bytes.into_pyarray(py).reshape(shape)?.into_any(),
         (1, true) => bytes
@@ -559,37 +573,37 @@ fn plane_array<'py>(
             .into_pyarray(py)
             .reshape(shape)?
             .into_any(),
-        (2, false) => bytes
-            .chunks_exact(size)
-            .map(|sample| unsigned(sample) as u16)
-            .collect::<Vec<_>>()
+        (2, false) => stored(
+            bytes
+                .chunks_exact(size)
+                .map(|sample| unsigned(sample) as u16),
+        )
+        .map_err(failed)?
+        .into_pyarray(py)
+        .reshape(shape)?
+        .into_any(),
+        (2, true) => stored(
+            bytes
+                .chunks_exact(size)
+                .map(|sample| unsigned(sample) as u16 as i16),
+        )
+        .map_err(failed)?
+        .into_pyarray(py)
+        .reshape(shape)?
+        .into_any(),
+        (3 | 4, false) => stored(bytes.chunks_exact(size).map(unsigned))
+            .map_err(failed)?
             .into_pyarray(py)
             .reshape(shape)?
             .into_any(),
-        (2, true) => bytes
-            .chunks_exact(size)
-            .map(|sample| unsigned(sample) as u16 as i16)
-            .collect::<Vec<_>>()
-            .into_pyarray(py)
-            .reshape(shape)?
-            .into_any(),
-        (3 | 4, false) => bytes
-            .chunks_exact(size)
-            .map(unsigned)
-            .collect::<Vec<_>>()
-            .into_pyarray(py)
-            .reshape(shape)?
-            .into_any(),
-        (3 | 4, true) => bytes
-            .chunks_exact(size)
-            .map(|sample| {
-                let shift = 32 - 8 * sample.len() as u32;
-                ((unsigned(sample) << shift) as i32) >> shift
-            })
-            .collect::<Vec<_>>()
-            .into_pyarray(py)
-            .reshape(shape)?
-            .into_any(),
+        (3 | 4, true) => stored(bytes.chunks_exact(size).map(|sample| {
+            let shift = 32 - 8 * sample.len() as u32;
+            ((unsigned(sample) << shift) as i32) >> shift
+        }))
+        .map_err(failed)?
+        .into_pyarray(py)
+        .reshape(shape)?
+        .into_any(),
         _ => return Err(internal("sample width is outside 8 to 32 bits")),
     };
     Ok(array)
@@ -627,7 +641,7 @@ struct Decoder {
 impl Decoder {
     #[new]
     fn new(py: Python<'_>, data: &[u8]) -> PyResult<Self> {
-        let bytes = data.to_vec();
+        let bytes = kept(data).map_err(|error| codec_error(py, error))?;
         let metadata = py
             .detach(|| inspect(&bytes, &InspectOptions::default()))
             .map_err(|error| codec_error(py, error))?;

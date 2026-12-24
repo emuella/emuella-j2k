@@ -220,16 +220,16 @@ pub(super) fn validate_signalling(input: &[u8], c: &Codestream) -> Result<()> {
     {
         return Ok(());
     }
-    if let Err(
-        e @ CodestreamError::InvalidMarker {
-            marker: Some(Marker::Cap),
-            ..
-        },
-    ) = walk(input, c)
-    {
-        return Err(e);
+    match walk(input, c) {
+        Err(
+            e @ CodestreamError::InvalidMarker {
+                marker: Some(Marker::Cap),
+                ..
+            },
+        ) => Err(e),
+        Err(e) if e.is_allocation_failure() => Err(e),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Project-authored tile progression test support, not an application encoder.
