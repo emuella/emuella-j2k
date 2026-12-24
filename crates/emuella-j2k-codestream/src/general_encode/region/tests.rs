@@ -208,7 +208,9 @@ fn only_the_region_is_scaled() {
     let image = GeneralEncodeImage::new(4, 1, &components);
     let options = GeneralEncodeOptions::default().with_decomposition_levels(0);
     let grid = check_grid(&image, &options).unwrap();
-    let part = parts(&image, &options, &grid, grid.image).next().unwrap();
+    let part = parts(&image, &options, Default::default(), &grid, grid.image)
+        .next()
+        .unwrap();
     // Precision and two guard bits less one.
     assert_eq!(part.quantization.region_shift, 9);
     let mut plane = [5, -7, 9, -11];
@@ -306,7 +308,10 @@ fn a_regions_bit_planes_are_limited_before_coding() {
     let options = GeneralEncodeOptions::default();
     let guard_bits = |bits, options: &GeneralEncodeOptions, index| {
         let component = component(bits, &samples).with_region(TWO);
-        Quantization::new(index, &component, options).guard_bits
+        {
+            let coded = Coded::unextended(component.bits_per_sample, component.signed);
+            Quantization::new(index, &component, options, &coded).guard_bits
+        }
     };
     assert_eq!(guard_bits(12, &options, 0), 2);
     assert_eq!(guard_bits(13, &options, 0), 1);

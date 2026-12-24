@@ -42,7 +42,7 @@ every decode route.
 | Extension | Text | Signalled by | What decoding it would take |
 |---|---|---|---|
 | Arbitrary transformation kernels | Annex H | Rsiz bit 6; ATK | [Refused by design](#refused-by-design) |
-| Single sample overlap, between blocks and between tiles | I.3 | Rsiz bit 4; the overlap field of COD | [Refused by design](#refused-by-design) |
+| Single sample overlap, between blocks and between tiles | I.3 | Rsiz bit 4; the overlap field of COD and COC | [Refused by design](#refused-by-design) |
 | Code-block anchor points | I.2 | Scod of COD | [Refused by design](#refused-by-design) |
 | Regions of interest of a signalled shape | Annex L | Rsiz bit 10; RGN | [Refused by design](#refused-by-design) |
 | Position-resolution level-component-layer progression | Table A.7bis (page 29) and I.2.6 (page 120) | `Ccap^2` bit 14; progression order 5 of COD and POC | A sixth packet order with position outermost and the resolution level before the component, in the packet sequence, in POC volumes and in their bounds. The text requires XRsiz and YRsiz to be powers of two for it, as for the other two orders that Part 1 so limits. No planned work owns it |
@@ -51,7 +51,10 @@ every decode route.
 Two limits hold for every extension. JP2 and JPH files that hold a codestream
 using one are refused, since they declare Part 1 or Part 15 codestreams. A
 [JPX file](jpx.md) may hold one, and a caller takes its codestreams or its
-compositing layers one by one to decode. The encoder writes no Part 2 codestream.
+compositing layers one by one to decode.
+
+The general encoder writes some of these extensions:
+[Part 2 encoding](part2-encoding.md) says which.
 
 ## What callers see
 
@@ -75,9 +78,10 @@ the route that it had. A Part 1 codestream decodes when it otherwise has the
 structure of an algorithmic baseline profile, and is refused by the declared
 extension's name when it does not. An HTJ2K codestream decodes within the limits
 of the native HTJ2K routes, and is refused by the limit that it passes and not
-by the extension's name. Source indexing refuses it by that name. The refusal has
-the detail of an extension in use, although the headers use none, and it also
-meets extensions that decode where they are used.
+by the extension's name. Source indexing refuses it by that name. A refusal by the
+name of an extension that is only declared says so, and says what would decode
+instead: the extension may be one that decodes where it is used, so its name
+alone would mislead.
 
 JP2 and JPH files that hold a codestream using an extension are refused by the
 extension's name at inspection.
@@ -129,7 +133,7 @@ the reading in use. Page numbers are PDF pages.
 |---|---|---|---|
 | COD component transform (Table A.8, page 28) | Part 2 replaces the Part 1 values when Rsiz declares component transforms | Values that Part 1 reserves are accepted under Rsiz bit 8 and refused as reserved without it | Settles [issue 261](https://github.com/emuella/emuella-j2k/issues/261): ISO/IEC 15444-1 Table A.17 governs only codestreams without that capability |
 | Lsot with 16-bit TPsot and TNsot (A.2.2, page 27) | The table keeps 10 | 12 | The two wider fields need two more bytes; a segment of length 10 is refused by name |
-| SSO overlap field | 16 bits in Tables A.7 and A.11, 8 bits in the prose of page 28 | 16 bits | A COD that fits only 8 bits is refused by name |
+| SSO overlap field | 16 bits in Tables A.7 and A.11, 8 bits in the prose of page 28 | 16 bits | A COD or a COC that fits only 8 bits is refused by name |
 | COC anchor and block coder fields (pages 28–30, 51) | Tables A.11bis and A.49 mention SPcoc and COC beside COD; the syntax and Table A.5 define the fields for COD only | Scoc keeps its Part 1 definition and COC has no SXcod | No COC layout holds the fields; a COC that sets the block coder bit under its `Ccap^2` capability is refused by name |
 | RLT progression (page 52) | Bars two orders from every COD, COC and POC of the tile | Only the orders in force count: any POC before any COD, a tile's own before the main header's (ISO/IEC 15444-1 A.6.6, page 54) | An order that never applies cannot separate a precinct's packets; the literal reading also refuses a tile whose COD a POC overrides |
 | Lvms (page 35) | 9 in Table A.22, 7 in the prose | 9 | The listed fields occupy 9 bytes |
