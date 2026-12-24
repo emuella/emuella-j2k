@@ -707,24 +707,28 @@ impl Conversion {
                         sample - middles[index]
                     }
                 };
-                red_green_blue(samples[0] as i64, difference(0), difference(1), *lifted)
-                    .map(|value| scale.signal(value.clamp(0, *maximum) as f64))
+                let differences = [difference(0), difference(1)];
+                red_green_blue(samples[0] as i64, differences, *lifted, *maximum)
+                    .map(|value| scale.signal(value as f64))
             }
         };
         self.colour.srgb(signals)
     }
 }
 
-/// Operations 54 to 57, or 62 to 65 of YCgCo that is `lifted`, before they
-/// clip.
-fn red_green_blue(luma: i64, green: i64, orange: i64, lifted: bool) -> [i64; 3] {
+/// Operations 54 to 57, or 62 to 65 of YCgCo that is `lifted`, from luma and
+/// the differences of green and orange to red, green and blue of 0 to
+/// `maximum`.
+fn red_green_blue(luma: i64, [green, orange]: [i64; 2], lifted: bool, maximum: i64) -> [i64; 3] {
+    let clip = |value: i64| value.clamp(0, maximum);
     if lifted {
         let middle = luma - (green >> 1);
-        let blue = middle - (orange >> 1);
-        [blue + orange, middle + green, blue]
+        // Red is taken from the blue that is clipped already.
+        let blue = clip(middle - (orange >> 1));
+        [clip(blue + orange), clip(middle + green), blue]
     } else {
         let middle = luma - green;
-        [middle + orange, luma + green, middle - orange]
+        [middle + orange, luma + green, middle - orange].map(clip)
     }
 }
 

@@ -21,8 +21,8 @@ are PDF pages.
 ## Code points
 
 A value that is not in these tables, or that they call reserved, is refused by
-its name and number. So is every value over 255, for which the text has no
-meaning.
+its name and number. So is every value over 255. The tables end at 255, and the
+refusal calls those reserved too.
 
 ### ColourPrimaries
 
@@ -158,13 +158,15 @@ not at hand.
 
 | Text | Doubt | Reading |
 |---|---|---|
-| The edition. ISO/IEC 15444-2:2021 cites ISO/IEC 23091-2 without a date, and ISO/IEC 15444-15:2019 cites Rec. ITU-T H.273 (12/2016) | The two differ | That of 2025 for both. A value that both have means the same but for 13, below. Matrices 15 to 17 came after 2016, so a JPH file that keeps to its own reference has none |
+| The edition. ISO/IEC 15444-2:2021 cites ISO/IEC 23091-2 without a date, and ISO/IEC 15444-15:2019 cites Rec. ITU-T H.273 (12/2016), whose twin was then ISO/IEC 23001-8 | The two differ | That of 2025 for both. A value that both have means the same but for 13, below. Matrices 15 to 17 came after 2016, so a JPH file that keeps to its own reference has none |
 | Clause 8.2, value 13, and clause 8.3, value 1 | Earlier editions put sYCC with matrix 1, and gave 13 one function | The current ones: sYCC is matrix 5, and 13 has negative light unless the matrix is 0. A signal below 0 or above 1 is where the two would differ |
 | Clause 8.2, values that describe a camera, not a display | A standard display for some of them, BT.1886, has another function. It is not at hand, and the text does not require it | The inverse of the function that the text gives |
 | Clause 8.2, values 1, 6, 7, 11 to 15 | The constants alpha and beta are given in decimals, and as the numbers for which the two pieces of the curve join smoothly | Those numbers |
 | Clause 8.2, value 17 | A light of 1 is 48 candelas per square metre and a signal of 1 is 52.37, so the highest signals are brighter than white | They are clipped with all other light above 1 |
 | Clause 8.1, value 10 | Its primaries are X, Y and Z, with a white of equal energy | That white is adapted, as any other |
 | Clause 8.3, matrix 0 | In video, the first channel is green, then blue, then red | Colour 1 is red or X, colour 2 green or Y and colour 3 blue or Z, by the order of the colours of ISO/IEC 15444-1 I.5.3.6 (pages 176 to 178) and of ISO/IEC 15444-2 M.11.7.5 |
+| Clause 8.3, operations 51 to 53 | A note says that a difference of YCgCo can be one more than its bit depth holds | A file cannot hold that value, and nothing is done about it. The way back is by the operations that the text gives |
+| Clause 8.3, operations 62 to 65 | Red is taken from blue, which can be out of range | From the blue that is clipped, as the operations have it |
 | Clause 8.3, the other matrices | The channels of a JPEG 2000 file are not named after them | Colour 1 is luma or its like, colour 2 the difference of blue (Cb, Cg, Ct) and colour 3 that of red (Cr, Co, Cp) |
 | Clause 8.3, matrix 8 | Bit depths of luma and differences choose between YCgCo and YCgCo-R | The depths of the channels |
 | Clause 8.3, full range | The integers are of one depth, and files can have another for each channel | Each channel by its own depth |
@@ -202,7 +204,7 @@ blue, at 12 bits. Differences are in steps of 4095.
 
 | Code points | Greatest difference |
 |---|---|
-| `zscale`: primaries 1, 4 to 9, 11, 12 and 22 with transfer 13, over matrices 1 and 4 to 9 | 2 |
+| `zscale`: primaries 1, 4 to 9, 11, 12 and 22 with transfer 13, over matrices 1 and 4 to 9 in both ranges | 3 |
 | `zscale`: primaries 10 with transfer 13 and matrix 0, and primaries 4 with transfer 4 | 4 |
 | `zscale`: transfers 5 and 8 | 2 |
 | `zscale`: matrix 10 with transfers 14 and 15, and 12 and 13 with primaries 9 and 12 | 1 |
@@ -220,8 +222,10 @@ They differ from this project, and in part from each other, in these:
 - With constant luminance from the primaries (matrix 13) and transfer 13,
   `zscale` gives what this project gives for transfer 14. The text has the
   function of the transfer in question there.
-- `colorspace` has another scale for the differences of YCgCo in the narrow
-  range, by up to 60 steps. `zscale` agrees with this project there.
+- `colorspace` differs with YCgCo (matrix 8) by up to 60 steps in the narrow
+  range of primaries 1, and by up to 2 625 with every other set of primaries in
+  both ranges. The cause is not known. `zscale` agrees with this project there
+  within 3.
 - `zscale` did not take the narrow range of matrix 0, nor matrix 14.
 - `zscale` has no transfers 12 and 17, and neither has matrices 16 and 17. These,
   matrix 14 and the narrow range of matrix 0 are checked by the project's tests

@@ -575,9 +575,9 @@ fn the_code_points_of_srgb_are_srgb() {
 #[test]
 fn ycgco_is_undone_in_integers() {
     // Worked by hand: 100 - 28 is 72, and 72 -+ 20 with 100 + 28.
-    assert_eq!(red_green_blue(100, 28, 20, false), [92, 128, 52]);
+    assert_eq!(red_green_blue(100, [28, 20], false, 255), [92, 128, 52]);
     // -5 >> 1 is -3: 103, 98, then 7 >> 1 is 3: 100, 107.
-    assert_eq!(red_green_blue(100, -5, 7, true), [107, 98, 100]);
+    assert_eq!(red_green_blue(100, [-5, 7], true, 255), [107, 98, 100]);
     let points = ColorCodePoints::new(1, 13, 8, true);
     let clipped = conversion(points, [8; 3]).convert([250.0, 255.0, 128.0]);
     near(clipped, [123.0 / 255.0, 1.0, 123.0 / 255.0], 1e-15);
@@ -585,6 +585,37 @@ fn ycgco_is_undone_in_integers() {
     let points = ColorCodePoints::new(1, 13, 16, true);
     let lifted = conversion(points, [10; 3]).convert([100.0, 507.0, 519.0]);
     near(lifted, [107.0, 98.0, 100.0].map(|v| v / 255.0), 1e-15);
+}
+
+/// Operation 65 adds the difference to the blue that operation 64 has clipped.
+#[test]
+fn lifted_ycgco_takes_red_from_clipped_blue() {
+    // Worked by hand. An orange of 40 over a luma of 10 has a blue of -10, so 0,
+    // and a red of 40. One of -40 over 250 has a blue of 270, so 255, and a red
+    // of 215.
+    assert_eq!(red_green_blue(10, [0, 40], true, 255), [40, 10, 0]);
+    assert_eq!(red_green_blue(250, [0, -40], true, 255), [215, 250, 255]);
+    // The bits of luma and of the differences for 8 of red, green and blue.
+    for (matrix, luma, chroma) in [(8, 8, 9), (16, 10, 10), (17, 9, 9)] {
+        let middle = f64::from(1_u16 << (chroma - 1));
+        let shown = |full_range, y, orange| {
+            conversion(
+                ColorCodePoints::new(1, 13, matrix, full_range),
+                [luma, chroma, chroma],
+            )
+            .convert([y, middle, middle + orange])
+        };
+        let full = |values: [f64; 3]| values.map(|value| value / 255.0);
+        near(shown(true, 10.0, 40.0), full([40.0, 10.0, 0.0]), 1e-15);
+        near(
+            shown(true, 250.0, -40.0),
+            full([215.0, 250.0, 255.0]),
+            1e-15,
+        );
+        // Of 16 to 235, 40 is 24 above black and 215 is 199 above it.
+        near(shown(false, 10.0, 40.0), [24.0 / 219.0, 0.0, 0.0], 1e-15);
+        near(shown(false, 250.0, -40.0), [199.0 / 219.0, 1.0, 1.0], 1e-15);
+    }
 }
 
 /// Signed samples of a difference are about 0 (ISO/IEC 15444-2 M.11.7.2).
