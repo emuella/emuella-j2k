@@ -249,6 +249,8 @@ at a lower quality. For a JPT-stream, the plan names the tiles, and
 The plan has each precinct that a sample of the window depends on:
 
 - An edge that falls between two samples of a component moves outwards.
+- Where the image starts before the first sample of a component, that sample
+  shows there too, as it does in a rendered picture.
 - One level of synthesis reaches two places further with the 5-3 transform, and
   four with the 9-7 transform, on each side. The plan follows that down to the
   lowest resolution.
@@ -349,6 +351,11 @@ Where the text leaves something open, or could be read in two ways:
 - **A window smaller than the lowest resolution.** A tile-component with fewer
   decomposition levels than the window discards serves with its lowest
   resolution, and the region is widened to whole samples of that.
+- **Components that a transform joins.** `comps` counts components as they are
+  before the inverse component transform (C.4.8, page 47), so a request for one
+  of them asks for that one alone. The plan takes the others that the transform
+  joins to it as well. That is more than was asked for, and without it a client
+  could show no component of the picture.
 - **The JP2 Header box** is sent whole with every window, though the text lets a
   server leave out most of a second Colour Specification box.
 - **A request for the codestream's box** is answered with its placeholder, as its

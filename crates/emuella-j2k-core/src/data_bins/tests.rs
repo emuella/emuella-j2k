@@ -702,6 +702,99 @@ fn a_plan_takes_the_precincts_that_synthesis_reaches() {
     assert_eq!(plan(0, 0, u64::MAX).len(), 12);
 }
 
+/// One row from column 5 up to 37 of the reference grid, with a component that
+/// has every fourth column. Its first sample is number 2, at column 8, and
+/// shows from column 5 on, where the image starts.
+#[test]
+fn a_plan_takes_the_first_sample_before_its_own_column() {
+    let codestream = |tile_size: u32, tile_origin: u32, exponents: Option<u8>| {
+        let mut bytes = headers([37, 1], [tile_size, 1], 0, 1, 1);
+        // XOsiz and XTOsiz.
+        bytes[16..20].copy_from_slice(&5_u32.to_be_bytes());
+        bytes[32..36].copy_from_slice(&tile_origin.to_be_bytes());
+        // Two components, and so three bytes more.
+        bytes[5] = 44;
+        bytes[41] = 2;
+        bytes.splice(45..45, [7, 4, 1]);
+        if let Some(exponents) = exponents {
+            let cod = bytes
+                .windows(2)
+                .position(|pair| pair == [0xff, 0x52])
+                .unwrap();
+            bytes[cod + 4] = 1;
+            explicit_precincts(&mut bytes, exponents);
+        }
+        bytes
+    };
+    let plan = |index: &DataBinIndex<SliceSource<'_>>, window: &DataBinWindow| {
+        let tiles = index.tiles().unwrap();
+        let plan = tiles.plan(window).unwrap();
+        let precincts: Vec<u64> = plan
+            .precinct_steps()
+            .filter_map(|step| match step.bin {
+                DataBin::Precinct(number) => Some(number),
+                _ => None,
+            })
+            .collect();
+        (plan.tiles().to_vec(), precincts)
+    };
+    let of = |discard, start, end| {
+        DataBinWindow::new(discard, [start, 0], [end, 1]).with_components(Some(vec![1]))
+    };
+
+    // One tile, in precincts of 2. The samples 2 to 9 of the second component
+    // are in four of them, and the samples 1 to 4 of its low resolution in
+    // three. Those of the first component are in 17 and 9.
+    let mut bytes = codestream(37, 0, Some(0x11));
+    bytes.extend(tile_part(0, 0, &[], &[0; 9 + 3 + 17 + 4]));
+    bytes.extend([0xff, 0xd9]);
+    let index = DataBinIndex::open(SliceSource::new(&bytes)).unwrap();
+    // Sample 2 reaches 4: two precincts, over the low samples 1 and 2 in two.
+    // Precinct s of the component is number 1 + 2s.
+    let first = (vec![0], vec![1, 3, 1 + 2 * 3, 1 + 2 * 4]);
+    assert_eq!(plan(&index, &of(0, 5, 6)), first);
+    assert_eq!(plan(&index, &of(0, 5, 8)), first);
+    assert_eq!(plan(&index, &of(0, 8, 9)), first);
+    assert_eq!(plan(&index, &of(0, 0, 5)), (vec![], vec![]));
+    let bins = index.tiles().unwrap().bins(0).unwrap().unwrap();
+    // The second precinct of the high resolution ends the 31st packet.
+    assert_eq!(bins.window_end(&of(0, 5, 8)), 14 + 31);
+    assert_eq!(bins.window_end(&of(0, 0, 5)), 0);
+    // Halved, the image starts at 3 and the first sample is at 4. Halved again
+    // and again, the image starts at 2 and at 1, and that sample still serves.
+    assert_eq!(plan(&index, &of(1, 3, 4)), (vec![0], vec![1]));
+    assert_eq!(plan(&index, &of(1, 0, 3)), (vec![], vec![]));
+    assert_eq!(plan(&index, &of(2, 2, 3)), (vec![0], vec![1]));
+    assert_eq!(plan(&index, &of(2, 0, 2)), (vec![], vec![]));
+    assert_eq!(plan(&index, &of(3, 1, 2)), (vec![0], vec![1]));
+
+    // The most levels, and halvings without end: one sample in all.
+    let mut bytes = headers([4, 1], [4, 1], 0, 1, 32);
+    bytes.extend(tile_part(0, 0, &[], &[0; 3]));
+    bytes.extend([0xff, 0xd9]);
+    let index = DataBinIndex::open(SliceSource::new(&bytes)).unwrap();
+    for discard in [32, 64, 71, 72, 73, 255] {
+        let window = DataBinWindow::new(discard, [0, 0], [1, 1]);
+        assert_eq!(plan(&index, &window), (vec![0], vec![0]), "{discard}");
+    }
+
+    // Six tiles from column 1, each of 6 columns. The first has the columns 5
+    // and 6 of the image and none of the component's samples, so the second
+    // has the sample that shows there. Precinct s of component c in tile t is
+    // number t + 6(c + 2s).
+    let mut bytes = codestream(6, 1, None);
+    for tile in 0..6 {
+        bytes.extend(tile_part(tile, 0, &[], &[0; 4]));
+    }
+    bytes.extend([0xff, 0xd9]);
+    let index = DataBinIndex::open(SliceSource::new(&bytes)).unwrap();
+    assert_eq!(plan(&index, &of(0, 5, 7)), (vec![1], vec![7, 19]));
+    assert_eq!(
+        plan(&index, &of(0, 5, 7).with_components(None)),
+        (vec![0, 1], vec![0, 7, 12, 19])
+    );
+}
+
 /// Spoil the body of every packet that a plan leaves out: the window must
 /// decode to the same samples.
 #[test]

@@ -158,6 +158,8 @@ struct TileGrid {
     tile: u16,
     tiles: u64,
     layers: u16,
+    /// Where the image starts on the reference grid.
+    origin: [u64; 2],
     joined: Joined,
     components: Vec<ComponentGrid>,
     precincts: usize,
@@ -255,6 +257,7 @@ impl TileGrid {
             tile: rect.tile_index,
             tiles,
             layers,
+            origin: [siz.image_origin_x, siz.image_origin_y].map(u64::from),
             joined: if applies_component_transform(siz, first) {
                 Joined::FirstThree
             } else {
@@ -334,7 +337,7 @@ impl TileGrid {
             }
             let kept = component.levels().saturating_sub(window.discard_levels);
             let missing = window.discard_levels.saturating_sub(component.levels());
-            let mut needed = component.window(window, missing, kept);
+            let mut needed = component.window(window, self.origin, missing, kept);
             if needed.is_empty() {
                 continue;
             }
@@ -388,7 +391,16 @@ impl ComponentGrid {
     /// The samples of resolution `kept` that `window` shows, with each edge
     /// between samples moved outwards. `missing` is how many more halvings the
     /// window asks for than the tile-component has.
-    fn window(&self, window: &DataBinWindow, missing: u8, kept: u8) -> Part1GridRect {
+    ///
+    /// The image may start before the component's first sample, which then
+    /// shows there too, whichever tile it is in.
+    fn window(
+        &self,
+        window: &DataBinWindow,
+        origin: [u64; 2],
+        missing: u8,
+        kept: u8,
+    ) -> Part1GridRect {
         let scale = 1_u64 << missing.min(40);
         let from = |axis: usize| {
             window.start[axis]
@@ -396,10 +408,17 @@ impl ComponentGrid {
                 .saturating_sub(scale - 1)
                 / self.separation[axis]
         };
+        let halved = 1_u64 << (self.levels() - kept);
         let to = |axis: usize| {
-            window.end[axis]
+            let end = window.end[axis]
                 .saturating_mul(scale)
-                .div_ceil(self.separation[axis])
+                .div_ceil(self.separation[axis]);
+            let first = origin[axis].div_ceil(self.separation[axis] * halved);
+            if window.end[axis] > origin[axis].div_ceil(scale.saturating_mul(halved)) {
+                end.max(first + 1)
+            } else {
+                end
+            }
         };
         Part1GridRect {
             x0: from(0),
