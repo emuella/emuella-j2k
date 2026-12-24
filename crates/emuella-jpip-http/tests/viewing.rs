@@ -295,12 +295,73 @@ fn an_image_that_cannot_be_read_is_an_error_of_the_server() {
     assert_eq!(reason, EndReason::Unspecified);
     let nothing = client.get(&format!("cnew=http&{WHOLE}"));
     assert_eq!((nothing.status, nothing.header("jpip-cnew")), (500, None));
+    // On a channel that there was before, an error status would have to leave
+    // everything as it was. So the response is one without data.
+    let nothing = client.get(&format!("cid={cid}&qid=3&{WHOLE}"));
+    assert_eq!(
+        nothing.messages(StreamKind::Jpp),
+        (vec![], EndReason::Unspecified)
+    );
     broken.store(false, Ordering::SeqCst);
 
-    let rest = client.get(&format!("cid={cid}&qid=3&{WHOLE}"));
+    let rest = client.get(&format!("cid={cid}&qid=4&{WHOLE}"));
     assert_eq!(
         take(&mut cache, StreamKind::Jpp, &rest),
         EndReason::WindowDone
     );
     assert!(rebuild(&cache, StreamKind::Jpp).is_complete());
+}
+
+/// What a refused request says of the client's cache, and the channels that it
+/// would close, count for nothing (D.1.4).
+#[test]
+fn a_refused_request_changes_nothing() {
+    // Room for the plan of one tile, and not for that of all four.
+    let server = serve(|limits| limits.index_bytes = 4800);
+    let mut client = Client::new(&server);
+    const PART: &str = "fsiz=75,52&rsiz=9,9&comps=0";
+    let cid = channel(&client.get(&format!("cnew=http&{PART}")));
+    let refused = client.get(&format!("cid={cid}&{WHOLE}&model=-Hm&cclose=*"));
+    assert_eq!(refused.status, 500);
+    // Nor does one that is not on the channel.
+    let refused = client.get(&format!("cclose={cid}&{WHOLE}"));
+    assert_eq!(refused.status, 500);
+    let again = client.get(&format!("cid={cid}&{PART}"));
+    let nothing = (vec![], EndReason::WindowDone);
+    assert_eq!(again.messages(StreamKind::Jpp), nothing);
+    let again = client.get(&format!("cid={cid}&{PART}&model=-Hm"));
+    let (messages, _) = again.messages(StreamKind::Jpp);
+    assert_eq!(messages.len(), 1);
+}
+
+/// A source that takes its time, and a response that may not. The response has
+/// what there was time for, and the next one goes on from there.
+#[test]
+fn a_response_ends_when_its_time_is_up() {
+    for (kind, name) in KINDS {
+        let shelf = Shelf::new(file());
+        let slow = shelf.slow.clone();
+        let time = Duration::from_millis(80);
+        let server = serve_shelf(shelf, |limits| limits.response_time = time);
+        let mut client = Client::new(&server);
+        let opened = client.get(&format!("cnew=http&type={name}"));
+        let mut cache = empty_cache(kind);
+        take(&mut cache, kind, &opened);
+        let cid = channel(&opened);
+        slow.store(true, Ordering::SeqCst);
+        let mut part_way = 0;
+        loop {
+            let response = client.get(&format!("cid={cid}&{WHOLE}"));
+            match take(&mut cache, kind, &response) {
+                EndReason::WindowDone => break,
+                end => assert_eq!(end, EndReason::ResponseLimit),
+            }
+            part_way += usize::from(!response.messages(kind).0.is_empty());
+        }
+        assert!(part_way > 0);
+        assert_eq!(
+            decode(&rebuild(&cache, kind).bytes, None),
+            decode(&file(), None)
+        );
+    }
 }
