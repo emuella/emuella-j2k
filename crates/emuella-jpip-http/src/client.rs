@@ -143,7 +143,8 @@ pub enum ClientError {
     Stalled(EndReason),
     /// A limit of [`ClientLimits`] on this was reached.
     Limit(&'static str),
-    /// What the server sent makes no image, or one that is not supported.
+    /// What the server sent makes no image, or one that is not supported, or
+    /// that the client has no storage for ([`J2kError::AllocationFailed`]).
     Image(J2kError),
 }
 
