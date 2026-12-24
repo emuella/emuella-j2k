@@ -11,8 +11,8 @@ pub(super) struct Coded {
     height: u32,
     /// The number of components.
     components: u16,
-    /// Their formats, or `None` when a transformation of ISO/IEC 15444-2 makes
-    /// components whose formats only the caller states.
+    /// Their formats when they are decoded, or `None` when a transformation of
+    /// ISO/IEC 15444-2 makes components whose formats only the caller states.
     formats: Option<Vec<JpxSampleFormat>>,
     /// The features that it needs (Table M.14, pages 183 to 185).
     pub(super) features: Vec<u16>,
@@ -48,7 +48,7 @@ impl Coded {
                     .map(|part15| part15.code_block_mode);
             }
             // Of a use of ISO/IEC 15444-2 only the markers are read.
-            Err(_) if part2.is_some() => {
+            Err(error) if part2.is_some() && !error.is_allocation_failure() => {
                 if !bytes.ends_with(&[0xff, 0xd9]) {
                     return refuse("codestreams", "a codestream ends with its EOC marker");
                 }
@@ -82,6 +82,25 @@ impl Coded {
         {
             components = reconstructed;
             formats = None;
+        } else if part2.as_ref().is_some_and(|part2| {
+            part2
+                .used
+                .contains(&Part2Extension::NonLinearPointTransform)
+        }) {
+            // A file has the depths after the transformation (M.11.5.1, page
+            // 190), which SIZ does not have.
+            let options = DecodeOptions::default()
+                .with_mode(DecodeMode::Components)
+                .with_target_layout(ComponentLayout::Planar);
+            formats = match decode_component_info(bytes, &options) {
+                Ok(own) => {
+                    let own = own.iter().map(|one| &one.sample_format);
+                    let own = own.map(|one| JpxSampleFormat::new(one.bits_per_sample, one.signed));
+                    Some(own.collect())
+                }
+                Err(error @ J2kError::AllocationFailed { .. }) => return Err(error),
+                Err(_) => None,
+            };
         }
         let area = |end: usize, start: usize| field(end).checked_sub(field(start));
         let (Some(width @ 1..), Some(height @ 1..)) = (area(8, 16), area(12, 20)) else {

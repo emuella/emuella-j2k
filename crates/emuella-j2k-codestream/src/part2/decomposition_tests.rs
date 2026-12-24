@@ -238,24 +238,26 @@ fn strings_that_do_not_fit_the_levels_are_rejected() {
 /// level between a sub-band and the lowest.
 #[test]
 fn derived_steps_follow_the_depth_of_each_band() {
+    let exponents = |built: &Decomposition| {
+        built
+            .derived_exponents(10)
+            .map(|exponent| built.bands().iter().map(exponent).collect::<Vec<_>>())
+    };
     // Level 1 splits its HL both ways, and so is one level deeper there.
     let built = structure(&[1, 1], Some((&[2, 1], &[0, 0, 1]))).unwrap();
     assert_eq!(
-        built.derived_exponents(10),
+        exponents(&built),
         Ok(vec![10, 10, 10, 10, 10, 10, 10, 10, 9, 9])
     );
     let built = structure(&[1, 1], None).unwrap();
-    assert_eq!(
-        built.derived_exponents(10),
-        Ok(vec![10, 10, 10, 10, 9, 9, 9])
-    );
+    assert_eq!(exponents(&built), Ok(vec![10, 10, 10, 10, 9, 9, 9]));
     // A level that splits one way, and a band split one way.
     assert_eq!(
-        structure(&[2, 2], None).unwrap().derived_exponents(10),
+        exponents(&structure(&[2, 2], None).unwrap()),
         Err("derived quantisation is not defined where a decomposition level splits one direction")
     );
     let built = structure(&[1], Some((&[2], &[0, 2, 0]))).unwrap();
-    let message = built.derived_exponents(10).unwrap_err();
+    let message = exponents(&built).unwrap_err();
     assert!(message.contains("an odd number of sub-levels split"));
 }
 

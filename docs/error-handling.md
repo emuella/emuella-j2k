@@ -72,6 +72,7 @@ packet reconstruction or sample value will succeed.
 | `LimitExceeded { limit, requested, maximum }` | The request, or with `InspectOptions::limits` the full native decode, needs more than a caller-selected `DecodeLimits` budget. It is reported before decode work begins. Reduce the request or raise the budget; it says nothing about input validity. From the [general encoder](general-encode.md#refusals), an image needs more than a `GeneralEncodeControl` limit, which `limit` names, or more tiles, packets or the like than the encoder writes. Under a [cinema profile](general-encode.md#digital-cinema-profiles) it can also be a finished codestream above the bytes that the profile lets a frame or one component have. Coded data may reach a limit after encoding begins; `requested` is then what was needed at that point. From `read_file_metadata`, `read_source_file_metadata`, `SourceFileDecoder`, `DataBinIndex` or `read_jpx`, the file needs more than the field of its limits that `limit` names. From `compose_jpx`, one picture needs more than the field of `JpxFrameLimits` that `limit` names, which can be found once some of its layers are decoded. |
 | `SampleOutOfRange { component, x, y }` | The general encoder found a sample that its component's declared precision and sign cannot hold, at that column and row of the component's plane. Correct the samples or the declared precision; none is clamped. |
 | `Cancelled` | A `_with_stop` decode, or a general encode with a `stop` flag, found the flag set and stopped. Nothing was returned or written to caller-owned output. It says nothing about input validity. |
+| `AllocationFailed { bytes }` | Storage could not be had: the system refused it, or it is more than one allocation of the platform can hold. `bytes` is what was asked for, where the operation can say. It says nothing about input validity. Decode a smaller region or fewer components at a time, or try again where there is more storage. See [storage that cannot be had](#storage-that-cannot-be-had). |
 | `InternalInvariant { message }` | An internal consistency check failed. Report a reproducible case rather than treating it as normal support admission. |
 
 `UnsupportedFeature` names `InputFormat`, `OutputFormat`, `ContainerBox`,
@@ -91,10 +92,92 @@ implications. Use the [caller-output guide](caller-owned-output.md#validation-fa
 and the selected profile's publication contract; no general unchanged-buffer
 or transactional decode guarantee follows from the error type.
 
+## Storage that cannot be had
+
+Three failures can follow from an image that is too large, and each has a
+variant of its own:
+
+- a size that overflows the codec's arithmetic describes no image that this
+  platform can address, and is `InvalidInput`, or `InvalidParameter` for a
+  caller's own description;
+- a size above a budget that the caller stated is `LimitExceeded`; and
+- storage that could not be had is `AllocationFailed`.
+
+A size taken from a damaged header can lead to any of them. `AllocationFailed`
+is therefore no proof that the input is sound, only that the input was not the
+reason for the failure.
+
+The codec checks the allocations that hold a decoded picture: its samples and
+coefficients, the state of its precincts and code-blocks, and the coded data,
+headers and contents of boxes that it copies. The
+[general encoder](general-encode.md) checks those for its samples, coefficients
+and output, and the writers of JPX files and movies check those for the file.
+The main allocations that are not checked are:
+
+- the working storage of one code-block or of one line of a transform;
+- the lists of the markers, tiles and tile-parts of a header, which grow with
+  the number of tiles;
+- the lists that describe the boxes of a file, which grow with the number of
+  its boxes, tracks, edits and other entries, and which are all that opening a
+  movie in Rust allocates;
+- a request to the allocator to make an allocation smaller;
+- copies of a caller's options, such as the metadata, colour profiles and lists
+  of a file to write, other than the arrays and lists named below and those of
+  `part2` in JavaScript;
+- small ones, such as those of a message or a plan; and
+- some for the samples and coded data of the other encoders, `encode` among
+  them.
+
+Where storage for one of these cannot be had, the Rust runtime ends the
+process, or in WebAssembly the module. On a system that promises more memory
+than it has, as Linux commonly does, no allocation may be refused, and the system
+may end the process later. Windows promises no more than it has, so there an
+allocation is refused instead.
+
+To keep an untrusted file from asking for much, set budgets; do not wait for
+`AllocationFailed`.
+
+The language bindings report it as their limit error, with a mark of its own:
+
+| Interface | Storage that could not be had | A stated limit |
+|---|---|---|
+| C | `EMUELLA_J2K_STATUS_RESOURCE_LIMIT`, and `emuella_j2k_error_allocation_failed` gives 1 | the same status, and 0 |
+| Python | `AllocationFailedError`, a `ResourceLimitError` | `ResourceLimitError` itself |
+| JavaScript | `ResourceLimitError` whose `allocationFailed` is `true` | the same name, and `false` |
+
+The JPIP crates pass it on. `CatalogueError::Image` and `ClientError::Image` of
+`emuella-jpip-http` hold the `J2kError`, so an `Image` of the client is not always
+the server's fault. Where the codec has no storage for what a server reads of an
+image, the server answers with status 500, as for any image that it cannot read,
+or ends a response that it has begun with an unspecified reason. `Error::Limit` of
+`emuella-jpip`, and `ClientError::Limit` and `CacheFull`, are stated limits and
+never storage. The requests, responses and cache of these crates are not checked,
+but have limits.
+
 ## Changed error variants
 
-These requests failed before and still fail, but now return a different
-variant. Each passes `decode_into` or `decode_into_with_workspace` a planar
+Storage that could not be had was `InvalidInput`, with a message about a size
+that overflowed or an allocation, and for a few requests `Unsupported` or
+`InternalInvariant`. It is now `AllocationFailed` for each of them. In C such a
+failure changes from `EMUELLA_J2K_STATUS_INVALID_INPUT` to
+`EMUELLA_J2K_STATUS_RESOURCE_LIMIT`, in Python from `InvalidInputError` to
+`AllocationFailedError`, and in JavaScript from `InvalidInputError` to
+`ResourceLimitError`. Sizes that overflow and damaged input are reported as
+before.
+
+Where Python's `Mj2Movie` could not have storage for its file, it raised
+`ResourceLimitError`; `AllocationFailedError` is one, so a handler for the former
+still catches it. A few failures in JavaScript were `ResourceLimitError` already,
+and now have an `allocationFailed` of `true`. These ended the process, or in Python
+could raise pyo3's `PanicException`, and now fail as other storage does:
+
+- in every interface, joining the pieces of a codestream of a JPX file, and
+  copying the header of a source or the contents of a file's boxes;
+- some copies of files, samples, results and the arrays of `Part2` in Python; and
+- in C, the lists of a movie's edits and of the structures of an encode.
+
+The following requests also failed before and still fail, but now return a
+different variant. Each passes `decode_into` or `decode_into_with_workspace` a planar
 caller-owned target for a `DecodeMode::Components` request, and a target
 plane does not match its component's descriptor. Both entry points validate
 targets the same way.

@@ -5,8 +5,9 @@ use alloc::vec;
 use core::sync::atomic::AtomicBool;
 
 use super::super::{
-    GeneralEncodeComponent, GeneralEncodeComponentStage, GeneralEncodePart2Component,
-    GeneralEncodePointTable, GeneralEncodePointTransform, component_depths,
+    GeneralEncodeComponent, GeneralEncodeComponentStage, GeneralEncodeDcOffsets,
+    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
+    component_depths,
 };
 use super::*;
 
@@ -221,6 +222,30 @@ fn point_transforms_come_first() {
     // 0 to 2 decode to 0, and 1021 to 1023 to 255; the middles are coded.
     assert_eq!(found.offsets, [(1.0 + 1022.0) / 2.0]);
     assert_eq!(found.variances, [510.5 * 510.5]);
+}
+
+/// Any offsets that an encode subtracts are not in the arrays, however far they
+/// take the samples.
+#[test]
+fn dc_offsets_have_no_effect() {
+    let values = [0, 255];
+    let table = GeneralEncodePointTable::new(8, &values, 10);
+    let transformed = [GeneralEncodePart2Component::default()
+        .with_point_transform(GeneralEncodePointTransform::Table(table))];
+    let samples = [0, 255, 0, 200].repeat(1 << 10);
+    let components = [GeneralEncodeComponent::new(8, false, &samples, 64)];
+    let image = GeneralEncodeImage::new(64, 64, &components);
+    let control = GeneralEncodeControl::default();
+    for part2 in [NONE, NONE.with_components(&transformed)] {
+        let expected = decorrelation(&image, &part2, &[0], 1, &control);
+        assert!(expected.is_ok());
+        for offset in [3.0, 0.5, -2e9, f64::MAX, f64::NAN] {
+            let offsets = [offset];
+            let moved = part2.with_dc_offsets(GeneralEncodeDcOffsets::Float64(&offsets));
+            let found = decorrelation(&image, &moved, &[0], 1, &control);
+            assert_eq!(found, expected, "{offset}");
+        }
+    }
 }
 
 #[test]

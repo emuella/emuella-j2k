@@ -288,7 +288,7 @@ pub fn rebuild_file<'a>(
                 );
                 file.bytes
                     .try_reserve_exact(codestream.bytes.len() + after.len())
-                    .map_err(|_| invalid("a file is too long for this platform"))?;
+                    .map_err(|_| allocation_of(codestream.bytes.len() + after.len()))?;
                 file.bytes.extend_from_slice(&codestream.bytes);
                 file.bytes.extend_from_slice(&after);
                 image.packets = codestream.packets;
@@ -451,17 +451,18 @@ fn needed(box_type: FourCc) -> bool {
         SIGNATURE | FILE_TYPE | JP2_HEADER | CONTIGUOUS_CODESTREAM
     ) || is_any(
         box_type,
-        &[
-            b"rreq", b"jpch", b"jplh", b"comp", b"jclx", b"ftbl", b"mdef",
-        ],
+        &[b"rreq", b"jpch", b"jplh", b"comp", b"jclx", b"ftbl"],
     )
 }
 
 /// The boxes that say where in the file something is: a fragment table and a
-/// cross-reference (ISO/IEC 15444-2), and the indexes of ISO/IEC 15444-9
-/// Annex I.
+/// cross-reference (ISO/IEC 15444-2), the movie of ISO/IEC 15444-3, and the
+/// indexes of ISO/IEC 15444-9 Annex I.
 fn tells_of_places(box_type: FourCc) -> bool {
-    is_any(box_type, &[b"ftbl", b"cref", b"cidx", b"fidx", b"iptr"])
+    is_any(
+        box_type,
+        &[b"ftbl", b"cref", b"moov", b"cidx", b"fidx", b"iptr"],
+    )
 }
 
 fn is_any(box_type: FourCc, names: &[&[u8; 4]]) -> bool {
@@ -494,7 +495,7 @@ impl<'a> File<'a, '_> {
         }
         self.bytes
             .try_reserve(bytes.len())
-            .map_err(|_| invalid("a file is too long for this platform"))?;
+            .map_err(|_| allocation_of(bytes.len()))?;
         self.bytes.extend_from_slice(bytes);
         Ok(())
     }

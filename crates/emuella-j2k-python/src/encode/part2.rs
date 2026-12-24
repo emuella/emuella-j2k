@@ -18,6 +18,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyMemoryView, PyString, PyTuple};
 
 use super::parameters::{as_type, choice, refused};
+use crate::dict::{filled, kept, no_storage, stored};
+use crate::general::codec_error;
 
 /// Most entries of a list, and most collections of all stages together: more
 /// than the facade admits of any.
@@ -55,7 +57,10 @@ fn list<'py, T>(
         if items.len() == most {
             return Err(too_many(parameter, most));
         }
-        items.push(read(&item?)?);
+        let item = read(&item?)?;
+        let room = items.try_reserve(1);
+        room.map_err(|_| codec_error(value.py(), no_storage(size_of::<T>())))?;
+        items.push(item);
     }
     Ok(items)
 }
@@ -224,21 +229,18 @@ impl Numbers {
             })?;
         let packed = view.call_method0("tobytes")?.cast_into::<PyBytes>()?;
         let packed = packed.as_bytes();
+        let failed = |error| codec_error(view.py(), error);
         macro_rules! items {
             ($type:ty) => {
-                packed
-                    .as_chunks()
-                    .0
-                    .iter()
-                    .map(|item| match big_endian {
-                        true => <$type>::from_be_bytes(*item),
-                        false => <$type>::from_le_bytes(*item),
-                    })
-                    .collect()
+                stored(packed.as_chunks().0.iter().map(|item| match big_endian {
+                    true => <$type>::from_be_bytes(*item),
+                    false => <$type>::from_le_bytes(*item),
+                }))
+                .map_err(failed)?
             };
         }
         Ok(match kind {
-            Kind::Unsigned8 => Self::Unsigned8(packed.to_vec()),
+            Kind::Unsigned8 => Self::Unsigned8(kept(packed).map_err(failed)?),
             Kind::Signed16 => Self::Signed16(items!(i16)),
             Kind::Signed32 => Self::Signed32(items!(i32)),
             Kind::Float32 => Self::Float32(items!(f32)),
@@ -757,8 +759,12 @@ pub(super) fn decorrelation<'py>(
     outputs: usize,
 ) -> PyResult<Bound<'py, PyDict>> {
     let floats = |values: &[f32], shape: &[usize]| {
-        let bytes: Vec<u8> = values.iter().flat_map(|one| one.to_ne_bytes()).collect();
-        PyMemoryView::from(&PyBytes::new(py, &bytes))?
+        let bytes = filled(py, size_of_val(values), |bytes| {
+            for (item, one) in bytes.as_chunks_mut().0.iter_mut().zip(values) {
+                *item = one.to_ne_bytes();
+            }
+        })?;
+        PyMemoryView::from(&bytes)?
             .call_method1("cast", (PyString::new(py, "f"), PyList::new(py, shape)?))
     };
     let dict = PyDict::new(py);

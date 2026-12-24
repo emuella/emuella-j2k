@@ -2,7 +2,7 @@
 //! TIFF reference. Like `measure-pgx`, it takes no limit and returns no
 //! verdict.
 
-mod tiff;
+pub(crate) mod tiff;
 
 use super::{
     MAX_COMPARISON_SAMPLES, MAX_INPUT_BYTES, MAX_REFERENCE_BYTES, compare_samples,
@@ -55,7 +55,7 @@ fn parse_arguments(arguments: Vec<OsString>) -> Result<Arguments, String> {
 
 /// The channels of a picture, each with all of its samples.
 #[derive(Debug, PartialEq)]
-enum Samples {
+pub(crate) enum Samples {
     Integers(Vec<Vec<i64>>),
     Numbers(Vec<Vec<f64>>),
 }

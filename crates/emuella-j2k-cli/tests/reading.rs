@@ -801,7 +801,10 @@ fn a_raw_codestream_has_no_container_and_its_unlike_components_a_line_each() {
         text.contains("Decodes         as components, but not rendered: "),
         "{text}"
     );
-    fail(&folder, "decode in.j2k a.pgx");
+    for part in ["", " --region 0,0,8,8"] {
+        let refused = fail(&folder, &format!("decode in.j2k a.pgx{part}"));
+        assert!(refused.contains("--components all decodes"), "{refused}");
+    }
     succeed(&folder, "decode in.j2k a.pgx --components all");
     let coding = "1 level of reversible 5/3, code-blocks 64 x 64";
     for line in [

@@ -302,7 +302,7 @@ pub unsafe extern "C" fn emuella_j2k_container_decoder_create_positioned(
         let mut limits = SourceFileLimits::default().with_boxes(boxes);
         if !index_limits.is_null() {
             // SAFETY: The export supplies the index limits of a non-null pointer.
-            limits = limits.with_codestream(unsafe { crate::index_limits(index_limits) }?);
+            limits = limits.with_codestream(unsafe { super::index_limits(index_limits) }?);
         }
         let file = SourceFileDecoder::open_with_limits(source, limits)?;
         let decoder = Box::new(ContainerDecoderState::Positioned(Box::new(file)));
@@ -439,17 +439,9 @@ pub(crate) fn owned(bytes: &[u8]) -> Result<Vec<u8>, AbiFailure> {
     let mut owned = Vec::new();
     owned
         .try_reserve_exact(bytes.len())
-        .map_err(|_| metadata_allocation_failure())?;
+        .map_err(|_| AbiFailure::allocation("metadata allocation failed"))?;
     owned.extend_from_slice(bytes);
     Ok(owned)
-}
-
-fn metadata_allocation_failure() -> AbiFailure {
-    AbiFailure {
-        status: EMUELLA_J2K_STATUS_RESOURCE_LIMIT,
-        feature: EMUELLA_J2K_FEATURE_NONE,
-        message: "metadata allocation failed".into(),
-    }
 }
 
 impl MetadataEntry {
@@ -542,7 +534,7 @@ pub unsafe extern "C" fn emuella_j2k_file_metadata_read(
         let mut boxes = Vec::new();
         boxes
             .try_reserve_exact(found.len())
-            .map_err(|_| metadata_allocation_failure())?;
+            .map_err(|_| AbiFailure::allocation("metadata allocation failed"))?;
         for found in &found {
             boxes.push(MetadataEntry::new(found)?);
         }

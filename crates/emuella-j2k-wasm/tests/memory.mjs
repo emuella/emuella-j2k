@@ -70,6 +70,9 @@ const everyCall = (codec, decoder, jpx, frames, movie, writer) => [
   () => codec.encode(grey),
   () => codec.encodeFile(grey, { color: "grayscale" }),
   () => codec.encodeRequirements(grey),
+  () => codec.subBandGains({ splits: ["both"] }),
+  () => codec.componentDepths(grey),
+  () => codec.decorrelation(grey, [0], 1),
   () => codec.wrapCodestream(damaged, file),
   () => codec.writeJpx({}),
   () => codec.profileLimits({ name: "cinema_2k", frameRate: { frames: 24, seconds: 1 } }),
@@ -210,6 +213,11 @@ await run({
         layers: { kind: "psnr_millidecibels", values: [40_000, null] },
         comments: ["one", new Uint8Array(5)],
       });
+      const { array, offsets } = codec.decorrelation(picture, [0, 1, 2], 2);
+      const stage = [{ inputs: [0, 1], outputs: [0, 1, 2], array, offsets }];
+      const lossy = { quantization: { exponent: 16, mantissa: 0 } };
+      codec.encode(picture, { ...lossy, part2: { componentStages: [stage] } });
+      assert.throws(() => codec.encode(picture, { ...lossy, part2: { componentStages: [[{}]] } }));
       codec.encodeRequirements(picture);
       assert.throws(() => codec.encode(picture, { maxOutputBytes: 1000 }));
       assert.throws(() => codec.encode(picture, { maxWorkingBytes: 1000 }));
@@ -292,11 +300,9 @@ await run({
             assert.ok(later.name === "InternalError" || later instanceof WebAssembly.RuntimeError);
           }
           outcome = "stopped";
-        } else if (outcome === "InvalidInputError") {
-          // How the codec reports most allocations that it could not have.
-          assert.match(error.message, /size overflowed parser limits|could not allocate/);
         } else {
           assert.equal(outcome, "ResourceLimitError", error.stack);
+          assert.equal(error.allocationFailed, true, error.stack);
         }
       }
       decoder?.free();
@@ -323,7 +329,38 @@ await run({
       }
     }
     console.log(`     outcomes: ${JSON.stringify(Object.fromEntries(outcomes))}`);
-    assert.ok(outcomes.has("right") && outcomes.has("stopped"));
+    for (const outcome of ["right", "stopped", "ResourceLimitError"]) {
+      assert.ok(outcomes.has(outcome), outcome);
+    }
+  },
+
+  async "storage is told from a limit, an overflow and damage"() {
+    const kinds = (codec, data, options) => {
+      const { name, allocationFailed } = thrown(() =>
+        withDecoder(codec, data, (decoder) => decoder.decode(options)),
+      );
+      return [name, allocationFailed];
+    };
+    const codec = await load();
+    const { bytes } = large[0];
+    assert.deepEqual(kinds(codec, bytes, { maxOutputSamples: 1 }), ["ResourceLimitError", false]);
+    assert.deepEqual(kinds(codec, damaged), ["InvalidInputError", undefined]);
+    // An image of 2^64 tiles or so, which no count of the codec can hold.
+    const vast = codec.encode(grey);
+    const size = new DataView(vast.buffer, vast.byteOffset);
+    for (const [place, value] of [[8, 2 ** 32 - 1], [12, 2 ** 32 - 1], [24, 1], [28, 1]]) {
+      size.setUint32(place, value);
+    }
+    assert.deepEqual(kinds(codec, vast), ["InvalidInputError", undefined]);
+
+    // The same good file as above, with room for its input but not its picture.
+    const { memory } = codec;
+    memory.grow(MOST_PAGES - memory.buffer.byteLength / PAGE - 16);
+    assert.deepEqual(kinds(codec, bytes), ["ResourceLimitError", true]);
+    // Nor for these numbers of 8 bytes.
+    const dcOffsets = { kind: "float_64", values: Array.from({ length: 2 ** 18 }, () => 0) };
+    const error = thrown(() => codec.encode(grey, { part2: { dcOffsets } }));
+    assert.deepEqual([error.name, error.allocationFailed], ["ResourceLimitError", true]);
   },
 
   async "a panic stops the module and says so"() {

@@ -1,13 +1,13 @@
 //! How JavaScript describes the JP2 or JPH file round a codestream.
 
 use emuella_j2k::{
-    FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
-    FileFormat, FileImageHeader, FileMetadata, FilePalette, FileWriteOptions, ResolutionInfo,
-    SampleFormat,
+    ColorCodePoints, FileChannelAssociation, FileChannelDefinition, FileChannelKind,
+    FileChannelSource, FileColor, FileFormat, FileImageHeader, FileMetadata, FilePalette,
+    FileWriteOptions, ResolutionInfo, SampleFormat,
 };
 use wasm_bindgen::prelude::*;
 
-use crate::errors::{invalid, resource_limit};
+use crate::errors::{allocation_failed, invalid};
 use crate::fields::{Fields, choose, list, narrow, narrow_signed};
 use crate::options::MAX_COMPONENTS;
 use crate::values::{bytes, format, resolution, text, uuid};
@@ -16,7 +16,7 @@ use crate::values::{bytes, format, resolution, text, uuid};
 const MAX_ENTRIES: u32 = 65_536;
 
 pub(super) enum Color {
-    Enumerated(FileColor<'static>),
+    Named(FileColor<'static>),
     Restricted(Vec<u8>),
     Any(Vec<u8>),
 }
@@ -36,22 +36,35 @@ impl Color {
                     ("unspecified", FileColor::Unspecified),
                 ],
             )
-            .map(Self::Enumerated);
+            .map(Self::Named);
         }
-        let color = Fields::read_required(&path, &color, &[&["kind", "profile"]])?;
-        let restricted =
-            color.required_choice("kind", &[("restricted_icc", true), ("any_icc", false)])?;
-        let profile = bytes(&color, "profile")?;
-        Ok(if restricted {
-            Self::Restricted(profile)
-        } else {
-            Self::Any(profile)
-        })
+        let points = ["primaries", "transfer", "matrix", "fullRange"];
+        let kind = Fields::read_required(&path, &color, &[&["kind", "profile"], &points])?;
+        let profile = |make: fn(Vec<u8>) -> Self| {
+            let color = Fields::read_required(&path, &color, &[&["kind", "profile"]])?;
+            bytes(&color, "profile").map(make)
+        };
+        match kind.required_choice(
+            "kind",
+            &[("restricted_icc", 0), ("any_icc", 1), ("parameterized", 2)],
+        )? {
+            0 => profile(Self::Restricted),
+            1 => profile(Self::Any),
+            _ => {
+                let color = Fields::read_required(&path, &color, &[&["kind"], &points])?;
+                Ok(Self::Named(FileColor::CodePoints(ColorCodePoints::new(
+                    color.required("primaries")?,
+                    color.required("transfer")?,
+                    color.required("matrix")?,
+                    color.flag("fullRange")?,
+                ))))
+            }
+        }
     }
 
     pub(super) fn describe(&self) -> FileColor<'_> {
         match self {
-            Self::Enumerated(color) => *color,
+            Self::Named(color) => *color,
             Self::Restricted(profile) => FileColor::RestrictedIccProfile(profile),
             Self::Any(profile) => FileColor::AnyIccProfile(profile),
         }
@@ -95,7 +108,9 @@ impl Palette {
                     )));
                 }
                 if values.try_reserve(entry.len()).is_err() {
-                    return Err(resource_limit("the module has no memory for the palette"));
+                    return Err(allocation_failed(
+                        "the module has no memory for the palette",
+                    ));
                 }
                 values.extend(entry);
                 Ok(())

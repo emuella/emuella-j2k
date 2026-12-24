@@ -1,13 +1,15 @@
 # Command line
 
 `emuella-j2k` is the command-line program of the `emuella-j2k-cli` package. It
-has three commands for a person or a script:
+has five commands for a person or a script:
 
 | Command | Does |
 |---|---|
 | [`info`](#info) | Tells what a JPEG 2000 or HTJ2K file holds, as text or JSON |
 | [`decode`](#decode) | Writes a PNM, PGX or PNG picture, or sound, from one |
 | [`encode`](#encode) | Writes a codestream, or a JP2, JPH, JPX or MJ2 file, from PNM, PGX or PNG pictures |
+| [`serve`](#serve) | Offers images to JPIP clients over HTTP |
+| [`fetch`](#fetch) | Gets an image, or a part of one, from a JPIP server |
 
 From a source checkout, run them as
 
@@ -32,9 +34,10 @@ unless its description says that it may be repeated. `--` ends the options, so
 that a name may start with a hyphen.
 
 `decode` and `encode` print nothing when they succeed, except the
-[warnings](#broken-rules) of a JPX file that breaks rules. A command that fails
-writes one message to standard error, after any warnings, writes nothing to
-standard output, and exits with status 2.
+[warnings](#broken-rules) of a JPX file that breaks rules. `serve` and `fetch`
+tell how they go on standard error, for people: a script should not depend on
+the words. A command that fails writes one message to standard error, after any
+warnings or progress, writes nothing to standard output, and exits with status 2.
 
 The other commands, `inspect`, `compare-pgx`, `measure-pgx`, `measure-jpx`,
 `compare-rendered-tiff-rgb` and `compare-component-pgm`, serve the project's own
@@ -372,6 +375,11 @@ codestream writes them, an exponent and a mantissa: `--derived-step E:M` for the
 lowest sub-band, from which the others follow, and `--steps E:M,...` for every
 sub-band, from the lowest resolution up and in the order HL, LH, HH.
 
+`--step` and `--derived-step` both write derived quantisation, that of the lowest
+sub-band alone, which some decoders do not take, [OpenJPH among
+them](general-encode.md#independent-readers). `--steps` writes a step for each
+sub-band, which OpenJPH does take.
+
 One of these options makes quality layers, each of which a decoder can stop
 after. Each has one value for every layer, and a value says what the layers up
 to its own hold together, so the values never fall. The last limits the whole.
@@ -446,7 +454,8 @@ A JP2, JPH, JPX or Motion JPEG 2000 file says what the components mean:
   colour space other than sRGB without a profile. It names the colours and never
   converts them.
 - `--icc-profile FILE` gives the profile of `icc`, which it chooses by itself,
-  or of `any-icc`.
+  or of `any-icc`. A picture of more channels than the profile has
+  colours needs `--channels`.
 - `--channels N=KIND[:OF],...` defines channel N, counted from 0, as `color:C`
   with C from 1, `opacity`, `premultiplied-opacity`, `application` or
   `unspecified`. Opacity is of the whole image, or `:C` of one colour. The
@@ -464,7 +473,86 @@ the boxes are written in the order of the options.
 
 A codestream that exists already cannot be put into a JP2 or JPH file here, nor
 can a palette of other colours be made. The [library](file-writing.md) does more.
-No option chooses an [extension of Part 2](part2-encoding.md) either.
+
+### Extensions of Part 2
+
+These options use the extensions of ISO/IEC 15444-2 that the library [can
+write](part2-encoding.md), whose page says what each does and which combinations
+are refused. Many readers do not know them. They go into a raw codestream or a
+[JPX file](#several-pictures), and a JP2, JPH or Motion JPEG 2000 file is refused
+them. Without them nothing of Part 2 is written.
+
+| Option | Meaning |
+|---|---|
+| `--bypass-start N` | With `--style bypass`, write raw bits from the bit-plane N on, 2 to 4, in place of the fifth |
+| `--dc-offsets TYPE:N,...` | What a decoder adds to each component in place of the usual level shift. TYPE is `unsigned-8`, `signed-16`, `float-32` or `float-64` |
+| `--deadzone N` or `N,...` | Quantise to zero what is below 1 - N/32768 steps. N is from -32768 to 32767, one for every sub-band or one for each |
+| `--trellis on` or `off` | Choose the quantiser indices that give the least error together |
+| `--point-transform WHAT` | Code other values than the samples: `sign-magnitude`, or `gamma:E,S,T,A,B:BITS` with the five numbers of the codestream's curve and the bits of what is coded. `none` leaves out one component |
+| `--part2 FILE` | Everything that FILE asks for |
+
+`--deadzone`, `--trellis` and `--point-transform` are [options of a
+component](#coding) and can follow `--component N`. With a point transform the
+size of `--step` is in the values that are coded.
+
+FILE is a text of settings, each a name with its values after it. Blanks, commas
+and ends of lines part them, and `#` begins a comment. All that the options above
+ask for can be asked for here instead, and some things only here:
+
+```text
+# What a decoder makes of the three components of the codestream.
+stage
+  collection inputs 0 1 2 outputs 0 1 2
+    array float-64
+      0.6  0.8  0
+     -0.8  0.6  0
+      0    0    1
+    offsets signed-16 100 120 140
+
+# Of every component of the codestream.
+splits both both both
+depths 1 2
+trellis on
+
+# Of the component 2 alone.
+component 2
+  trellis off
+```
+
+```sh
+emuella-j2k encode --levels 3 --step 0.5 --part2 settings.txt photo.png photo.j2k
+```
+
+| Setting | Values |
+|---|---|
+| `component` | The number of a component, from 0. The settings of a component after it are of that one alone |
+| `bypass-start`, `trellis` | As the options have them |
+| `dc-offsets` | The type, and an offset for each component |
+| `deadzone` | One number, or one for each sub-band |
+| `point-transform` | `none`; `sign-magnitude`; `gamma` with five numbers and the bits; or `table`, and after it the settings of a table |
+| `splits` | The first split of each level from the finest on: `both`, `horizontal` or `vertical`. After it may stand `depths`, with numbers from 1 to 3, and `structure`, with the splits below the first ones, where `none` is one too |
+| `kernel` | `none`; or `reversible` or `irreversible`, and after it the settings of a kernel |
+| `stage` | Nothing. After it stand the collections of a component stage. A decoder runs the stages in the order given |
+
+| After | Setting | Values |
+|---|---|---|
+| `table` | `values` | What the decoder makes of coded values an equal distance apart. Needed |
+| | `precision` | The bits of those values. Needed |
+| | `coded-bits`, `coded-signed` | The bits of what is coded, which is needed, and that it has a sign |
+| | `range` | Where the first and the last value lie, if not at 0 and 4294967295, the ends of what is coded |
+| `reversible` | `step` | An exponent, a residue and the coefficients, for each lifting step |
+| `irreversible` | `step` | The coefficients, for each lifting step |
+| | `scale` | The factor K. Needed |
+| Either kernel | `starts-odd` | Nothing. The decoder's last step changes the samples at odd positions |
+| `stage` | `collection` | Nothing. After it stand the settings of a collection, and the next `collection` |
+| `collection` | `inputs`, `outputs` | The numbers of the components that go in and that come out. Needed |
+| | `array` | A type, and the weight of each input for each output, row by row. Without it the inputs stay as they are |
+| | `offsets` | A type, and what is added to each output |
+
+The types of an array and of its offsets are `signed-16`, `signed-32`, `float-32`
+and `float-64`. A number of the first two is whole, and one of the others may be
+written as `0.25` or `2.5e-1`. An error names the line of FILE. What an option
+and FILE both ask for is refused, and so is what is asked for twice.
 
 ### Several pictures
 
@@ -479,8 +567,10 @@ A PGX file is thus a picture of one component here, not a component of a picture
 An INPUT can also be a raw J2K or HTJ2K codestream, with [extensions of Part
 2](part2-encoding.md) or without them. It goes in byte for byte, and it needs
 `--color`. A layer with more channels than that colour has, such as one of four
-with `--color srgb`, also needs `--channels`, which says what every one of them
-is: `--channels 0=color:1,1=color:2,2=color:3,3=opacity`. The options of
+with `--color srgb`, also needs `--channels`, which says what they are:
+`--channels 0=color:1,1=color:2,2=color:3,3=opacity`. A channel that the list
+leaves out is in the file without a meaning, and `decode` does not show it.
+Every colour needs a channel, or the layer is refused. The options of
 [quality](#quality), [coding](#coding) and [packets](#image-tiles-and-packets)
 hold for every input that is a picture.
 
@@ -554,9 +644,7 @@ channels. The file has these once, so a frame that differs is refused. A movie
 has no place for metadata, and is refused the options for it.
 
 Each frame is written before the next is read, so a movie may be longer than
-memory is large. No part of one can be read before its end is written: a command
-that is killed without `--force` can leave an OUTPUT that is not complete, which
-may be deleted.
+memory is large. No part of one can be read before its end is written.
 
 Sound, edits, a second track and what else such a file can tell, such as its
 date, its language or the size to show it at, are for a
@@ -571,7 +659,8 @@ file](motion-jpeg-2000.md#writing).
 `--max-input-samples N` refuses a picture of more samples before their storage is
 taken; without it, the limit is 268,435,456. `--max-working-bytes N` and
 `--max-output-bytes N` bound the storage and the codestream of the encoder, its
-comments included.
+comments included. The second is for each codestream and not for the file, which
+may have several and more besides.
 `--max-threads N` bounds the threads of a program that was built with the
 `parallel` feature, which otherwise uses as many as the machine runs at once. The
 result does not depend on it.
@@ -626,11 +715,148 @@ emuella-j2k encode --profile cinema4k --frame-rate 24 --bytes all \
     --progression cprl --tile-parts component --tlm frame.ppm frame.j2c
 ```
 
+## `serve`
+
+```text
+emuella-j2k serve [options] PATH...
+```
+
+`serve` offers images to clients of [JPIP](jpip.md), which can view a part of a
+large image after only the data for that part has come. It is the
+[server](jpip.md#the-server) of `emuella-jpip-http`.
+
+A PATH is a raw codestream, a JP2 or JPH file, or a directory of them. Of a
+directory it takes the files whose names end in `.jp2`, `.jph`, `.jpx`, `.jpf`,
+`.mj2`, `.mjp2`, `.j2k`, `.j2c`, `.jpc` or `.jhc`, in either case. It passes over
+other files, hidden ones and directories in it. A link in it, or a file that
+cannot be served, is named on standard error and left out. A PATH that is itself
+a file must be one that can be served, and may be a link.
+
+A JPX or Motion JPEG 2000 file can be served only when it is a JP2 file of one
+codestream too. Clients then get that JP2 file, and not its layers, frames or
+sound. A file that `encode` writes of either kind is not a JP2 file, and is
+refused as what it is.
+
+Clients know an image by the name of its file, without its directory, so two
+files of one name are refused. No request can name anything else: what is served
+is chosen when the program starts, and a file that comes later is not. When a
+served file is written to, requests for it fail until the program is started
+again. The program sees that by the length of the file and the time of its last
+change. If both are put back as they were, it does not see it, and clients may get
+parts of two images as one. To change an image, put a new file in the place of the
+old one, and start the program again.
+
+Standard error gives the URL of each image, and then the address where the
+server listens:
+
+```console
+$ emuella-j2k serve harbour.jp2 --port 8080
+emuella-j2k: http://127.0.0.1:8080/harbour.jp2 is "harbour.jp2"
+emuella-j2k: listening on 127.0.0.1:8080 until a signal comes or standard input ends
+```
+
+- **Only programs on the same machine can reach it**, unless `--address IP`
+  gives another address to listen on, which a warning then points out. There is
+  no encryption, and it does not ask who a client is, so to serve others put a
+  reverse proxy in front of it that does both. `--host NAME`, which may be
+  repeated, is needed when clients know the machine by a name: a request for any
+  other host is refused, except for `localhost` and addresses.
+- `--port N` gives the port, which is otherwise a free one of the system's
+  choice.
+- `--max-connections N`, `--max-sessions N` and `--max-index-bytes N` change
+  three of the [limits](jpip.md#limits-of-the-server) on what clients can use.
+  The last must have room for the tile with the most packets. Each image and
+  each connection takes an open file, and the program does not start when the
+  system allows too few of them.
+
+It stops in good order, with status 0, when an interrupt, termination or hang-up
+signal comes, or when standard input ends, so that a program that starts it can
+stop it by closing a pipe. The same signal ends it at once when it comes again.
+`--ignore-input` leaves standard input alone. It is needed for a service whose
+input is empty, and for a job in the background of a terminal, which the system
+would suspend for reading. On systems other than Unix, an interrupt ends the
+program without good order.
+
+## `fetch`
+
+```text
+emuella-j2k fetch [options] URL [PICTURE]
+```
+
+`fetch` gets an image from a JPIP server, or as much of it as a window needs,
+with the [client](jpip.md#the-client) of `emuella-jpip-http`. URL is like
+`http://host:port/image.jp2`. At least one of these must be asked for:
+
+- PICTURE is the picture that `decode` writes from the file, in the same
+  [formats](#formats) and with `--region`, `--reduce`, `--layers`,
+  `--components`, `--format`, `--icc-intent`, `--black-point-compensation`,
+  `--max-output-samples` and `--max-threads` as they are there.
+- `--save FILE` is a codestream, or a JP2 or JPH file, with the data that came.
+  When everything came it has the samples of the original, though it may
+  [differ](jpip.md#what-the-codestream-has) in how they are divided and indexed.
+  Otherwise the packets that did not come are empty in it, which every decoder
+  reads as lower quality there. `--region`, `--reduce`, `--layers` and
+  `--components` say what to get. A file that was a Motion JPEG 2000 file as well
+  is no longer one, since its movie would tell of places in the original.
+
+Both are of the one image that the server offers, so the options of `decode` for
+[JPX](#jpx-files) and [Motion JPEG 2000 files](#motion-jpeg-2000-files) are
+refused. Another server may offer a JPX file that is no JP2 file. Then no PICTURE
+can be written, but `--save` alone writes the JPX file, which `decode --layer` can
+read.
+
+```sh
+emuella-j2k fetch http://127.0.0.1:8080/harbour.jp2 mole.png \
+    --region 7000,2000,900,600 --save mole.jp2
+```
+
+- `--max-bytes N` stops when about N bytes have come, headers included, and
+  makes what it can of them. The server sends the whole window first at a low
+  quality and then better, so that is a picture of lower quality and not a part
+  of one. With `--stream jpt` it sends one tile after another, so the later
+  tiles are missing instead. The headers of the image come in any case.
+- `--step N` is the number of bytes that one request asks for, of 1,024 to
+  134,217,728, and 1,048,576 without it. Standard error tells how much has come
+  after each.
+- `--stream jpt` asks for data by tiles instead of precincts. A server without
+  such data refuses it. An image of very many precincts may come whole only in
+  this way, since a server and a client keep account of only so many.
+- `--max-cache-bytes N` is the most that is held at a time, 134,217,728 without
+  it. An image or window that needs more is refused.
+- `--max-time N` gives up when everything has not come after N seconds. Without it
+  only [each request](jpip.md#safety) has a limit, so a slow server can take long.
+  The time to find the address of the host may come on top of it, and so does the
+  time to decode the picture and write the files.
+
+The headers come first. An option that the image cannot meet is refused before
+the rest is fetched, such as a region outside it or a PNM file for a number of
+components that it cannot hold. So is a file that exists already. For a few
+images the headers alone do not tell enough, and such options are then refused
+at the end.
+
+Nothing is written before all that was asked for has come and the picture is
+decoded. When the server or the connection fails for good, when the image on the
+server changes, or when an interrupt, termination or hang-up signal comes, no
+file is made or replaced. While files are written, more signals do not end the
+program sooner, but it ends within a few seconds of the first, even when a pipe
+has no reader. On systems other than Unix, an interrupt then can leave files
+that are not whole.
+
+[The client](jpip.md#safety) trusts no server, and has its limits. A server that
+sends only a few bytes for each of a thousand requests is given up. The
+connection is not encrypted.
+
+`fetch` cannot put together an image of several tiles whose packet headers are
+all in the main header, unless it has TLM marker segments, though `serve` offers
+it.
+
 ## Files that are written
 
-`decode` and `encode` never replace a file unless `--force` is given. When any of
-their files exists, they write none. They refuse an OUTPUT that names a file that
-they read, or that is a symbolic link to one.
+`decode`, `encode` and `fetch` never replace a file unless `--force` is given.
+When any of their files exists, they write none. They refuse an OUTPUT that names
+a file that they read, or that is a symbolic link to one. When a command without
+`--force` is killed, it can leave an OUTPUT that is not complete, in any format,
+which may be deleted.
 
 The contents of every file that they make are in storage, and not only accepted
 by the system, before they succeed or replace another file. That takes the

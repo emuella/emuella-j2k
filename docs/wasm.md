@@ -46,8 +46,8 @@ In Node, give the module's bytes instead:
 Each call runs to its end on the thread that makes it, and a large image takes
 seconds. Work in a worker to keep a page responsive.
 
-The module is 4.9 MB, or 1.5 MB with gzip, and holds the whole codec. Its
-JavaScript is 39 kB. Serve the module as `application/wasm`, so that a browser
+The module is 5.0 MB, or 1.5 MB with gzip, and holds the whole codec. Its
+JavaScript is 40 kB. Serve the module as `application/wasm`, so that a browser
 compiles it while it arrives.
 
 ### Example
@@ -87,8 +87,8 @@ the facade's refusal, if any, and otherwise an `UnsupportedError` with feature
 `"component_layout"`, because rendered channels are described only by the
 decoded image.
 
-A raw codestream that uses the [extensions of Part 2](part2-encoding.md) decodes
-as it does natively, but this page makes no promise of it.
+A raw codestream that uses [extensions of Part 2](part2-signalling.md) decodes as
+it does natively, with every option.
 
 ### Options
 
@@ -406,6 +406,9 @@ A browser limits reading much more than writing:
 | --- | --- | --- |
 | `encode(image, options)` | `encode_general_with` | a raw codestream |
 | `encodeFile(image, file, options)` | `encode_general_file` | a JP2 or JPH file |
+| `subBandGains(decomposition)` | `GeneralEncodeDecomposition::sub_band_gains` | an array of the [gain](#extensions-of-part-2) of every sub-band |
+| `componentDepths(image, options)` | `general_encode_component_depths` | an array of the precision of every component of the codestream |
+| `decorrelation(image, components, kept, options)` | `general_encode_decorrelation` | `array`, `offsets` and `variances` for a component stage |
 | `encodeRequirements(image, options)` | `general_encode_requirements` | `componentSamples`, `codeBlocks` and `workingBytes`, with every check that comes before the samples |
 | `wrapCodestream(codestream, file)` | `wrap_codestream` | a file that holds the codestream's bytes unchanged |
 | `writeJpx(contents)` | `write_jpx` | a [JPX file](#writing-one) of codestreams, layers and pictures that they make |
@@ -491,6 +494,7 @@ A component's own object has:
 | `comments` | `[]` | a string for text, which ISO/IEC 8859-15 must hold, and bytes for binary data |
 | `layers` | one layer | `{kind, values}` with a number for each layer |
 | `profile` | none | `{name, frameRate: {frames, seconds}}`, where `name` is `"cinema_2k"` or `"cinema_4k"` |
+| `part2` | none | [extensions of Part 2](#extensions-of-part-2), for a raw codestream |
 | `maxWorkingBytes` | 2,147,483,648 | the most working storage in the module |
 | `maxOutputBytes` | 2,147,483,647 | the longest codestream |
 
@@ -512,11 +516,59 @@ the [profile](general-encode.md#digital-cinema-profiles) throws an
 `InvalidArgumentError`, and `layers: {kind: "bytes", values: [null]}` asks for
 the best frame that the profile has room for.
 
+### Extensions of Part 2
+
+`part2` uses the extensions of ISO/IEC 15444-2 that the codec [can
+write](part2-encoding.md), whose page says what each does and which combinations
+are refused. Many readers do not know them. `encode` writes them, and
+`writeJpx` puts such a codestream into a file. `encodeFile` and an `Mj2Writer`
+refuse them. An empty `part2` is none.
+
+```js
+// Three components, in a codestream of two.
+const { array, offsets } = decorrelation(image, [0, 1, 2], 2);
+const codestream = encode(image, {
+  quantization: { exponent: 14, mantissa: 0 },
+  part2: {
+    componentStages: [[{ inputs: [0, 1], outputs: [0, 1, 2], array, offsets }]],
+  },
+});
+```
+
+| Property | Meaning |
+| --- | --- |
+| `bypassStart` | 2, 3 or 4: the bit-plane from which the style `"bypass"` writes raw bits, in place of the fifth |
+| `dcOffsets` | `{kind, values}` with an offset for each component, in place of the level shift |
+| `components` | an object as below for each component of the image, or an empty array |
+| `componentStages` | an array of stages, in the order in which a decoder runs them. Each is an array of `{inputs, outputs, array, offsets}`: the numbers of the components that go in and come out, the weights row by row, and what is added to each output |
+
+An object in `components` has any of:
+
+| Property | Meaning |
+| --- | --- |
+| `pointTransform` | `"sign_magnitude"`; `{kind: "gamma", exponent, toeSlope, threshold, continuityA, continuityB, codedBits}`; or `{kind: "table", precision, values, codedBits, codedSigned, minimum, maximum}`, of which the last three may be left out |
+| `deadzone` | an adjustment for every sub-band, or an array with one for each |
+| `trellis` | whether to use trellis coded quantisation |
+| `decomposition` | `{splits, depths, structure}`, where a split is `"none"`, `"both"`, `"horizontal"` or `"vertical"`, and the last two may be left out |
+| `kernel` | `{kind: "reversible", steps, startsOdd}` with `{exponent, residue, coefficients}` for each step, or `{kind: "irreversible", steps, scale, startsOdd}` with an array of coefficients for each step |
+
+The kind of numbers is the type in which the codestream has them:
+`"unsigned_8"`, `"signed_16"`, `"signed_32"`, `"float_32"` or `"float_64"`.
+Offsets of components have no `"signed_32"`, and arrays no `"unsigned_8"`. Whole
+kinds take a `bigint` too, and the others only a `number`, which `"float_32"`
+rounds to the nearest that it holds.
+
+`subBandGains` has an entry for each sub-band in the order of an array of
+`quantization` or `deadzone`: the base-2 logarithm of its gain. `componentDepths`
+tells what the exponents of steps go by where a point transform or a stage
+changes the depth. `decorrelation` finds a stage for the image itself that joins
+`components` and keeps `kept` of what it makes of them.
+
 ### Files
 
 | Property | Default | Meaning |
 | --- | --- | --- |
-| `color` | required | `"grayscale"`, `"srgb"`, `"sycc"`, `"unspecified"`, or `{kind, profile}` with an ICC profile, where `kind` is `"restricted_icc"` or `"any_icc"` |
+| `color` | required | `"grayscale"`, `"srgb"`, `"sycc"`, `"unspecified"`, or `{kind, profile}` with an ICC profile, where `kind` is `"restricted_icc"` or `"any_icc"`; in a JPH file also [code points](colour-code-points.md), as `{kind: "parameterized", primaries, transfer, matrix, fullRange}` |
 | `format` | `"jp2"` | `"jp2"`, or `"jph"`, which HTJ2K needs |
 | `palette` | none | `{columns, entries, mapping}` |
 | `channels` | `[]` | `{channel, kind, association}` for every channel, or nothing where the channels are the colours in order |
@@ -545,19 +597,18 @@ is one of these:
 | `LayerTargetError` | the layer numbered `layer`, from 0, cannot meet its `target`: its headers alone take `needed` bytes, or every coding pass reaches only `reached` thousandths of a decibel; the other is `null` |
 | `InvalidInputError` | the codestream or file is damaged, truncated or not JPEG 2000 |
 | `UnsupportedError` | valid but not supported; `feature` names what, as in the Python binding |
-| `ResourceLimitError` | a limit would be exceeded, or the module or the browser has no memory for the data or the result |
+| `ResourceLimitError` | a limit would be exceeded, or the module or the browser has no memory for the work, the data or the result; `allocationFailed` is `true` for memory and `false` for a limit |
 | `InternalError` | the module stopped, or a defect in this package |
 
-Choose by `name` and `feature`, not by the message. An exception that the
+Choose by `name`, `feature` and `allocationFailed`, not by the message. An exception that the
 caller's own object throws while it is read passes through unchanged. Calling a
 decoder after `free()` throws a plain `Error`, but do not rely on it: after
 some 8,000 such calls the instance refuses every call. A getter among the
 options may use the package, but must not free the decoder whose call reads it.
 
-The codec reports most storage that it could not have as an `InvalidInputError`,
-as it does natively. Its message says that a size overflowed the parser's
-limits, or that some bytes could not be allocated. If a valid image fails so,
-decode less of it at a time, or encode it in tiles.
+If an image fails with an `allocationFailed` of `true`, decode less of it at a
+time, or encode it in tiles. A size that overflows the module's 32-bit
+arithmetic is an `InvalidInputError`, as damaged input is.
 
 ### After an InternalError
 
@@ -605,6 +656,7 @@ memory to the system, drop the instance, or its worker.
 | `maxOutputSamples`, to decode | 134,217,728 samples in all components by default; the facade's own bounds apply above it | `ResourceLimitError` |
 | the codestreams or audio of one call of an `Mj2Writer` | 2,147,483,647 bytes | `ResourceLimitError` |
 | all lists of the contents of a JPX file to write, in one another too | 1,048,576 entries together, each counted as often as something names it, and 32 groups of codestreams in one another | `InvalidArgumentError` |
+| all lists of `part2`, in one another too | 4,194,304 entries together, where each component, stage and collection counts as 16 | `InvalidArgumentError` |
 | `maxBoxes` and `maxBytes` of a JPX file | 65,536 boxes, and 268,435,456 bytes copied or joined from them, by default | `ResourceLimitError` |
 | `maxFrameInstructions`, `maxFrameSamples` and `maxHeldSamples` of `compose` | 65,536 instructions, 1,073,741,824 samples of work and 268,435,456 samples held, for a picture, by default | `ResourceLimitError` |
 
@@ -635,12 +687,10 @@ are half as long here.
 - Decoding into the caller's array, and reading the XML, UUID and other metadata
   boxes of a JP2 or JPH file. `JpxFile.metadata()` has those of a JPX file.
 - Reading the [code points](colour-code-points.md) of a JPH file's colour as
-  values, and writing them. Such a file is still rendered.
+  values. Such a file is still rendered.
 - Iterators over the samples and frames of a Motion JPEG 2000 file, which are
   found by their numbers in any order, and decoding of its audio.
 - JPIP.
-- Encoding with the [extensions of Part 2](part2-encoding.md): no option chooses
-  one.
 
 ## Tests
 
@@ -670,6 +720,9 @@ fixtures of the Python binding are its inputs.
 - `tests/encode.mjs` compares encoded bytes, refusals and requirements with the
   native facade's, on the binding's own cases and on more regions of interest. It
   also covers the forms of images and options, and sizes beyond 32 bits.
+- `tests/part2.mjs` compares codestreams with extensions of Part 2, and refusals,
+  with the native facade's, reads them back alone and from a JPX file, and covers
+  what may be asked before encoding and every refusal of this package.
 - `tests/interface.mjs` covers the forms of input and options of the decoder,
   sizes beyond 32 bits, every kind of refusal and who owns a result.
 - `tests/declarations.mjs` shows that the declarations export what the module
@@ -686,4 +739,6 @@ fixtures of the Python binding are its inputs.
 No test here runs a browser. The example was tried by hand in headless
 Chromium 151: it encoded a picture with opacity to JP2 and JPH, with and
 without loss, showed the files, reported a damaged one, and went on after a
-cancelled call. No other browser was tried.
+cancelled call. No other browser was tried. Encoding with
+`part2` was not tried in one, nor was reading or writing JPX and Motion JPEG 2000
+files.

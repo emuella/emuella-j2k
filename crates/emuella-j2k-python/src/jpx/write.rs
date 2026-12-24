@@ -21,6 +21,7 @@ use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
+use crate::dict::copied;
 use crate::encode::file::{resolution, uuid};
 use crate::encode::parameters::{as_type, choice, refused};
 use crate::general::codec_error;
@@ -928,5 +929,5 @@ pub(super) fn write_jpx<'py>(
         emuella_j2k_core::write_jpx(&contents)
     };
     let bytes = py.detach(write).map_err(|error| codec_error(py, error))?;
-    Ok(PyBytes::new(py, &bytes))
+    copied(py, &bytes)
 }

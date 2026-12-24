@@ -82,6 +82,10 @@ The public-tree manifest audit constrains cargo-deny's path wildcard exception
 to this exact dependency and unpublished member; every other local dependency
 must retain its registered member and explicit version.
 
+The CLI depends on `emuella-jpip-http`, so Cargo can package the CLI only when that
+package may be published as well. It therefore has no `publish = false`. Neither has
+been published, and that takes the same authority as for every other package.
+
 ## Cargo archive staging versus release qualification
 
 The current release process has only the verified route above. Neither the

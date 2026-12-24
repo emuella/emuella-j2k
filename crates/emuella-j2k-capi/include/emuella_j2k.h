@@ -1151,6 +1151,7 @@ typedef struct EmuellaJ2kIccOptionsV0 {
 
 /**
  * A positioned-read callback fills the complete requested destination range.
+ * The range has at least one byte.
  * Any non-zero return is translated to source I/O failure.
  */
 typedef EmuellaJ2kStatus (*EmuellaJ2kReadAtFn)(void *context,
@@ -4104,7 +4105,7 @@ typedef struct EmuellaJ2kMj2CodestreamV0 {
 /**
  * Damaged or truncated input, or a sample outside its declared precision. The
  * codec also reports so an image whose dimensions, stride or step overflow its
- * arithmetic, and one that the system has no memory for.
+ * arithmetic.
  */
 #define EMUELLA_J2K_STATUS_INVALID_INPUT 2
 
@@ -4113,8 +4114,8 @@ typedef struct EmuellaJ2kMj2CodestreamV0 {
 #define EMUELLA_J2K_STATUS_PANIC 7
 
 /**
- * A stated limit was exceeded, or this library had no memory for a file or
- * metadata that it holds.
+ * A stated limit was exceeded, or there was no storage for the work.
+ * `emuella_j2k_error_allocation_failed` tells the two apart.
  */
 #define EMUELLA_J2K_STATUS_RESOURCE_LIMIT 5
 
@@ -4645,9 +4646,10 @@ EmuellaJ2kStatus emuella_j2k_encode_component_depths(const struct EmuellaJ2kEnco
  * `components` are `component_count` indices, at most 256, of components that
  * share their sampling, each once. The `kept` decorrelated ones of most
  * variance are kept. The samples count as `part2` makes them, after any point
- * transform, and all of them are read. A null `part2` uses no extension. The
- * limits of `control` hold as in an encode, and `cancel` stops it as it stops
- * `emuella_j2k_encode_cancellable`. Either may be null.
+ * transform, and all of them are read. The other extensions of `part2` have no
+ * effect, and a null `part2` uses none. The limits of `control` hold as in an
+ * encode, and `cancel` stops it as it stops `emuella_j2k_encode_cancellable`.
+ * Either may be null.
  *
  * `array` takes `array_count` numbers, which is `component_count` times `kept`:
  * a row for each of `components` of a number for each kept one. `offsets` takes
@@ -4780,6 +4782,24 @@ EmuellaJ2kStatus emuella_j2k_encoded_size(const struct EmuellaJ2kEncoded *encode
 EmuellaJ2kStatus emuella_j2k_encoded_write(const struct EmuellaJ2kEncoded *encoded,
                                            const struct EmuellaJ2kWriterV0 *writer,
                                            struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy whether a diagnostic is about storage that could not be had: one for a
+ * `RESOURCE_LIMIT` failure of an allocation, which another call may not meet,
+ * and zero for a stated limit and for every other status.
+ *
+ * # Safety
+ * `error` must be null or an exact live diagnostic from this library, with
+ * no destruction during the call. `output` must provide exclusive writable
+ * storage for one byte, disjoint from the diagnostic allocation.
+ * All non-null storage pointers must be valid for the accessed extent and
+ * correctly aligned throughout this synchronous call. Writable storage must be
+ * exclusively accessible and disjoint from inputs, other outputs, live handle
+ * allocations and callback storage. Null or misaligned arguments are rejected
+ * where checked; these checks do not establish allocation validity.
+ */
+EmuellaJ2kStatus emuella_j2k_error_allocation_failed(const struct EmuellaJ2kError *error,
+                                                     uint8_t *output);
 
 /**
  * Destroy an immutable diagnostic handle.

@@ -21,6 +21,9 @@ use emuella_j2k_codestream::{
 use emuella_j2k_core::{DecodeLimits, DecodeOptions};
 use libfuzzer_sys::fuzz_target;
 
+#[path = "support/cinema.rs"]
+mod cinema;
+
 /// What an encode may use unless the input sets less. Neither is met by an image
 /// of this size, so an encode refused for either is a finding.
 const WORKING_BYTES: u64 = 64 << 20;
@@ -245,8 +248,12 @@ fn decode(codestream: &[u8], max_layers: Option<u16>) -> Option<DecodedImage> {
 // may make the image of as many codestream components or fewer; the image that
 // comes back is then one of its size, near or not. Any structure of sub-bands
 // and any kernel that it admits must come back as Part 1's do. A damaged copy
-// of the codestream must decode or fail with an error.
+// of the codestream must decode or fail with an error. An input that starts
+// with a high byte is a frame of digital cinema instead.
 fuzz_target!(|data: &[u8]| {
+    if let Some((240.., rest)) = data.split_first() {
+        return cinema::frame(&mut Choices(rest));
+    }
     let mut choices = Choices(data);
     let size = [1, 1].map(|least| least + u32::from(choices.below(48)));
     let origin = [(); 2].map(|()| u32::from(choices.below(32)));

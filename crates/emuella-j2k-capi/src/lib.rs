@@ -56,12 +56,12 @@ pub const EMUELLA_J2K_STATUS_OK: EmuellaJ2kStatus = 0;
 pub const EMUELLA_J2K_STATUS_INVALID_ARGUMENT: EmuellaJ2kStatus = 1;
 /// Damaged or truncated input, or a sample outside its declared precision. The
 /// codec also reports so an image whose dimensions, stride or step overflow its
-/// arithmetic, and one that the system has no memory for.
+/// arithmetic.
 pub const EMUELLA_J2K_STATUS_INVALID_INPUT: EmuellaJ2kStatus = 2;
 pub const EMUELLA_J2K_STATUS_UNSUPPORTED: EmuellaJ2kStatus = 3;
 pub const EMUELLA_J2K_STATUS_SOURCE_IO: EmuellaJ2kStatus = 4;
-/// A stated limit was exceeded, or this library had no memory for a file or
-/// metadata that it holds.
+/// A stated limit was exceeded, or there was no storage for the work.
+/// `emuella_j2k_error_allocation_failed` tells the two apart.
 pub const EMUELLA_J2K_STATUS_RESOURCE_LIMIT: EmuellaJ2kStatus = 5;
 pub const EMUELLA_J2K_STATUS_INTERNAL: EmuellaJ2kStatus = 6;
 pub const EMUELLA_J2K_STATUS_PANIC: EmuellaJ2kStatus = 7;
@@ -85,6 +85,7 @@ pub const EMUELLA_J2K_COMPONENT_DOMAIN_CODESTREAM: u8 = 1;
 pub const EMUELLA_J2K_GENERAL_COMPONENT_SLOTS: u16 = 16;
 
 /// A positioned-read callback fills the complete requested destination range.
+/// The range has at least one byte.
 /// Any non-zero return is translated to source I/O failure.
 pub type EmuellaJ2kReadAtFn = Option<
     unsafe extern "C" fn(
@@ -494,6 +495,10 @@ impl CodestreamSource for CallbackSource {
                 "positioned callback range exceeds the declared source length",
             ));
         }
+        if destination.is_empty() {
+            // The pointer to no bytes is not one that C could use.
+            return Ok(());
+        }
         // SAFETY: source creation validated the callback pointer and retained
         // the context's exposed-provenance address. The consumer contract keeps
         // that allocation valid and the callback non-unwinding for the decoder
@@ -575,12 +580,18 @@ struct ImageState {
 struct ErrorState {
     status: EmuellaJ2kStatus,
     feature: u8,
+    allocation_failed: bool,
     message: Vec<u8>,
 }
 
+/// What `AbiFailure::feature` holds for storage that could not be had. It is not
+/// a value of this ABI: `make_error` turns it into a mark of its own.
+const ALLOCATION_FAILED: u8 = 254;
+
 struct AbiFailure {
     status: EmuellaJ2kStatus,
-    /// An `EMUELLA_J2K_FEATURE_*` value for `UNSUPPORTED` facade refusals.
+    /// An `EMUELLA_J2K_FEATURE_*` value for `UNSUPPORTED` facade refusals, or
+    /// `ALLOCATION_FAILED`.
     feature: u8,
     message: String,
 }
@@ -590,6 +601,15 @@ impl AbiFailure {
         Self {
             status: EMUELLA_J2K_STATUS_INVALID_ARGUMENT,
             feature: EMUELLA_J2K_FEATURE_NONE,
+            message: message.into(),
+        }
+    }
+
+    /// Storage that this library could not have.
+    fn allocation(message: impl Into<String>) -> Self {
+        Self {
+            status: EMUELLA_J2K_STATUS_RESOURCE_LIMIT,
+            feature: ALLOCATION_FAILED,
             message: message.into(),
         }
     }
@@ -607,7 +627,9 @@ impl From<J2kError> for AbiFailure {
             | J2kError::SampleOutOfRange { .. } => EMUELLA_J2K_STATUS_INVALID_INPUT,
             J2kError::Unsupported { .. } => EMUELLA_J2K_STATUS_UNSUPPORTED,
             J2kError::Source { .. } => EMUELLA_J2K_STATUS_SOURCE_IO,
-            J2kError::LimitExceeded { .. } => EMUELLA_J2K_STATUS_RESOURCE_LIMIT,
+            J2kError::LimitExceeded { .. } | J2kError::AllocationFailed { .. } => {
+                EMUELLA_J2K_STATUS_RESOURCE_LIMIT
+            }
             J2kError::Cancelled => EMUELLA_J2K_STATUS_CANCELLED,
             J2kError::InternalInvariant { .. } => EMUELLA_J2K_STATUS_INTERNAL,
             // A variant added by a later core release has no dedicated status yet.
@@ -615,6 +637,7 @@ impl From<J2kError> for AbiFailure {
         };
         let feature = match &error {
             J2kError::Unsupported { feature, .. } => unsupported_feature(*feature),
+            J2kError::AllocationFailed { .. } => ALLOCATION_FAILED,
             _ => EMUELLA_J2K_FEATURE_NONE,
         };
         Self {
@@ -714,9 +737,15 @@ unsafe fn checked_copy(destination: *mut u8, source: &[u8]) -> Result<(), AbiFai
 fn make_error(failure: &AbiFailure) -> Box<ErrorState> {
     let mut message = failure.message.as_bytes().to_vec();
     message.push(0);
+    let allocation_failed = failure.feature == ALLOCATION_FAILED;
     Box::new(ErrorState {
         status: failure.status,
-        feature: failure.feature,
+        feature: if allocation_failed {
+            EMUELLA_J2K_FEATURE_NONE
+        } else {
+            failure.feature
+        },
+        allocation_failed,
         message,
     })
 }
@@ -1508,11 +1537,9 @@ fn decode_components(
                 message: "decoded image byte size overflowed".into(),
             })?;
         let mut plane = Vec::new();
-        plane.try_reserve_exact(length).map_err(|_| AbiFailure {
-            status: EMUELLA_J2K_STATUS_RESOURCE_LIMIT,
-            feature: EMUELLA_J2K_FEATURE_NONE,
-            message: "decoded image allocation failed".into(),
-        })?;
+        plane
+            .try_reserve_exact(length)
+            .map_err(|_| AbiFailure::allocation("decoded image allocation failed"))?;
         plane.resize(length, 0);
         samples.push(plane);
         strides.push(stride);
@@ -2403,7 +2430,7 @@ fn materialise(source: &CallbackSource, max_file_bytes: u64) -> Result<Vec<u8>, 
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(length)
-        .map_err(|_| limit("container file allocation failed"))?;
+        .map_err(|_| AbiFailure::allocation("container file allocation failed"))?;
     bytes.resize(length, 0);
     if length != 0 {
         source
@@ -2842,6 +2869,43 @@ pub unsafe extern "C" fn emuella_j2k_error_unsupported_feature(
     })
 }
 
+#[unsafe(no_mangle)]
+/// Copy whether a diagnostic is about storage that could not be had: one for a
+/// `RESOURCE_LIMIT` failure of an allocation, which another call may not meet,
+/// and zero for a stated limit and for every other status.
+///
+/// # Safety
+/// `error` must be null or an exact live diagnostic from this library, with
+/// no destruction during the call. `output` must provide exclusive writable
+/// storage for one byte, disjoint from the diagnostic allocation.
+/// All non-null storage pointers must be valid for the accessed extent and
+/// correctly aligned throughout this synchronous call. Writable storage must be
+/// exclusively accessible and disjoint from inputs, other outputs, live handle
+/// allocations and callback storage. Null or misaligned arguments are rejected
+/// where checked; these checks do not establish allocation validity.
+pub unsafe extern "C" fn emuella_j2k_error_allocation_failed(
+    error: *const EmuellaJ2kError,
+    output: *mut u8,
+) -> EmuellaJ2kStatus {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: The caller guarantees the matching live handle remains valid for this call;
+        // null and alignment are checked.
+        let error = unsafe { handle_ref::<EmuellaJ2kError, ErrorState>(error, "error") }?;
+        // SAFETY: The export contract supplies exclusive, disjoint output storage for this
+        // value.
+        unsafe {
+            checked_write(
+                output,
+                u8::from(error.allocation_failed),
+                "allocation_failed_output",
+            )
+        }
+    }))
+    .map_or(EMUELLA_J2K_STATUS_PANIC, |result| {
+        result.map_or_else(|failure| failure.status, |()| EMUELLA_J2K_STATUS_OK)
+    })
+}
+
 #[cfg(test)]
 std::thread_local! {
     static FORCE_DECODE_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -3043,6 +3107,24 @@ mod tests {
                 .iter()
                 .all(|(offset, _)| *offset >= payload_start)
         );
+    }
+
+    #[test]
+    fn an_empty_range_is_not_asked_of_the_callback() {
+        let (mut source, _) = fixture();
+        let descriptor = source_descriptor(&mut source);
+        // SAFETY: The source outlives this local copy of its description.
+        let callback = unsafe { callback_source(&descriptor) }
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        for offset in [0, callback.length] {
+            callback.read_exact_at(offset, &mut []).unwrap();
+        }
+        assert!(
+            callback
+                .read_exact_at(callback.length + 1, &mut [])
+                .is_err()
+        );
+        assert!(source.reads.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -4240,6 +4322,79 @@ unsafe { decoder(&mut source) };
         });
         assert_eq!(failure.status, EMUELLA_J2K_STATUS_RESOURCE_LIMIT);
         assert!(failure.message.contains("max_output_samples"));
+    }
+
+    /// The status, feature and mark of storage in an error handle.
+    fn seen(failure: &AbiFailure) -> (EmuellaJ2kStatus, u8, u8) {
+        let (mut feature, mut allocation_failed) = (0xee, 0xee);
+        let error = Box::into_raw(make_error(failure)).cast::<EmuellaJ2kError>();
+        // SAFETY: The handle is live until it is destroyed once; the rest is local storage.
+        unsafe {
+            let status = emuella_j2k_error_status(error);
+            for status in [
+                emuella_j2k_error_unsupported_feature(error, &mut feature),
+                emuella_j2k_error_allocation_failed(error, &mut allocation_failed),
+            ] {
+                assert_eq!(status, EMUELLA_J2K_STATUS_OK);
+            }
+            emuella_j2k_error_destroy(error);
+            (status, feature, allocation_failed)
+        }
+    }
+
+    #[test]
+    fn a_list_that_no_storage_holds_is_told_from_a_limit() {
+        assert!(encode::list_of::<u64>(3, "a list").is_ok_and(|list| list.capacity() >= 3));
+        let failure = encode::list_of::<u64>(usize::MAX / 8, "a list").unwrap_err();
+        assert_eq!(failure.status, EMUELLA_J2K_STATUS_RESOURCE_LIMIT);
+        assert_eq!(failure.feature, ALLOCATION_FAILED);
+    }
+
+    #[test]
+    fn storage_is_marked_apart_from_a_limit_an_overflow_and_damage() {
+        let limited = J2kError::LimitExceeded {
+            limit: "max_output_samples",
+            requested: 4,
+            maximum: 3,
+        };
+        let invalid = |message: &str| J2kError::InvalidInput {
+            offset: None,
+            message: message.into(),
+        };
+        let unsupported = J2kError::Unsupported {
+            feature: UnsupportedFeature::ColorModel,
+            detail: "a profile".into(),
+        };
+        for (error, expected) in [
+            (
+                J2kError::AllocationFailed { bytes: Some(9) },
+                (EMUELLA_J2K_STATUS_RESOURCE_LIMIT, 0, 1),
+            ),
+            (limited, (EMUELLA_J2K_STATUS_RESOURCE_LIMIT, 0, 0)),
+            (
+                invalid("codestream size overflowed parser limits"),
+                (EMUELLA_J2K_STATUS_INVALID_INPUT, 0, 0),
+            ),
+            (
+                invalid("a damaged box"),
+                (EMUELLA_J2K_STATUS_INVALID_INPUT, 0, 0),
+            ),
+            (
+                unsupported,
+                (
+                    EMUELLA_J2K_STATUS_UNSUPPORTED,
+                    EMUELLA_J2K_FEATURE_COLOR_MODEL,
+                    0,
+                ),
+            ),
+        ] {
+            assert_eq!(seen(&AbiFailure::from(error)), expected);
+        }
+        let own = AbiFailure::allocation("no storage");
+        assert_eq!(seen(&own), (EMUELLA_J2K_STATUS_RESOURCE_LIMIT, 0, 1));
+        // No feature that the facade can name has the value of the mark.
+        const { assert!(ALLOCATION_FAILED > EMUELLA_J2K_FEATURE_INCREMENTAL_INPUT) };
+        assert_ne!(ALLOCATION_FAILED, EMUELLA_J2K_FEATURE_OTHER);
     }
 
     include!("../tests/native/general_fixtures.rs");
@@ -5637,6 +5792,10 @@ unsafe { decoder(&mut source) };
             );
             assert_eq!(
                 emuella_j2k_error_unsupported_feature(ptr::null(), &mut byte),
+                EMUELLA_J2K_STATUS_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                emuella_j2k_error_allocation_failed(ptr::null(), &mut byte),
                 EMUELLA_J2K_STATUS_INVALID_ARGUMENT
             );
             emuella_j2k_container_decoder_destroy(ptr::null_mut());

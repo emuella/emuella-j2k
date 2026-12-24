@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+
+use crate::dict::copied;
 
 /// The most bytes that one call of a file object's `write` gets, which are
 /// copied for it.
@@ -187,7 +188,7 @@ fn write_object(object: &Bound<'_, PyAny>, bytes: &[u8]) -> PyResult<()> {
     let mut rest = bytes;
     while !rest.is_empty() {
         let piece = &rest[..rest.len().min(PIECE_BYTES)];
-        let taken = object.call_method1("write", (PyBytes::new(py, piece),))?;
+        let taken = object.call_method1("write", (copied(py, piece)?,))?;
         let taken: usize = taken.extract().map_err(|_| {
             PyTypeError::new_err("write() must return the number of bytes that it wrote")
         })?;

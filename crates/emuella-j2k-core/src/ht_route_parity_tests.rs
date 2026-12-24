@@ -530,7 +530,7 @@ fn admitted(input: &[u8], metadata: &Metadata) -> GeneralPart1Inspection {
         .unwrap()
         .unwrap();
     let parsed = codestream::parse(codestream_bytes).unwrap();
-    match admit_general_part1_codestream(codestream_bytes, &parsed) {
+    match admit_general_part1_codestream(codestream_bytes, &parsed).unwrap() {
         Some(admission) => GeneralPart1Inspection::Admitted(Box::new((parsed, admission))),
         None => GeneralPart1Inspection::Refused,
     }

@@ -166,7 +166,7 @@ pub fn plan_window_synthesis(
     let mut descending = Vec::new();
     descending
         .try_reserve_exact(usize::from(decomposition_levels))
-        .map_err(|_| TransformError::SizeOverflow)?;
+        .map_err(|_| TransformError::allocation_failed())?;
     for resolution in (1..=decomposition_levels).rev() {
         let (level_width, level_height) =
             resolution_dimensions(width, height, decomposition_levels, resolution)?;
@@ -334,7 +334,7 @@ impl<T: Copy + Default> WindowCoefficientPlane<T> {
         let mut levels = Vec::new();
         levels
             .try_reserve_exact(plan.levels.len())
-            .map_err(|_| TransformError::SizeOverflow)?;
+            .map_err(|_| TransformError::allocation_failed())?;
         for level in &plan.levels {
             levels.push(WindowLevelCoefficients {
                 resolution: level.resolution,
@@ -357,7 +357,7 @@ impl<T: Copy + Default> WindowCoefficientPlane<T> {
         if self.levels.capacity() < plan.levels.len() {
             self.levels
                 .try_reserve_exact(plan.levels.len() - self.levels.len())
-                .map_err(|_| TransformError::SizeOverflow)?;
+                .map_err(|_| TransformError::allocation_failed())?;
         }
         for (index, planned) in plan.levels.iter().enumerate() {
             if let Some(level) = self.levels.get_mut(index) {
@@ -731,7 +731,7 @@ fn reserve_to<T>(values: &mut Vec<T>, capacity: usize) -> Result<(), TransformEr
     if values.capacity() < capacity {
         values
             .try_reserve_exact(capacity - values.len())
-            .map_err(|_| TransformError::SizeOverflow)?;
+            .map_err(|_| TransformError::allocation_failed())?;
     }
     Ok(())
 }
@@ -743,7 +743,7 @@ fn resize_fallibly<T: Copy + Default>(
     if values.len() < len {
         values
             .try_reserve_exact(len - values.len())
-            .map_err(|_| TransformError::SizeOverflow)?;
+            .map_err(|_| TransformError::allocation_failed())?;
     }
     values.resize(len, T::default());
     Ok(())

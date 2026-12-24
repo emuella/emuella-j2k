@@ -25,6 +25,7 @@ use emuella_j2k_core::{
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
+use crate::dict::copied;
 use crate::general::codec_error;
 use file::FileOptions;
 use parameters::{
@@ -210,7 +211,7 @@ impl Encoder {
     ) -> PyResult<Bound<'py, PyBytes>> {
         self.check(py, picture, false)?;
         let bytes = self.on_copies(py, picture, cancel, code)?;
-        Ok(PyBytes::new(py, &bytes))
+        copied(py, &bytes)
     }
 
     /// Call `code` with a copy of an image's samples, the way to encode it and

@@ -197,7 +197,8 @@ await run({
           assertWorkingBytes(Number(actual), Number(native), name);
         }
         assert.equal(error.message.replace(needs, ""), message.replace(needs, ""), name);
-        assert.deepEqual({ ...error }, { name: exception, ...attributes }, name);
+        const limit = exception === "ResourceLimitError" ? { allocationFailed: false } : {};
+        assert.deepEqual({ ...error }, { name: exception, ...limit, ...attributes }, name);
         counts.refusals += 1;
       }
     }
@@ -572,6 +573,38 @@ await run({
     assertThrows(() => codec.wrapCodestream(expected, jp2), "InvalidInputError");
   },
 
+  "a JPH file has colour code points"() {
+    const expected = fixture("code-points.jph");
+    const { width, height, planes } = withDecoder(codec, expected, (decoder) => decoder.decode());
+    const image = { width, height, components: planes };
+    const options = { coding: { blockCoder: "high_throughput" } };
+    const color = { kind: "parameterized", primaries: 12, transfer: 4, matrix: 6 };
+    assert.deepEqual(codec.encodeFile(image, { format: "jph", color }, options), expected);
+    const wrapped = codec.encode(image, options);
+    assert.deepEqual(codec.wrapCodestream(wrapped, { format: "jph", color }), expected);
+    const full = codec.wrapCodestream(wrapped, { format: "jph", color: { ...color, fullRange: true } });
+    assert.notDeepEqual(full, expected);
+    // A JP2 file has no place for them.
+    invalid(() => codec.encodeFile(image, { color }));
+    for (const given of [
+      { matrix: undefined },
+      { matrix: 65536 },
+      { transfer: -1 },
+      { primaries: "bt709" },
+      { fullRange: 1 },
+      { profile: new Uint8Array(3) },
+    ]) {
+      const wrong = { ...color, ...given };
+      invalid(() => codec.wrapCodestream(wrapped, { format: "jph", color: wrong }));
+    }
+    invalid(() =>
+      codec.wrapCodestream(wrapped, {
+        format: "jph",
+        color: { kind: "any_icc", profile: new Uint8Array(3), matrix: 1 },
+      }),
+    );
+  },
+
   "an exception of the caller's passes through and leaves the module working"() {
     const own = new Error("the caller's own");
     const fail = {
@@ -595,6 +628,12 @@ await run({
       () => codec.encodeFile(grey, { ...jp2, metadata: [failing] }),
       () => codec.encodeRequirements(grey, failing),
       () => codec.wrapCodestream(samples, jp2),
+      () => codec.encode(grey, { part2: failing }),
+      () => codec.encode(grey, { part2: { components: [getter("kernel")] } }),
+      () => codec.encode(grey, { part2: { componentStages: [new Proxy([], fail)] } }),
+      () => codec.subBandGains(failing),
+      () => codec.componentDepths(failing),
+      () => codec.decorrelation(grey, new Proxy([], fail), 1),
       () => codec.profileLimits(failing),
     ]) {
       const error = thrown(call);

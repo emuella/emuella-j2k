@@ -1319,7 +1319,8 @@ either is right, so the encoder is checked in layers.
   counts, transforms and coders.
 - **Fuzzing.** `general_encode_round_trip` in the codestream crate's fuzz
   workspace takes an image, its regions of interest, coding, markers, threads
-  and limits from its input. An encode may refuse them as invalid, but not fail otherwise; what it
+  and limits from its input, or a frame of a cinema profile, whole or with one
+  constraint broken. An encode may refuse them as invalid, but not fail otherwise; what it
   writes must be the same on one thread and on several, and decode, to the input
   samples where nothing is quantised or left out. A limit may only refuse the
   encode, and that on output exactly when the codestream is longer. Each prefix

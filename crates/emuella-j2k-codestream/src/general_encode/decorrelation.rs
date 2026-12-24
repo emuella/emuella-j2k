@@ -84,6 +84,11 @@ pub fn decorrelation(
 ) -> Result<GeneralEncodeDecorrelation> {
     let execution = Execution::new(control)?;
     let options = GeneralEncodeOptions::default();
+    // A DC offset would move the means, and the samples beyond 27 bits.
+    let part2 = &GeneralEncodePart2 {
+        dc_offsets: None,
+        ..*part2
+    };
     let grid = check_grid(image, &options)?;
     if components.is_empty() {
         return Err(invalid("components", "there must be a component"));

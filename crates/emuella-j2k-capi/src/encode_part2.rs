@@ -418,17 +418,16 @@ impl DecompositionInput<'_> {
 }
 
 fn splits(raw: &[u8], name: &'static str) -> Result<Vec<GeneralEncodeSplit>, AbiFailure> {
-    raw.iter()
-        .map(|split| {
-            Ok(match *split {
-                EMUELLA_J2K_SPLIT_NONE => GeneralEncodeSplit::None,
-                EMUELLA_J2K_SPLIT_BOTH => GeneralEncodeSplit::Both,
-                EMUELLA_J2K_SPLIT_HORIZONTAL => GeneralEncodeSplit::Horizontal,
-                EMUELLA_J2K_SPLIT_VERTICAL => GeneralEncodeSplit::Vertical,
-                _ => return Err(unknown(name)),
-            })
+    let splits = raw.iter().map(|split| {
+        Ok(match *split {
+            EMUELLA_J2K_SPLIT_NONE => GeneralEncodeSplit::None,
+            EMUELLA_J2K_SPLIT_BOTH => GeneralEncodeSplit::Both,
+            EMUELLA_J2K_SPLIT_HORIZONTAL => GeneralEncodeSplit::Horizontal,
+            EMUELLA_J2K_SPLIT_VERTICAL => GeneralEncodeSplit::Vertical,
+            _ => return Err(unknown(name)),
         })
-        .collect()
+    });
+    listed(splits, name)
 }
 
 /// # Safety
@@ -493,7 +492,7 @@ unsafe fn read_kernel<'call>(
             require(raw.scale == 0.0, || {
                 "a reversible kernel has no scale".into()
             })?;
-            let mut given = Vec::with_capacity(steps.len());
+            let mut given = list_of(steps.len(), "kernel steps")?;
             for step in steps {
                 require(step.reals.is_null(), || {
                     "a step of a reversible kernel has no reals".into()
@@ -510,7 +509,7 @@ unsafe fn read_kernel<'call>(
             Ok(KernelInput::Reversible(starts_odd, given))
         }
         EMUELLA_J2K_KERNEL_IRREVERSIBLE => {
-            let mut given = Vec::with_capacity(steps.len());
+            let mut given = list_of(steps.len(), "kernel steps")?;
             for step in steps {
                 let plain = step.integers.is_null() && (step.residue, step.exponent) == (0, 0);
                 require(plain, || {
@@ -690,16 +689,13 @@ impl Part2Input<'_> {
         &self,
         operation: impl FnOnce(&GeneralEncodePart2<'_>) -> Result<R, AbiFailure>,
     ) -> Result<R, AbiFailure> {
-        let components: Vec<_> = self
-            .components
-            .iter()
-            .map(Part2ComponentInput::component)
-            .collect();
-        let stages: Vec<_> = self
+        let components = self.components.iter().map(|raw| Ok(raw.component()));
+        let components = listed(components, "Part 2 components")?;
+        let stages = self
             .stages
             .iter()
-            .map(|collections| GeneralEncodeComponentStage::new(collections))
-            .collect();
+            .map(|collections| Ok(GeneralEncodeComponentStage::new(collections)));
+        let stages = listed(stages, "component_stages")?;
         let mut part2 = GeneralEncodePart2::default()
             .with_components(&components)
             .with_component_stages(&stages);
@@ -733,7 +729,7 @@ pub(crate) unsafe fn read_part2<'call>(
             "Part 2 components",
         )
     }?;
-    let mut components = Vec::with_capacity(given.len());
+    let mut components = list_of(given.len(), "Part 2 components")?;
     for component in &given {
         // SAFETY: The caller supplies what the component names.
         components.push(unsafe { read_component(call, component) }?);
@@ -750,7 +746,7 @@ pub(crate) unsafe fn read_part2<'call>(
     // Stages may name one array, so the caller's memory does not bound the
     // collections. This count does.
     let mut room = EMUELLA_J2K_ENCODE_MAX_COLLECTIONS;
-    let mut stages = Vec::with_capacity(given.len());
+    let mut stages = list_of(given.len(), "component_stages")?;
     for stage in given {
         require(stage.reserved_word == 0, || {
             "component stage reserved field must be zero".into()
@@ -765,7 +761,7 @@ pub(crate) unsafe fn read_part2<'call>(
             )
         }?;
         room -= stage.collection_count;
-        let mut collections = Vec::with_capacity(given.len());
+        let mut collections = list_of(given.len(), "collections")?;
         for collection in given {
             // SAFETY: The caller supplies what the collection names.
             collections.push(unsafe { read_collection(call, collection) }?);
@@ -940,9 +936,10 @@ pub unsafe extern "C" fn emuella_j2k_encode_sub_band_gains(
 /// `components` are `component_count` indices, at most 256, of components that
 /// share their sampling, each once. The `kept` decorrelated ones of most
 /// variance are kept. The samples count as `part2` makes them, after any point
-/// transform, and all of them are read. A null `part2` uses no extension. The
-/// limits of `control` hold as in an encode, and `cancel` stops it as it stops
-/// `emuella_j2k_encode_cancellable`. Either may be null.
+/// transform, and all of them are read. The other extensions of `part2` have no
+/// effect, and a null `part2` uses none. The limits of `control` hold as in an
+/// encode, and `cancel` stops it as it stops `emuella_j2k_encode_cancellable`.
+/// Either may be null.
 ///
 /// `array` takes `array_count` numbers, which is `component_count` times `kept`:
 /// a row for each of `components` of a number for each kept one. `offsets` takes

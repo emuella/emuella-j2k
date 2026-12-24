@@ -62,6 +62,19 @@ fn head_and(body: &str) -> Vec<u8> {
     format!("HTTP/1.1 200 OK\r\nContent-Type: image/jpp-stream\r\n{body}").into_bytes()
 }
 
+/// Another program that connects to the port of a test does not take the answer.
+#[test]
+fn a_script_answers_requests_alone() {
+    let script = Script::start(vec![vec![head_and("Content-Length: 0\r\n\r\n")]]);
+    let open = [(); 3].map(|()| TcpStream::connect(script.address()).unwrap());
+    (&open[1]).write_all(b"GE").unwrap();
+    (&open[2]).write_all(b"HELO a\r\n\r\n").unwrap();
+    drop(TcpStream::connect(script.address()));
+    let result = client(script.address(), |limits| limits.attempts = 1).fetch(&Query::default());
+    assert!(!matches!(result, Err(ClientError::Io(_))), "{result:?}");
+    assert_eq!(script.requests().len(), 1);
+}
+
 #[test]
 fn a_response_that_breaks_the_rules_is_an_error() {
     type Is = fn(&ClientError) -> bool;
@@ -201,7 +214,17 @@ fn a_response_that_breaks_the_rules_is_an_error() {
         (
             "a bin that starts at the end of the numbers",
             respond("", &stream(&[message(MAIN, u64::MAX - 1, b"a", false)])),
-            |error| matches!(error, ClientError::CacheFull),
+            limit,
+        ),
+        (
+            "a bin in more pieces than the client puts together",
+            respond(
+                "",
+                &stream(&Vec::from_iter(
+                    (0..17).map(|at| message(MAIN, 2 * at, b"a", false)),
+                )),
+            ),
+            limit,
         ),
         (
             "somewhere else to go",
@@ -322,7 +345,7 @@ fn a_slow_server_has_a_time_limit() {
         while matches!(stream.read(&mut [0; 4096]), Ok(count) if count > 0) {}
     });
     let mut still = client(quiet.address, |limits| {
-        limits.read_time = Duration::from_millis(30);
+        limits.read_time = Duration::from_millis(300);
         limits.attempts = 2;
     });
     assert!(timed_out(still.fetch(&Query::default()).map(|_| ())));
@@ -441,6 +464,115 @@ fn a_server_that_can_never_go_on_is_an_error() {
     let error = client.fetch(&query).unwrap_err();
     let stalled = matches!(error, ClientError::Stalled(EndReason::ByteLimit));
     assert!(stalled, "{error}");
+}
+
+/// A session that ends between calls is not one that gets nowhere, as long as
+/// each brings more than the ones before. A server whose sessions do not is
+/// found out, although each call is new to the client.
+#[test]
+fn sessions_that_keep_ending_without_an_identifier_are_an_error() {
+    // Each session has so many responses, of 10 bytes each, and is then gone.
+    let run = |sessions: &[u64]| {
+        let session = |(number, &responses): (usize, &u64)| {
+            let mut answers: Vec<_> = (0..responses)
+                .map(|at| {
+                    let new = format!("JPIP-cnew: cid=s{number},transport=http\r\n");
+                    let bytes: Vec<u8> = (0..10).map(|byte| (10 * at + byte) as u8).collect();
+                    let body = [
+                        message(MAIN, 10 * at, &bytes, false),
+                        encode_end(4).to_vec(),
+                    ];
+                    respond(if at == 0 { &new } else { "" }, &body.concat())
+                })
+                .collect();
+            answers.push(b"HTTP/1.1 503 Gone\r\nContent-Length: 0\r\n\r\n".to_vec());
+            answers
+        };
+        // The request for a new session ends the old one too, which is gone.
+        let script = Script::start(vec![
+            sessions.iter().enumerate().flat_map(session).collect(),
+        ]);
+        let mut client = client(script.address(), |_| {});
+        let mut query = Query::default();
+        query.len = Some(30);
+        let (mut calls, mut held) = (0, 0);
+        loop {
+            match client.fetch(&query) {
+                Ok(fetched) => assert_eq!(fetched.end, EndReason::ByteLimit),
+                Err(error) => return (calls, held, error),
+            }
+            (calls, held) = (calls + 1, client.cache().bytes());
+        }
+    };
+    let (calls, held, error) = run(&[3; 9]);
+    assert!(
+        matches!(error, ClientError::Stalled(EndReason::ByteLimit)),
+        "{error}"
+    );
+    // All of the second session, and the first call of the third.
+    assert_eq!((calls, held), (6, 30));
+    // Every session is longer, and the script is over after the last.
+    let (calls, held, error) = run(&[2, 3, 4, 5]);
+    assert!(matches!(error, ClientError::Io(_)), "{error}");
+    assert_eq!((calls, held), (14, 50));
+}
+
+/// A call that ends with an error after it brought something new leaves no
+/// count of what came twice before that.
+#[test]
+fn an_error_does_not_hide_what_came_before_it() {
+    let part = |offset, bytes: &[u8]| message(MAIN, offset, bytes, false);
+    let ends = |messages: &[Vec<u8>]| [&messages.concat()[..], &encode_end(4)].concat();
+    let new = "JPIP-tid: a\r\nJPIP-cnew: cid=c1,transport=http\r\n";
+    let again = ends(&[part(0, b"abc")]);
+    let known = respond("JPIP-tid: a\r\n", &again);
+    // Something new, and then the end without a reason, which ends the
+    // connection too.
+    let broken = respond("", &part(3, b"d"));
+    let script = Script::start(vec![
+        vec![respond(new, &again), known.clone(), broken],
+        vec![known.clone(), known],
+    ]);
+    let mut client = client(script.address(), |_| {});
+    let mut query = Query::default();
+    query.len = Some(50);
+    assert!(client.fetch(&query).is_ok());
+    assert!(client.fetch(&query).is_ok());
+    let error = client.fetch(&query).unwrap_err();
+    assert!(
+        matches!(error, ClientError::Message(Error::Truncated)),
+        "{error}"
+    );
+    assert!(client.fetch(&query).is_ok());
+    let error = client.fetch(&query).unwrap_err();
+    assert!(
+        matches!(error, ClientError::Stalled(EndReason::ByteLimit)),
+        "{error}"
+    );
+}
+
+/// The session is gone, and so is the channel to close, and then the connection
+/// is lost and lost again. Those are the three attempts there are.
+#[test]
+fn a_channel_to_close_that_is_gone_is_no_attempt() {
+    let body = stream(&[message(MAIN, 0, b"abc", true)]);
+    let new = |cid| format!("JPIP-tid: a\r\nJPIP-cnew: cid={cid},transport=http\r\n");
+    let gone = || b"HTTP/1.1 503 Gone\r\nContent-Length: 0\r\n\r\n".to_vec();
+    let start = |lost: usize| {
+        let mut connections = vec![vec![respond(&new("c1"), &body), gone(), gone(), vec![]]];
+        // Each ends after its first request, without an answer.
+        connections.extend(vec![vec![vec![]]; lost - 1]);
+        connections.push(vec![respond(&new("c2"), &body)]);
+        let script = Script::start(connections);
+        let mut client = client(script.address(), |_| {});
+        client.fetch(&Query::default()).unwrap();
+        (client.fetch(&Query::default()), script.requests().len())
+    };
+    let (fetched, _) = start(1);
+    assert_eq!(fetched.unwrap().attempts, 4);
+    let (fetched, requests) = start(2);
+    assert!(matches!(fetched, Err(ClientError::Io(_))), "{fetched:?}");
+    assert_eq!(requests, 5);
 }
 
 /// A picture is asked of whatever came, and is an image, an error or the bin

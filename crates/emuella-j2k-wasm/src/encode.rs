@@ -10,20 +10,23 @@
 mod file;
 mod movie;
 mod parameters;
+mod part2;
 mod samples;
 
 use emuella_j2k::{
     GeneralEncodeControl, GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions,
     GeneralEncodeRequirements, J2kError, encode_general_file, encode_general_with,
-    general_encode_requirements,
+    general_encode_component_depths, general_encode_decorrelation, general_encode_requirements,
 };
 use wasm_bindgen::prelude::*;
 
-use crate::description::object;
-use crate::errors::{codec, number};
+use crate::description::{list, object};
+use crate::errors::{codec, invalid, number};
+use crate::fields::narrow;
 use crate::{guard, input, output};
 use file::File;
 use parameters::Encoding;
+use part2::{Decomposition, Room};
 use samples::Picture;
 
 /// Encode an image as a raw J2K or HTJ2K codestream.
@@ -87,6 +90,80 @@ pub fn encode_requirements(
     })
 }
 
+/// The base-2 logarithm of the gain of each sub-band that a decomposition
+/// makes, in the order of the codestream.
+#[wasm_bindgen(js_name = subBandGains, unchecked_return_type = "number[]")]
+pub fn sub_band_gains(
+    #[wasm_bindgen(unchecked_param_type = "Decomposition")] decomposition: JsValue,
+) -> Result<JsValue, JsValue> {
+    guard::check()?;
+    let decomposition = Decomposition::read(&Room::new(), "decomposition", &decomposition)?;
+    guard::run(|| {
+        let gains = decomposition.describe().sub_band_gains();
+        let gains = gains.ok_or_else(|| invalid("an encode refuses this decomposition"))?;
+        numbers(&gains)
+    })
+}
+
+/// The bits of each component that the codestream of an image has, which its
+/// quantisation goes by. No sample is read.
+#[wasm_bindgen(js_name = componentDepths, unchecked_return_type = "number[]")]
+pub fn component_depths(
+    #[wasm_bindgen(unchecked_param_type = "EncodeImage")] image: JsValue,
+    #[wasm_bindgen(unchecked_optional_param_type = "EncodeOptions | null")] options: JsValue,
+) -> Result<JsValue, JsValue> {
+    guard::check()?;
+    let picture = Picture::read(&image)?;
+    let encoding = Encoding::read(&options)?;
+    guard::run(|| {
+        let depths = encoding.describe(&picture, None, |image, _, markers| {
+            general_encode_component_depths(image, &markers.part2)
+        });
+        numbers(&depths?.map_err(codec)?)
+    })
+}
+
+/// The array and offsets, for a collection of a component stage, that give
+/// `components` of an image back from the `kept` components that hold most of
+/// what varies in them.
+#[wasm_bindgen(unchecked_return_type = "Decorrelation")]
+pub fn decorrelation(
+    #[wasm_bindgen(unchecked_param_type = "EncodeImage")] image: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Integer[]")] components: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "Integer")] kept: JsValue,
+    #[wasm_bindgen(unchecked_optional_param_type = "EncodeOptions | null")] options: JsValue,
+) -> Result<JsValue, JsValue> {
+    guard::check()?;
+    let picture = Picture::read(&image)?;
+    let components = part2::indices(&Room::new(), "components", &components)?;
+    let kept: u32 = narrow("kept", &kept)?;
+    let encoding = Encoding::read(&options)?;
+    let copies = picture.copies()?;
+    guard::run(|| {
+        picture.check_spare_bytes(&copies).map_err(codec)?;
+        let found = encoding.describe(&picture, Some(&copies), |image, _, markers| {
+            let (part2, control) = (&markers.part2, &encoding.control);
+            general_encode_decorrelation(image, part2, &components, kept as usize, control)
+        });
+        let found = found?.map_err(codec)?;
+        let floats = |values: &[f32]| {
+            Ok::<_, JsValue>(object(&[
+                ("kind", "float_32".into()),
+                ("values", numbers(values)?),
+            ]))
+        };
+        Ok(object(&[
+            ("array", floats(&found.array)?),
+            ("offsets", floats(&found.offsets)?),
+            ("variances", numbers(&found.variances)?),
+        ]))
+    })
+}
+
+fn numbers<T: Copy + Into<f64>>(values: &[T]) -> Result<JsValue, JsValue> {
+    list(values, |one| Ok(JsValue::from_f64((*one).into())))
+}
+
 /// Wrap a complete raw codestream in a JP2 or JPH file, its bytes unchanged.
 #[wasm_bindgen(js_name = wrapCodestream, unchecked_return_type = "Uint8Array<ArrayBuffer>")]
 pub fn wrap_codestream(
@@ -132,7 +209,7 @@ fn requirements(
     encoding: &Encoding,
 ) -> Result<GeneralEncodeRequirements, JsValue> {
     encoding
-        .describe(picture, None, general_encode_requirements)
+        .describe(picture, None, general_encode_requirements)?
         .map_err(codec)
 }
 
@@ -167,7 +244,7 @@ fn coded(
         picture.check_spare_bytes(&copies).map_err(codec)?;
         let bytes = encoding.describe(picture, Some(&copies), |image, options, markers| {
             code(image, options, markers, control)
-        })?;
+        })??;
         present(&bytes)
     })
 }

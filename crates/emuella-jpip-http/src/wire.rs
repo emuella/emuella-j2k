@@ -91,7 +91,7 @@ pub(crate) struct Head {
 
 impl Head {
     /// Read a head, up to and with the empty line.
-    fn parse(bytes: &[u8], most_headers: usize) -> Result<Self, &'static str> {
+    pub fn parse(bytes: &[u8], most_headers: usize) -> Result<Self, &'static str> {
         let text = std::str::from_utf8(bytes).map_err(|_| "a head that is not text")?;
         let text = text.strip_suffix("\r\n\r\n").unwrap_or(text);
         // A line break of any other form is a control character of its line.

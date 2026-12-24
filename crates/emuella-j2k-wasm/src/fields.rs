@@ -10,7 +10,7 @@ use std::fmt::Display;
 use js_sys::{Array, JsString, Number, Reflect};
 use wasm_bindgen::prelude::*;
 
-use crate::errors::{invalid, invalid_quoting, resource_limit};
+use crate::errors::{allocation_failed, invalid, invalid_quoting};
 
 // These run the caller's code when they are given a proxy, so they must catch:
 // an exception that crosses Rust frames leaves a decoder borrowed for ever.
@@ -232,8 +232,20 @@ pub(crate) fn reserve<T>(items: &mut Vec<T>, count: usize) -> Result<(), JsValue
     items.try_reserve_exact(count).map_err(no_memory)
 }
 
+/// The `items` in a list of their own, or a refusal when there is no room for it.
+pub(crate) fn listed<T>(
+    items: impl ExactSizeIterator<Item = Result<T, JsValue>>,
+) -> Result<Vec<T>, JsValue> {
+    let mut list = Vec::new();
+    reserve(&mut list, items.len())?;
+    for item in items {
+        list.push(item?);
+    }
+    Ok(list)
+}
+
 fn no_memory(_: TryReserveError) -> JsValue {
-    resource_limit("the module has no memory for a copy of the options")
+    allocation_failed("the module has no memory for a copy of the options")
 }
 
 /// Match a string without copying it into the module's memory.
@@ -292,6 +304,14 @@ pub(crate) fn narrow_signed<T: TryFrom<i64>>(
         safe_integer(value).ok_or_else(refused)?
     };
     T::try_from(integer).map_err(|_| refused())
+}
+
+/// Take a number, a fraction or not. One without an end, or none at all, is for
+/// the facade to refuse by the parameter's name.
+pub(crate) fn real(path: impl Display, value: &JsValue) -> Result<f64, JsValue> {
+    value
+        .as_f64()
+        .ok_or_else(|| invalid(&format!("{path} must be a number")))
 }
 
 fn safe_integer(value: &JsValue) -> Option<i64> {

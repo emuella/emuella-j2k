@@ -1686,6 +1686,8 @@ pub emuella_j2k::J2kError::LayerTargetTooHigh::target: u32
 emuella_j2k::J2kError::InternalInvariant
 pub emuella_j2k::J2kError::InternalInvariant::message: alloc::string::String
 emuella_j2k::J2kError::Cancelled
+emuella_j2k::J2kError::AllocationFailed
+pub emuella_j2k::J2kError::AllocationFailed::bytes: core::option::Option<u64>
 impl core::clone::Clone for emuella_j2k::J2kError
 impl core::cmp::Eq for emuella_j2k::J2kError
 impl core::cmp::PartialEq for emuella_j2k::J2kError

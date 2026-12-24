@@ -155,7 +155,11 @@ fn derived_steps_follow_the_level() {
     }
     // With a decomposition of its own a sub-band takes what QCD would give.
     let decomposition = structure(&[1, 1, 1], Some((&[2, 1], &[1, 0, 1]))).unwrap();
-    let whole = decomposition.derived_exponents(10).unwrap();
+    let whole = decomposition
+        .bands()
+        .iter()
+        .map(decomposition.derived_exponents(10).unwrap())
+        .collect::<Vec<_>>();
     let mut at = 0;
     for level in 0..=3 {
         let (first, bands) = decomposition.bands_of(level);

@@ -165,7 +165,6 @@
     "container_request(request)",
     "copy_whole(destination, capacity, &state.entry(index)?.data)",
     "copy_whole(destination, capacity, &state.entry(index)?.ids)",
-    "crate::index_limits(index_limits)",
     "destroy_handle::<EmuellaJ2kFileMetadata, FileMetadataState>(metadata)",
     "handle_ref::<EmuellaJ2kContainerDecoder, ContainerDecoderState>( decoder, \"container_decoder\", )",
     "handle_ref::<EmuellaJ2kContainerDecoder, ContainerDecoderState>( decoder, \"container_decoder\", )",
@@ -180,7 +179,8 @@
     "read_file_metadata_handle(metadata, error_output, read)",
     "read_file_metadata_handle(metadata, error_output, read)",
     "self::box_limits(box_limits)",
-    "stop_flag(cancel)"
+    "stop_flag(cancel)",
+    "super::index_limits(index_limits)"
   ],
   "src/jpx.rs": [
     "boundary(error_output, ptr::null(), operation)",
@@ -388,6 +388,7 @@
     "checked_write( output, Box::into_raw(inspection).cast::<EmuellaJ2kInspection>(), \"inspection_output\", )",
     "checked_write( output, Box::into_raw(workspace).cast::<EmuellaJ2kWorkspace>(), \"workspace_output\", )",
     "checked_write( output, color_model(image.image.info.color_model), \"color_model_output\", )",
+    "checked_write( output, u8::from(error.allocation_failed), \"allocation_failed_output\", )",
     "checked_write(output, component_info(component)?, \"component_info_output\")",
     "checked_write(output, component_info(component)?, \"component_info_output\")",
     "checked_write(output, error.feature, \"feature_output\")",
@@ -430,6 +431,7 @@
     "handle_ref::<EmuellaJ2kDecoder, DecoderState>(decoder, \"decoder\")",
     "handle_ref::<EmuellaJ2kDecoder, DecoderState>(decoder, \"decoder\")",
     "handle_ref::<EmuellaJ2kDecoder, DecoderState>(decoder, \"decoder\")",
+    "handle_ref::<EmuellaJ2kError, ErrorState>(error, \"error\")",
     "handle_ref::<EmuellaJ2kError, ErrorState>(error, \"error\")",
     "handle_ref::<EmuellaJ2kError, ErrorState>(error, \"error\")",
     "handle_ref::<EmuellaJ2kError, ErrorState>(error, \"error\")",

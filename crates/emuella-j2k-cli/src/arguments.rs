@@ -1,4 +1,4 @@
-//! Command lines of the `info`, `decode` and `encode` commands.
+//! Command lines of the commands for people and scripts.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -74,6 +74,17 @@ impl Arguments {
             .ok_or_else(|| format!("{name} needs a value"))?
             .into_string()
             .map_err(|_| format!("the value of {name} must be valid UTF-8"))
+    }
+
+    /// As [`Self::value`], for a path, which need not be UTF-8 on its own.
+    pub(crate) fn path(&mut self, name: &str) -> Result<PathBuf, String> {
+        if let Some((_, value)) = self.attached.take() {
+            return Ok(value.into());
+        }
+        let value = self.remaining.pop_front();
+        value
+            .map(PathBuf::from)
+            .ok_or_else(|| format!("{name} needs a value"))
     }
 
     pub(crate) fn number<T: FromStr>(&mut self, name: &str) -> Result<T, String> {

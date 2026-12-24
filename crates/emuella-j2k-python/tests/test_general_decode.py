@@ -23,6 +23,7 @@ EXCEPTIONS = (
     "UnsupportedError",
     "SourceError",
     "ResourceLimitError",
+    "AllocationFailedError",
     "InternalError",
 )
 
