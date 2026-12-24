@@ -95,6 +95,10 @@ that Part 1 does not admit, when a caller asks for
 `restricted_icc` module still renders the profiles that JP2 allows, with the
 same power and sRGB encoding functions.
 
+The dependency-free [`emuella-jpip`](../crates/emuella-jpip/README.md) crate owns
+the protocol of [JPIP](jpip.md): messages, requests, sessions and cache models.
+It has no transport and does not read codestreams. No other crate uses it yet.
+
 Classic block coding in `emuella-j2k-tier1` uses a project-authored Annex C MQ
 coder and Annex D coefficient-context model. Its standards basis, design
 boundary, and qualification record are documented in

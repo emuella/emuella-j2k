@@ -1,12 +1,93 @@
 use crate::{BinKey, Error};
 use alloc::vec::Vec;
 
+/// The two forms in which the parts of an image are delivered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StreamKind {
+    /// By precinct, with tile headers.
+    Jpp,
+    /// By tile, as a run of tile-parts.
+    Jpt,
+}
+impl StreamKind {
+    /// The bin of a message, or None for a class that no text defines and a
+    /// reader passes over. A class that belongs to the other form is an error.
+    fn bin(self, class: u64, id: u64) -> Result<Option<BinKey>, Error> {
+        match (self, class) {
+            (Self::Jpp, 0 | 1) => Ok(Some(BinKey { class: 0, id })),
+            (Self::Jpp, 2) | (_, 8) => Ok(Some(BinKey { class, id })),
+            (Self::Jpt, 4 | 5) => Ok(Some(BinKey::tile(id))),
+            (_, 6) if id == 0 => Ok(Some(BinKey { class, id })),
+            (_, 0..=2 | 4..=6) => Err(Error::Malformed),
+            _ => Ok(None),
+        }
+    }
+    /// Whether messages of this form carry bins of this key.
+    pub fn carries(self, key: BinKey) -> bool {
+        self.bin(key.class, key.id) == Ok(Some(key))
+    }
+}
+
+/// Why a server ended a response.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EndReason {
+    /// The client holds all of the image that there is.
+    ImageDone,
+    /// The client holds all that belongs to its window.
+    WindowDone,
+    /// A later request took over.
+    WindowChange,
+    /// The request's `len` was reached.
+    ByteLimit,
+    /// The request's `quality` was reached.
+    QualityLimit,
+    /// The session is over, and its channels with it.
+    SessionLimit,
+    /// Some limit of the server on this one response.
+    ResponseLimit,
+    Unspecified,
+    /// A code that the text keeps for later use.
+    Reserved(u8),
+}
+impl EndReason {
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::ImageDone,
+            2 => Self::WindowDone,
+            3 => Self::WindowChange,
+            4 => Self::ByteLimit,
+            5 => Self::QualityLimit,
+            6 => Self::SessionLimit,
+            7 => Self::ResponseLimit,
+            255 => Self::Unspecified,
+            _ => Self::Reserved(code),
+        }
+    }
+    pub fn code(self) -> u8 {
+        match self {
+            Self::ImageDone => 1,
+            Self::WindowDone => 2,
+            Self::WindowChange => 3,
+            Self::ByteLimit => 4,
+            Self::QualityLimit => 5,
+            Self::SessionLimit => 6,
+            Self::ResponseLimit => 7,
+            Self::Unspecified => 255,
+            Self::Reserved(code) => code,
+        }
+    }
+}
+
 /// One delivered fragment. `final_bin` applies to the end of this fragment only.
 #[derive(Clone, Copy, Debug)]
 pub struct DataMessage<'a> {
     pub key: BinKey,
     pub offset: u64,
     pub final_bin: bool,
+    /// Given with the end of an extended message. For a precinct, the layers
+    /// that are complete with all bytes up to here. For a tile, the resolution
+    /// levels, from the highest, that are not: 0 when all are complete, and
+    /// one more than the most levels of any component when none is.
     pub auxiliary: Option<u64>,
     pub bytes: &'a [u8],
 }
@@ -36,8 +117,23 @@ pub struct Decoder {
     max_body: u64,
     ended: bool,
     failed: bool,
+    kind: Option<StreamKind>,
 }
 impl Decoder {
+    /// A reader of one form of stream. It gives tile bins as well, which `new`
+    /// passes over, and refuses a class that belongs to the other form.
+    pub fn for_stream(kind: StreamKind, max_body: u64) -> Self {
+        Self {
+            kind: Some(kind),
+            ..Self::new(max_body)
+        }
+    }
+    fn bin(&self, class: u64, id: u64) -> Result<Option<BinKey>, Error> {
+        match self.kind {
+            Some(kind) => kind.bin(class, id),
+            None => Ok(BinKey::new(class, id).ok()),
+        }
+    }
     pub fn new(max_body: u64) -> Self {
         Self {
             header: Vec::new(),
@@ -47,6 +143,7 @@ impl Decoder {
             max_body,
             ended: false,
             failed: false,
+            kind: None,
         }
     }
     pub fn push(
@@ -79,7 +176,7 @@ impl Decoder {
                 h.remaining -= amount as u64;
                 if h.reason.is_none()
                     && (h.csn == 0 || h.class == 8)
-                    && let Ok(key) = BinKey::new(h.class, h.id)
+                    && let Some(key) = self.bin(h.class, h.id)?
                 {
                     emit(Event::Data(DataMessage {
                         key,
@@ -110,6 +207,8 @@ impl Decoder {
                     }
                     h.offset.checked_add(h.remaining).ok_or(Error::Limit)?;
                     if h.reason.is_none() {
+                        // Before any of the body is taken in.
+                        self.bin(h.class, h.id)?;
                         self.class = h.class;
                         self.csn = h.csn;
                     }
@@ -255,6 +354,56 @@ fn put_vbas(value: u64, out: &mut Vec<u8>) {
         out.push(b | if i == end { 0 } else { 128 });
     }
 }
+/// Writes the headers of one response, leaving out a class that is the same as
+/// that of the message before. All bins are of codestream 0.
+#[derive(Clone, Debug)]
+pub(crate) struct HeaderWriter {
+    class: u64,
+}
+impl HeaderWriter {
+    pub fn new() -> Self {
+        Self { class: 0 }
+    }
+    /// The header, and the writer for the message after it.
+    pub fn header(
+        &self,
+        key: BinKey,
+        offset: u64,
+        length: u64,
+        final_bin: bool,
+        auxiliary: Option<u64>,
+    ) -> (Vec<u8>, Self) {
+        let class = key.class + u64::from(auxiliary.is_some());
+        let mut out = Vec::new();
+        let presence = if class == self.class { 0x20 } else { 0x40 };
+        put_bin_id(presence, final_bin, key.id, &mut out);
+        if class != self.class {
+            put_vbas(class, &mut out);
+        }
+        put_vbas(offset, &mut out);
+        put_vbas(length, &mut out);
+        if let Some(auxiliary) = auxiliary {
+            put_vbas(auxiliary, &mut out);
+        }
+        (out, Self { class })
+    }
+}
+/// Four bits of the identifier go in the first byte, after the flags.
+fn put_bin_id(presence: u8, final_bin: bool, id: u64, out: &mut Vec<u8>) {
+    let mut trailing = [0u8; 9];
+    let mut at = trailing.len();
+    let mut id = id;
+    while id > 15 {
+        at -= 1;
+        trailing[at] = (id & 127) as u8;
+        id >>= 7;
+    }
+    let more = at < trailing.len();
+    out.push(presence | u8::from(final_bin) << 4 | id as u8 | u8::from(more) << 7);
+    for (i, &b) in trailing.iter().enumerate().skip(at) {
+        out.push(b | u8::from(i + 1 < trailing.len()) << 7);
+    }
+}
 /// Explicit class and codestream identifiers make each generated message
 /// independently parseable. Only codestream zero is emitted.
 pub fn encode_message(message: DataMessage<'_>) -> Result<Vec<u8>, Error> {
@@ -269,22 +418,7 @@ pub fn encode_message(message: DataMessage<'_>) -> Result<Vec<u8>, Error> {
         return Err(Error::Unsupported);
     }
     let mut out = Vec::new();
-    let mut trailing = [0u8; 9];
-    let mut at = trailing.len();
-    let mut id = message.key.id;
-    while id > 15 {
-        at -= 1;
-        trailing[at] = (id & 127) as u8;
-        id >>= 7;
-    }
-    out.push(
-        0x60 | if message.final_bin { 16 } else { 0 }
-            | id as u8
-            | if at < trailing.len() { 128 } else { 0 },
-    );
-    for (i, &b) in trailing.iter().enumerate().skip(at) {
-        out.push(b | if i + 1 < trailing.len() { 128 } else { 0 });
-    }
+    put_bin_id(0x60, message.final_bin, message.key.id, &mut out);
     put_vbas(
         message.key.class + u64::from(message.auxiliary.is_some()),
         &mut out,
