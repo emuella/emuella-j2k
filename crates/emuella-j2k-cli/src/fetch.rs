@@ -3,12 +3,12 @@
 
 use crate::arguments::{Argument, Arguments, set};
 use crate::picture::{self, Format};
-use crate::{decode, output, print_text, say, signals};
+use crate::{decode, jpx, output, print_text, say, signals};
 use decode::Source;
 use emuella_j2k_core::{
-    ComponentSelection, DataBinRebuild, DecodeLimits, PartialDecodeOptions, RebuiltImage, Region,
-    ResolutionLevel, component_domains_differ, decode_partial_component_info,
-    decode_rendered_partial_info, decode_shape,
+    ComponentSelection, DataBinRebuild, DecodeLimits, InspectOptions, PartialDecodeOptions,
+    RebuiltImage, Region, ResolutionLevel, component_domains_differ, decode_partial_component_info,
+    decode_rendered_partial_info, decode_shape, inspect,
 };
 use emuella_jpip::{FrameSize, ImageArea, IndexRange, Query, Reply, Round, StreamKind};
 use emuella_jpip_http::{Client, ClientError, ClientOptions};
@@ -343,7 +343,15 @@ fn picture_of(bytes: &[u8], request: &Request) -> Result<(emuella_j2k_core::Imag
     let source = &request.decode.source;
     decode::decode_image(bytes, source).map_err(|error| {
         let error = decode::explained(&error, bytes, source);
-        format!("cannot decode what was fetched: {error}")
+        let hint = match inspect(bytes, &InspectOptions::default()) {
+            // It is read as something else than a JPX file.
+            Ok(_) => String::new(),
+            Err(_) => jpx::hint(
+                bytes,
+                "--save without a PICTURE writes this JPX file, and decode --layer reads it",
+            ),
+        };
+        format!("cannot decode what was fetched: {error}{hint}")
     })
 }
 
@@ -536,6 +544,13 @@ fn parse(arguments: Vec<OsString>) -> Result<Option<Request>, String> {
             "--black-point-compensation" => {
                 passed.push(name.as_str().into());
                 only_picture.get_or_insert(name);
+            }
+            "--codestream" | "--layer" | "--frame" | "--thread" | "--max-boxes" | "--track"
+            | "--time" | "--field" => {
+                return Err(format!(
+                    "fetch has no option {name:?}: it gets the one image of a file, and not the \
+                     layers of a JPX file or the frames of a Motion JPEG 2000 file"
+                ));
             }
             _ => return Err(format!("fetch has no option {name:?}\n{HELP}")),
         }

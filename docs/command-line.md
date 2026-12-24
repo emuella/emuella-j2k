@@ -636,11 +636,15 @@ large image after only the data for that part has come. It is the
 
 A PATH is a raw codestream, a JP2 or JPH file, or a directory of them. Of a
 directory it takes the files whose names end in `.jp2`, `.jph`, `.jpx`, `.jpf`,
-`.j2k`, `.j2c`, `.jpc` or `.jhc`, in either case. It passes over other files,
-hidden ones and directories in it. A link in it, or a file that cannot be
-served, is named on standard error and left out. A PATH that is itself a file
-must be one that can be served, and may be a link. A JPX file can be served only
-when it is a JP2 file too.
+`.mj2`, `.mjp2`, `.j2k`, `.j2c`, `.jpc` or `.jhc`, in either case. It passes over
+other files, hidden ones and directories in it. A link in it, or a file that
+cannot be served, is named on standard error and left out. A PATH that is itself
+a file must be one that can be served, and may be a link.
+
+A JPX or Motion JPEG 2000 file can be served only when it is a JP2 file of one
+codestream too. Clients then get that JP2 file, and not its layers, frames or
+sound. A file that `encode` writes of either kind is not a JP2 file, and is
+refused as what it is.
 
 Clients know an image by the name of its file, without its directory, so two
 files of one name are refused. No request can name anything else: what is served
@@ -701,7 +705,14 @@ with the [client](jpip.md#the-client) of `emuella-jpip-http`. URL is like
   [differ](jpip.md#what-the-codestream-has) in how they are divided and indexed.
   Otherwise the packets that did not come are empty in it, which every decoder
   reads as lower quality there. `--region`, `--reduce`, `--layers` and
-  `--components` say what to get.
+  `--components` say what to get. A file that was a Motion JPEG 2000 file as well
+  is no longer one, since its movie would tell of places in the original.
+
+Both are of the one image that the server offers, so the options of `decode` for
+[JPX](#jpx-files) and [Motion JPEG 2000 files](#motion-jpeg-2000-files) are
+refused. Another server may offer a JPX file that is no JP2 file. Then no PICTURE
+can be written, but `--save` alone writes the JPX file, which `decode --layer` can
+read.
 
 ```sh
 emuella-j2k fetch http://127.0.0.1:8080/harbour.jp2 mole.png \

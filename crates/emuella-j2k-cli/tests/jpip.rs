@@ -289,6 +289,178 @@ fn a_jpx_file_is_offered_when_it_is_a_jp2_file_too() {
     assert!(!folder.join("no.jpx").exists());
 }
 
+/// A movie that lists the brand of a JP2 file and has an image as one, at its
+/// end. The mark of its media stays as it is, and so do its frames.
+fn movie_with_image(movie: &[u8], image: &[u8]) -> Vec<u8> {
+    let found = |file: &[u8], kind: &[u8]| file.windows(4).position(|four| four == kind).unwrap();
+    let brands = found(movie, b"ftyp") - 4;
+    let end = brands + usize::from(movie[brands + 3]);
+    let mut file = [&movie[..end], b"jp2 ", &movie[end..]].concat();
+    file[brands + 3] += 4;
+    // Every chunk begins four bytes later.
+    let table = found(&file, b"stco") + 8;
+    let entries = u32::from_be_bytes(file[table..table + 4].try_into().unwrap());
+    for one in 1..=entries as usize {
+        let at = &mut file[table + 4 * one..][..4];
+        let place = u32::from_be_bytes((&*at).try_into().unwrap()) + 4;
+        at.copy_from_slice(&place.to_be_bytes());
+    }
+    file.extend(&image[found(image, b"jp2h") - 4..]);
+    file
+}
+
+/// JPX and Motion JPEG 2000 files are named as what they are, unless they are
+/// JP2 files too. What is fetched is then what `decode` gives without an option
+/// for the other kind.
+#[test]
+fn layers_and_movies_are_not_served_but_an_image_beside_them_is() {
+    let folder = folder("jpip-kinds");
+    image(&folder);
+    picture(&folder, "other.ppm", WIDTH, HEIGHT);
+    let shelf = folder.join("shelf");
+    fs::create_dir(&shelf).unwrap();
+    for line in [
+        "in.ppm shelf/one.jpx",
+        "in.ppm other.ppm shelf/two.jpx --baseline",
+        "in.ppm other.ppm shelf/film.mj2 --frame-rate 25",
+        "in.ppm shelf/still.mjp2 --frame-rate 25",
+    ] {
+        succeed(&folder, &format!("encode {line}"));
+    }
+    // The name of a file does not tell what it is.
+    fs::copy(shelf.join("film.mj2"), shelf.join("named.jp2")).unwrap();
+    let read = |name: &str| fs::read(folder.join(name)).unwrap();
+    let both = movie_with_image(&read("shelf/film.mj2"), &read("image.jp2"));
+    fs::write(shelf.join("both.mj2"), both).unwrap();
+    succeed(&folder, "info --mj2 shelf/both.mj2");
+    succeed(&folder, "decode shelf/both.mj2 f.ppm --track 1 --frame 1");
+    assert_eq!(read("f.ppm"), read("in.ppm"));
+
+    let server = Served::start(&folder, "shelf");
+    assert_eq!(server.urls().len(), 1, "{:?}", server.told);
+    for (name, kind) in [
+        ("one.jpx", "a JPX file"),
+        ("two.jpx", "a JPX file"),
+        ("film.mj2", "a Motion JPEG 2000 file"),
+        ("still.mjp2", "a Motion JPEG 2000 file"),
+        ("named.jp2", "a Motion JPEG 2000 file"),
+    ] {
+        let message = format!("shelf/{name}\": it is {kind} and not a JP2 file too");
+        let told = |line: &String| line.contains(" left out ") && line.contains(&message);
+        assert!(server.told.iter().any(told), "{name}: {:?}", server.told);
+        let errors = fail(&folder, &format!("serve shelf/{name}"));
+        assert!(errors.contains(&message), "{errors}");
+    }
+
+    let url = server.url();
+    let errors = fetch(&folder, &format!("{url} b.png --save r.mj2"));
+    succeed(&folder, "decode shelf/both.mj2 same.png");
+    assert_eq!(read("b.png"), read("same.png"));
+    // The movie is left out of the file, since its places would be wrong.
+    assert!(errors.contains(", and lacks "), "{errors}");
+    assert!(!read("r.mj2").windows(4).any(|four| four == b"moov"));
+    fail(&folder, "info --mj2 r.mj2");
+    succeed(&folder, "decode r.mj2 r.png");
+    assert_eq!(read("r.png"), read("same.png"));
+}
+
+/// The channels of a picture are those that `decode` gives.
+#[test]
+fn fetched_channels_are_those_of_decode() {
+    let folder = folder("jpip-channels");
+    image(&folder);
+    succeed(&folder, "decode image.jp2 in.pgx --components all");
+    for line in [
+        "in_0.pgx in_1.pgx alpha.jp2 --color grayscale --channels 0=color:1,1=opacity",
+        "in_0.pgx in_1.pgx in_2.pgx turned.jp2 --color srgb \
+         --channels 0=color:3,1=color:1,2=color:2",
+        "in_0.pgx in_1.pgx in_2.pgx spare.jp2 --color grayscale \
+         --channels 0=color:1,1=opacity,2=unspecified",
+    ] {
+        succeed(&folder, &format!("encode {line}"));
+    }
+    let server = Served::start(&folder, "alpha.jp2 turned.jp2 spare.jp2");
+    let base = format!("http://{}", server.address());
+    let mut written = 0;
+    for name in ["alpha.jp2", "turned.jp2", "spare.jp2"] {
+        for picture in ["png", "pgx", "ppm", "png --components all"] {
+            let line = |input: &str, stem: &str| format!("{input} {stem}.{picture} --force");
+            let decoded = program(&folder, &format!("decode {}", line(name, "d")));
+            let fetched = format!("fetch {}", line(&format!("{base}/{name}"), "f"));
+            let fetched = program(&folder, &fetched);
+            assert_eq!(
+                fetched.status.code(),
+                decoded.status.code(),
+                "{name} {picture}"
+            );
+            for file in names(&folder) {
+                if let Some(rest) = file.strip_prefix("d.").or(file.strip_prefix("d_")) {
+                    let same = format!("f{}{rest}", &file[1..2]);
+                    let read = |name: &str| fs::read(folder.join(name)).unwrap();
+                    assert_eq!(read(&same), read(&file), "{name} {picture}");
+                    fs::remove_file(folder.join(same)).unwrap();
+                    fs::remove_file(folder.join(&file)).unwrap();
+                    written += 1;
+                }
+            }
+            assert!(!names(&folder).iter().any(|name| name.starts_with("f.")));
+        }
+    }
+    assert!(written > 6, "{written}");
+}
+
+/// Another server may offer a JPX file that is no JP2 file. It has no picture
+/// here, but can be saved.
+#[test]
+fn a_jpx_file_of_another_server_is_saved_and_not_shown() {
+    let folder = folder("jpip-other-server");
+    image(&folder);
+    succeed(&folder, "encode in.ppm one.jpx");
+    let file = fs::read(folder.join("one.jpx")).unwrap();
+    let place = |mark: [u8; 2]| file.windows(2).position(|two| two == mark).unwrap();
+    let headers = file[place([0xff, 0x4f])..place([0xff, 0x90])].to_vec();
+    let mut body = Vec::new();
+    // Metadata-bin 0 has every box as it is, and the other has the main header.
+    for (class, bytes) in [(8, &file), (6, &headers)] {
+        let message = DataMessage {
+            key: BinKey { class, id: 0 },
+            offset: 0,
+            final_bin: true,
+            auxiliary: None,
+            bytes,
+        };
+        body.extend(encode_message(message).unwrap());
+    }
+    body.extend(encode_end(EndReason::WindowDone.code()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/a.jpx", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            // The program has ended when its connection closes.
+            let (mut client, _) = listener.accept().unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/jpp-stream\r\nJPIP-tid: a\r\n\
+                 Content-Length: {}\r\n\r\n",
+                body.len()
+            );
+            while let Ok(1..) = client.read(&mut [0; 4096]) {
+                if client
+                    .write_all(&[head.as_bytes(), &body].concat())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    });
+    let errors = fail(&folder, &format!("fetch {url} x.png --save x.jpx"));
+    assert!(errors.contains("--save without a PICTURE"), "{errors}");
+    assert!(!names(&folder).iter().any(|name| name.starts_with('x')));
+    fetch(&folder, &format!("{url} --save x.jpx"));
+    assert_eq!(fs::read(folder.join("x.jpx")).unwrap(), file);
+    server.join().unwrap();
+}
+
 #[test]
 fn a_part_that_is_saved_says_what_it_lacks() {
     let folder = folder("jpip-parts");
@@ -555,7 +727,13 @@ fn fetch_refuses_before_it_asks_a_server() {
         ("U a.png b.png", "fetch takes a URL and a PICTURE"),
         ("U", "fetch needs a PICTURE, --save or both"),
         ("U a.png --tile 0,0", "fetch has no option \"--tile\""),
-        ("U a.png --layer 0", "fetch has no option \"--layer\""),
+        ("U a.png --layer 0", "\"--layer\": it gets the one image"),
+        (
+            "U a.png --codestream 0",
+            "\"--codestream\": it gets the one",
+        ),
+        ("U a.png --frame all", "\"--frame\": it gets the one image"),
+        ("U a.png --track 1", "\"--track\": it gets the one image"),
         ("U a.gif", "choose a --format"),
         ("U a.png --format gif", "\"gif\" is not pnm, pgx or png"),
         ("U a.png --region 1,2,3", "--region takes 4 numbers"),
@@ -830,6 +1008,61 @@ fn a_fetch_that_is_interrupted_twice_writes_nothing() {
         let errors = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(2), "{errors}");
         assert!(errors.contains("SIGTERM came"), "{errors}");
+        assert_eq!(contents(&folder), before, "{line}");
+    }
+}
+
+/// The system stores a file after all of it is written, which takes a while. A
+/// signal then may come too late, but leaves no file that is cut off.
+#[cfg(unix)]
+#[test]
+fn a_fetch_that_is_interrupted_while_it_stores_leaves_nothing_cut_off() {
+    let folder = folder("jpip-interrupted-storing");
+    picture(&folder, "in.ppm", 1500, 1200);
+    succeed(&folder, "encode in.ppm image.jp2 --rate 0.1 --levels 2");
+    fs::write(folder.join("old.ppm"), "old").unwrap();
+    let server = Served::start(&folder, "image.jp2");
+    let line = |rest: &str| format!("fetch {} {rest}", server.url());
+    fetch(&folder, &line("same.ppm --save same.jp2")[6..]);
+    let same = ["ppm", "jp2"].map(|end| fs::read(folder.join(format!("same.{end}"))).unwrap());
+    let before = contents(&folder);
+    for (output, rest) in [("new.ppm", ""), ("old.ppm", " --force")] {
+        let line = line(&format!("{output} --save new.jp2{rest}"));
+        let mut program = Command::new(env!("CARGO_BIN_EXE_emuella-j2k"))
+            .args(line.split_whitespace())
+            .current_dir(&folder)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It is being stored when it has its full length.
+        let whole = || {
+            fs::read_dir(&folder).unwrap().any(|entry| {
+                let entry = entry.unwrap();
+                let known = before.iter().any(|(name, _)| **name == *entry.file_name());
+                !known
+                    && entry
+                        .metadata()
+                        .is_ok_and(|file| file.len() == same[0].len() as u64)
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !whole() && program.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "{line}");
+        }
+        if program.try_wait().unwrap().is_none() {
+            signal("TERM", &program);
+        }
+        let output_of = program.wait_with_output().unwrap();
+        let errors = String::from_utf8(output_of.stderr).unwrap();
+        if output_of.status.success() {
+            for (name, same) in [(output, &same[0]), ("new.jp2", &same[1])] {
+                assert_eq!(&fs::read(folder.join(name)).unwrap(), same, "{line}");
+                fs::remove_file(folder.join(name)).unwrap();
+            }
+            fs::write(folder.join("old.ppm"), "old").unwrap();
+        } else {
+            assert!(errors.contains("SIGTERM came"), "{errors}");
+        }
         assert_eq!(contents(&folder), before, "{line}");
     }
 }

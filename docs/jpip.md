@@ -362,10 +362,11 @@ held (A.3.6.3, pages 31 to 33).
   each one that is left out.
 - A Fragment Table box is waited for too, and a file with one is then not supported.
 - Any other box at the top level that is not held whole is left out and counted.
-- So is one that has a cross-reference or an index in it, or is one, since what
-  these say of places in the original file (ISO/IEC 15444-2, and Annex I of this
-  part) would be false. `is_complete` is then never true. When one is in a box that
-  is waited for, the file is not supported.
+- So is one that has a cross-reference or an index in it, or is one, and so is the
+  Movie box of a Motion JPEG 2000 file, since what these say of places in the
+  original file (ISO/IEC 15444-2 and 15444-3, and Annex I of this part) would be
+  false. `is_complete` is then never true. When one is in a box that is waited
+  for, the file is not supported.
 - A file with no codestream, or with two, is not supported.
 
 ## The server

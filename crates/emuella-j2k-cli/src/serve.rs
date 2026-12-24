@@ -21,7 +21,8 @@ usage: emuella-j2k serve [options] PATH...
 Offer images to JPIP clients over HTTP, until a signal comes or standard input
 ends. A PATH is a raw codestream, a JP2 or JPH file, or a directory of them. Of
 a directory, the files in it whose names end as those of JPEG 2000 files are
-offered: not the hidden ones, the links or what is in other directories.
+offered: not the hidden ones, the links or what is in other directories. A JPX or
+Motion JPEG 2000 file is offered only when it is a JP2 file too, as that file.
 
 Clients ask for an image by the name of its file, and can get nothing else. Only
 programs on this machine can reach the server, unless --address says otherwise.
@@ -41,8 +42,10 @@ options:
   --help                   show this help
 ";
 
-/// The files of a directory that are offered.
-const EXTENSIONS: [&str; 8] = ["jp2", "jph", "jpx", "jpf", "j2k", "j2c", "jpc", "jhc"];
+/// The files of a directory that are offered, or named when they cannot be.
+const EXTENSIONS: [&str; 10] = [
+    "jp2", "jph", "jpx", "jpf", "mj2", "mjp2", "j2k", "j2c", "jpc", "jhc",
+];
 /// How soon a signal is seen.
 const PAUSE: Duration = Duration::from_millis(100);
 
@@ -256,6 +259,12 @@ impl Shelf {
             .to_str()
             .ok_or_else(|| own("its name is not UTF-8".to_owned()))?;
         let source = Unchanged::open(path, name, seen)?;
+        if let Some(kind) = kind_alone(&source) {
+            return Err(own(format!(
+                "it is a {kind} file and not a JP2 file too; only the one image of a JP2 or JPH \
+                 file is served"
+            )));
+        }
         let id = source.id.clone();
         self.catalogue
             .add(name, &id, source)
@@ -394,6 +403,36 @@ impl CodestreamSource for Unchanged {
             Ok(false) => Err(failed("the file has changed".to_owned())),
             Err(error) => Err(failed(error.to_string())),
         }
+    }
+}
+
+/// What a file is that is of the JP2 family and neither a JP2 nor a JPH file, as
+/// its File Type box tells. Everything else has the codec's own refusal.
+fn kind_alone(source: &impl CodestreamSource) -> Option<&'static str> {
+    /// More brands than any file needs.
+    const MOST: u64 = 4096;
+    let length = source.len().ok()?.min(MOST);
+    let mut start = vec![0; usize::try_from(length).ok()?];
+    source.read_exact_at(0, &mut start).ok()?;
+    // The signature box has 12 bytes. The brand and the list of brands have four
+    // bytes each, and the minor version is between them.
+    let boxes = start.strip_prefix(b"\0\0\0\x0cjP  \r\n\x87\n")?;
+    let (header, contents) = boxes.split_first_chunk::<8>()?;
+    let [a, b, c, d, b'f', b't', b'y', b'p'] = *header else {
+        return None;
+    };
+    let length = usize::try_from(u32::from_be_bytes([a, b, c, d])).ok()?;
+    let contents = contents.get(..length.checked_sub(header.len())?)?;
+    let (brand, list) = contents.split_first_chunk::<4>()?;
+    let is = |wanted: &[u8; 4]| {
+        let list = list.get(4..).unwrap_or_default();
+        brand == wanted || list.as_chunks().0.contains(wanted)
+    };
+    match () {
+        () if is(b"jp2 ") || is(b"jph ") => None,
+        () if is(b"mjp2") => Some("Motion JPEG 2000"),
+        () if is(b"jpx ") => Some("JPX"),
+        () => None,
     }
 }
 
