@@ -223,7 +223,12 @@ fn array<'py>(
     // another thread may change the shape of the array before it is copied.
     // numpy frees the old shape then, so nothing may borrow it for longer.
     let dimensions = given.shape().to_vec();
-    result_shape(py, transform, &dimensions)?;
+    let shape = result_shape(py, transform, &dimensions)?;
+    if dimensions.contains(&0) {
+        // There is nothing to copy, and numpy before 1.23 has no storage for
+        // a copy whose other dimensions are large.
+        return in_shape(py, Vec::new(), shape);
+    }
     // A copy that no other thread can write to, in order and in this
     // processor's byte order.
     let options = dict!(py, {"dtype": "float64", "order": "C", "copy": true});
@@ -243,7 +248,12 @@ fn array<'py>(
         .cast_into::<PyArray1<f64>>()?
         .readonly();
     let converted = converted(py, transform, output, copy.as_slice()?, &dimensions)?;
-    converted
+    in_shape(py, converted, shape)
+}
+
+/// An array of the shape `shape` with `numbers` in it.
+fn in_shape(py: Python<'_>, numbers: Vec<f64>, shape: Vec<usize>) -> PyResult<Bound<'_, PyAny>> {
+    numbers
         .into_pyarray(py)
         .call_method1("reshape", (PyTuple::new(py, shape)?,))
 }

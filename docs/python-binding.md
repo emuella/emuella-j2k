@@ -1087,11 +1087,23 @@ build for that version alone, and decoding took the same. It follows that:
 
 ## numpy
 
-The package metadata requires [numpy](https://numpy.org) 2.1.0 or later, so an
-installer brings numpy with the package. That version is the first for Python
-3.13, and has wheels for 3.10 to 3.12 as well. An installer picks a version that
-supports its Python: numpy 2.2 is the last for 3.10, and 2.3.2 the first with
-wheels for 3.14.
+The package metadata requires [numpy](https://numpy.org) 1.21.2 or later, so an
+installer brings numpy with the package, or keeps the one that is there if it is
+new enough. There is no upper bound. That version is the first with a wheel for
+Python 3.10, on Linux; the first for Windows is 1.21.3. The same build of the
+extension serves numpy 1 and 2, and passes the same tests with both.
+
+With nothing else to limit it, an installer takes the newest version that supports
+its Python. Where a program has to keep an older one, these are the first with
+wheels, which hosted CI tests:
+
+| Python | First numpy with wheels | Last numpy that supports it |
+| --- | --- | --- |
+| 3.10 | 1.21.2, and 1.21.3 on Windows | 2.2 |
+| 3.11 | 1.23.2 | 2.4 |
+| 3.12 | 1.26.0 | |
+| 3.13 | 2.1.0 | |
+| 3.14 | 2.3.2 | |
 
 numpy is not bundled: no file of it is in the wheel or the source distribution,
 and whoever installs it receives its licence files with it. numpy itself is under
@@ -1099,8 +1111,10 @@ BSD-3-Clause, and the metadata of its recent releases gives the expression
 `BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0`. Its binary wheels also
 contain libraries under further licences: OpenBLAS and LAPACK under forms of the
 BSD licence, and the GCC runtime under the GPL with the GCC runtime exception.
-The wheel of 2.1.0 for x86-64 Linux has libquadmath too, under LGPL-2.1-or-later.
-The licence files in each wheel give the details for that wheel.
+Many wheels for x86-64 Linux, from 1.21.2 to 2.4, have libquadmath too, under
+LGPL-2.1-or-later, and that of 1.21.2 has zlib, under the zlib licence. The licence
+files in each wheel give the details for that wheel, but those of 1.21.2, 1.23.2 and
+1.26.0 do not name libquadmath.
 
 The `numpy` crate that the package's `THIRD_PARTY_DEPENDENCIES.md` lists is
 another work, the Rust bindings to numpy, which the extension does contain.
