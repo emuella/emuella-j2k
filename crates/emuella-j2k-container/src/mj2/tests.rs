@@ -1530,6 +1530,7 @@ fn a_time_that_can_be_read_in_two_ways_is_refused_by_name() {
     assert_eq!(shown(&gap, 13, 30_000).unwrap(), Some((None, 13, 1)));
     unsupported(shown(&gap, 14, 30_000), b"ctts");
     unsupported(shown(&gap, 18, 30_000), b"ctts");
+    unsupported(shown(&gap, 37, 60_000), b"ctts");
     assert_eq!(shown(&gap, 19, 30_000).unwrap(), Some((None, 19, 2)));
     assert_eq!(shown(&gap, 33, 30_000).unwrap(), None);
 
@@ -1538,6 +1539,7 @@ fn a_time_that_can_be_read_in_two_ways_is_refused_by_name() {
     assert_eq!(shown(&overlap, 13, 30_000).unwrap(), Some((None, 13, 1)));
     unsupported(shown(&overlap, 14, 30_000), b"ctts");
     unsupported(shown(&overlap, 18, 30_000), b"ctts");
+    unsupported(shown(&overlap, 37, 60_000), b"ctts");
     assert_eq!(shown(&overlap, 19, 30_000).unwrap(), Some((None, 19, 2)));
 
     // The last sample starts at 2002, and lasts for a time that is not stated.
@@ -1549,6 +1551,20 @@ fn a_time_that_can_be_read_in_two_ways_is_refused_by_name() {
     assert_eq!(shown(&no_end, 2001, 30_000).unwrap(), Some((None, 2001, 1)));
     assert_eq!(shown(&no_end, 2002, 30_000).unwrap(), Some((None, 2002, 2)));
     unsupported(shown(&no_end, 2003, 30_000), b"stts");
+    assert_eq!(shown(&no_end, 4003, 60_000).unwrap(), Some((None, 2001, 1)));
+    assert_eq!(shown(&no_end, 4004, 60_000).unwrap(), Some((None, 2002, 2)));
+    unsupported(shown(&no_end, 4005, 60_000), b"stts");
+    unsupported(shown(&no_end, 4006, 60_000), b"stts");
+    unsupported(shown(&no_end, u64::MAX, 1), b"stts");
+
+    // A composition offset puts the first sample at the start of the last.
+    // At that instant both cover it. Afterwards the last has no known end.
+    let overlap = video_with(|t| {
+        t.edts = Vec::new();
+        t.stts = table(b"stts", &[&[2, 1001], &[1, 0]]);
+    });
+    unsupported(shown(&overlap, 4004, 60_000), b"ctts");
+    unsupported(shown(&overlap, 4005, 60_000), b"stts");
 
     // The last edit starts at 10 of the movie, and likewise.
     let no_end = video_with(|t| {
@@ -1559,6 +1575,45 @@ fn a_time_that_can_be_read_in_two_ways_is_refused_by_name() {
     });
     assert_eq!(shown(&no_end, 9, 600).unwrap(), None);
     unsupported(shown(&no_end, 10, 600), b"elst");
+}
+
+#[test]
+fn a_dwell_holds_the_exact_start_that_normal_play_passes() {
+    let input = video_with(|t| {
+        let edits: [&[u32]; 3] = [&[10, u32::MAX, ONE], &[30, 1008, ONE], &[10, 2009, 0]];
+        t.edts = bx(b"edts", &[&table(b"elst", &edits)]);
+        t.stts = table(b"stts", &[&[2, 1001], &[1, 0]]);
+        t.ctts = table(b"ctts", &[&[3, 7]]);
+    });
+    // After 10 movie units, play from 1008. The last sample starts at
+    // 2002 + 7, exactly 1001 media units later. The dwell begins at 40.
+    let at = |time| shown(&input, time, 60_000);
+    assert_eq!(at(999).unwrap(), None);
+    assert_eq!(at(1001).unwrap(), Some((Some(1), 1008, 1)));
+    assert_eq!(at(3001).unwrap(), Some((Some(1), 2008, 1)));
+    assert_eq!(at(3002).unwrap(), Some((Some(1), 2009, 2)));
+    unsupported(at(3003), b"stts");
+    unsupported(at(3999), b"stts");
+    for time in [4000, 4001, 4999] {
+        assert_eq!(at(time).unwrap(), Some((Some(2), 2009, 2)));
+    }
+    assert_eq!(at(5000).unwrap(), None);
+}
+
+#[test]
+fn even_the_smallest_fraction_after_a_large_offset_is_ambiguous() {
+    let input = video_with(|t| {
+        t.edts = Vec::new();
+        t.mdhd = mdhd(1);
+        t.stts = table(b"stts", &[&[2, 1], &[1, 0]]);
+        t.ctts = table(b"ctts", &[&[3, u32::MAX - 2]]);
+    });
+    let last = u64::from(u32::MAX);
+    let start = last * last;
+    let at = |time| shown(&input, time, u32::MAX);
+    assert_eq!(at(start - 1).unwrap(), Some((None, last - 1, 1)));
+    assert_eq!(at(start).unwrap(), Some((None, last, 2)));
+    unsupported(at(start + 1), b"stts");
 }
 
 /// Times and durations of all 64 bits, for which no sum is too large.
@@ -1572,6 +1627,14 @@ fn the_latest_times_are_mapped_without_a_wrap() {
         })
     };
     let last = i64::MAX as u64;
+    let mut maximum = video();
+    maximum.edts = Vec::new();
+    maximum.mdhd = mdhd(u32::MAX);
+    let mut header = mvhd();
+    header[20..24].copy_from_slice(&u32::MAX.to_be_bytes());
+    let input = file_with(&bx(b"moov", &[&header, &maximum.trak()]), &media());
+    assert_eq!(shown(&input, u64::MAX, u32::MAX).unwrap(), None);
+    assert_eq!(shown(&input, u64::MAX, 1).unwrap(), None);
     assert_eq!(shown(&longest(last), u64::MAX, 600).unwrap(), None);
     assert_eq!(shown(&longest(last), u64::MAX, u32::MAX).unwrap(), None);
     assert_eq!(

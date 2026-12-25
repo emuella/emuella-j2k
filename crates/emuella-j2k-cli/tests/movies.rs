@@ -261,6 +261,29 @@ fn a_time_gives_the_frame_that_the_movie_shows() {
 }
 
 #[test]
+fn only_the_start_of_the_last_frame_without_a_duration_is_certain() {
+    let folder = folder("mj2-no-end");
+    let fixtures = shared::mj2_fixtures(&grey_profile());
+    let file = fixtures.iter().find(|file| file.name == "no_end").unwrap();
+    fs::write(folder.join("film.mj2"), &file.bytes).unwrap();
+    let movie = Mj2Movie::read(&file.bytes).unwrap();
+    let track = &movie.tracks[0];
+    let shown = track.sample_at(4004, 60_000).unwrap().unwrap();
+    assert_eq!((shown.media_time, shown.sample.index), (2002, 2));
+    succeed(
+        &folder,
+        "decode --track 1 --time 4004/60000 film.mj2 last.pgm",
+    );
+    for time in [4005, 4006] {
+        let error = track.sample_at(time, 60_000).unwrap_err();
+        assert!(matches!(error, J2kError::Unsupported { .. }));
+        let line = format!("decode --track 1 --time {time}/60000 film.mj2 later.pgm");
+        assert!(fail(&folder, &line).contains(&error.to_string()));
+        assert!(!folder.join("later.pgm").exists());
+    }
+}
+
+#[test]
 fn every_frame_is_written_or_none() {
     let folder = folder("mj2-all");
     let film = fixtures(&folder).remove(0).bytes;

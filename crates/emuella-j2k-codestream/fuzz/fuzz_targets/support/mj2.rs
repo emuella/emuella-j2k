@@ -100,6 +100,14 @@ fn times(movie_timescale: u32, track: &Mj2Track<'_>, samples: &[Mj2Sample<'_>]) 
     for sample in samples.iter().take(8) {
         near(sample.composition_time, track.timescale);
     }
+    // A last sample without a duration covers its start alone with certainty.
+    if let Some(last) = samples.last()
+        && last.duration == 0
+        && let Some(time) = last.composition_time.checked_mul(2)
+        && let Some(scale) = track.timescale.checked_mul(2)
+    {
+        near(time, scale);
+    }
     times
 }
 
@@ -156,40 +164,41 @@ fn expected(
         }
         start = end;
     }
-    let (edit, media_time) = match shown {
+    // Compare in common units without dividing until a sample is found.
+    // Even the latest sample end fits when scaled, so a saturated sum is
+    // strictly after every sample boundary.
+    let unit = timescale * movie;
+    let scaled = |value: u64| u128::from(value) * unit;
+    let (edit, instant) = match shown {
         Some((_, _, Mj2EditContent::Empty)) => return Some(None),
-        Some((index, _, Mj2EditContent::Dwell(at))) => (index, u128::from(at)),
-        Some((index, passed, Mj2EditContent::Media(first))) => (
-            index,
-            u128::from(first) + passed * media / (timescale * movie),
-        ),
+        Some((index, _, Mj2EditContent::Dwell(at))) => (index, scaled(at)),
+        Some((index, passed, Mj2EditContent::Media(first))) => {
+            (index, scaled(first).saturating_add(passed * media))
+        }
         Some(_) => panic!("an edit is one of three kinds"),
-        None if track.edits.is_empty() => (None, now * media / (timescale * movie)),
+        None if track.edits.is_empty() => (None, now * media),
         None if track.edits.last().is_some_and(|edit| edit.duration == 0) => return None,
         None => return Some(None),
     };
-    let Ok(media_time) = u64::try_from(media_time) else {
-        return Some(None);
-    };
-    let end = |sample: &Mj2Sample<'_>| sample.composition_time + u64::from(sample.duration);
+    let end = |sample: &Mj2Sample<'_>| scaled(sample.composition_time + u64::from(sample.duration));
     if samples
         .iter()
-        .any(|sample| sample.duration == 0 && media_time > sample.composition_time)
+        .any(|sample| sample.duration == 0 && instant > scaled(sample.composition_time))
     {
         return None;
     }
     let mut covering = samples.iter().filter(|sample| {
-        media_time == sample.composition_time
-            || (sample.composition_time..end(sample)).contains(&media_time)
+        let start = scaled(sample.composition_time);
+        instant == start || (start..end(sample)).contains(&instant)
     });
     match (covering.next(), covering.next()) {
-        (Some(sample), None) => Some(Some((edit, media_time, sample.index))),
+        (Some(sample), None) => Some(Some((edit, (instant / unit) as u64, sample.index))),
         (Some(_), Some(_)) => None,
         (None, _) => {
-            let before = samples.iter().any(|sample| end(sample) <= media_time);
+            let before = samples.iter().any(|sample| end(sample) <= instant);
             let after = samples
                 .iter()
-                .any(|sample| sample.composition_time > media_time);
+                .any(|sample| scaled(sample.composition_time) > instant);
             (!(before && after)).then_some(None)
         }
     }

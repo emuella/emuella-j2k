@@ -210,6 +210,17 @@ await run({
     assert.ok(shown > 50, `${shown}`);
   },
 
+  "only the start of the last frame without a duration is certain"() {
+    withMovie(fixture("no_end.mj2"), (movie) => {
+      const shown = movie.sampleAt(1, 4004, 60000);
+      assert.equal(shown.mediaTime, 2002);
+      assert.equal(shown.sample.index, 2);
+      for (const time of [4005, 4006]) {
+        assertThrows(() => movie.sampleAt(1, time, 60000), "UnsupportedError", "input_format");
+      }
+    });
+  },
+
   "frames and their fields are decoded as the facade decodes them"() {
     let right = 0;
     for (const { file, tracks } of movies) {

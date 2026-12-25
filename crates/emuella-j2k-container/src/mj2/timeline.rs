@@ -47,10 +47,9 @@ impl<'a> Track<'a> {
         let caller = u128::from(timescale.get());
         let movie = u128::from(self.movie_timescale);
         let now = u128::from(time) * movie;
-        let media = |elapsed: u128| elapsed * u128::from(self.timescale) / (caller * movie);
 
-        let (edit, media_time) = if self.edits.is_empty() {
-            (None, media(now))
+        let (edit, first, elapsed) = if self.edits.is_empty() {
+            (None, 0, now)
         } else {
             let mut start = 0;
             let mut current = None;
@@ -64,10 +63,8 @@ impl<'a> Track<'a> {
             }
             match current {
                 Some((_, EditContent::Empty)) => return Ok(None),
-                Some((index, EditContent::Media(first))) => {
-                    (Some(index), u128::from(first) + media(now - start))
-                }
-                Some((index, EditContent::Dwell(at))) => (Some(index), u128::from(at)),
+                Some((index, EditContent::Media(first))) => (Some(index), first, now - start),
+                Some((index, EditContent::Dwell(at))) => (Some(index), at, 0),
                 None if self.edits.last().is_some_and(|edit| edit.duration == 0) => {
                     return Err(refused_type(
                         EDIT_LIST,
@@ -77,11 +74,15 @@ impl<'a> Track<'a> {
                 None => return Ok(None),
             }
         };
-        // No sample is as late as a time that does not fit.
-        let Ok(media_time) = u64::try_from(media_time) else {
-            return Ok(None);
-        };
-        let Some(index) = tables.index_at(media_time)? else {
+        // All sample boundaries are integral. The quotient and whether a
+        // fraction remains therefore give exact comparisons with every one.
+        let scaled = elapsed * u128::from(self.timescale);
+        let unit = caller * movie;
+        let whole = u128::from(first) + scaled / unit;
+        // Even with an offset, every boundary is strictly below u64::MAX.
+        // Later times still need the check for an unknown final duration.
+        let media_time = u64::try_from(whole).unwrap_or(u64::MAX);
+        let Some(index) = tables.index_at(media_time, !scaled.is_multiple_of(unit))? else {
             return Ok(None);
         };
         Ok(tables.samples_from(index).next().map(|sample| Presented {
