@@ -250,7 +250,8 @@ the output, as [rendering does](jp2-presentation.md#black-point-compensation).
   floats. It needs no numpy.
 - a numpy array of `float16`, `float32` or `float64`, whose last dimension is the
   channels, whatever others come before it. It gives a new `float64` array with the
-  same dimensions but 3 for the last.
+  same dimensions but 3 for the last. The mask of a masked array is left out, and
+  the numbers under it are converted like the others.
 
 **What goes in** is 0 to 1 for every channel, so a sample of `B` bits without a sign
 is divided by `2**B - 1` first. The channels are in the order of the space's name,
@@ -267,7 +268,7 @@ crate, so use `numpy.clip` where resampling went past an end.
 | --- | --- | --- |
 | `"srgb"` | red, green and blue with the sRGB encoding | to 0 to 1, the only one that is |
 | `"linear_srgb"` | red, green and blue in proportion to light | no: below 0 or above 1 for a colour outside the gamut |
-| `"xyz"` | X, Y and Z relative to D50, whose white is 0.9642, 1 and 0.8249 | no: black-point compensation can give less than 0 |
+| `"xyz"` | X, Y and Z relative to D50, whose white is 0.9642, 1 and 0.8249 | no: a profile and black-point compensation can both give less than 0 |
 
 The numbers of an `"icc_absolute_colorimetric"` conversion are relative to a perfect
 diffuser, so white paper is darker than 1. The others are relative to the medium.
@@ -280,22 +281,30 @@ feature `"color_model"`, is for one that is not converted:
 - of a major version other than 2 and 4;
 - a DeviceLink, Abstract or NamedColor profile;
 - with only floating-point tags (`D2B0` to `D2B3`) for the intent;
-- with a `lut8Type` table to XYZ, which has no encoding for it; and
+- with a table that is a `lut8Type` to XYZ, which has no encoding for it, or that
+  does not give three numbers;
+- with a parametric curve of a function type other than 0 to 4;
+- with colorants and curves, or a grey curve, in a class or a colour space that
+  the crate does not evaluate them for; and
 - for black-point compensation, one whose colours are not grey, RGB, CMYK or
-  L\*a\*b\*, or an `"icc_absolute_colorimetric"` conversion.
+  L\*a\*b\*, a CMYK profile whose only tags from the profile connection space are
+  floating-point (`B2D0` to `B2D3`), or an `"icc_absolute_colorimetric"` conversion.
+
+The guide of the crate has the [whole list](../crates/emuella-j2k-icc/README.md#what-is-refused).
 
 `IccProfile` refuses what the header and the table of tags show, and `convert` the
 rest: it reads only the tags that its intent needs, so it can refuse one intent and
 serve another. A shape, type, number or name that does not fit is an
 `InvalidArgumentError`.
 
-An array is copied first, so another thread can write to it meanwhile. It is then
-converted without the global interpreter lock, on one thread, and threads can share
-a profile. Between parts of the array Python handles its signals, so an interrupt
-from the keyboard ends a long one. There is no limit on the work: each colour reads
-up to two to the power of its channels points of a table, 16 for four inks and
-32,768 for fifteen channels. Each call reads the profile's tags again, so convert
-many colours in one array rather than one at a time.
+An array is copied first, so another thread can write to it or change its shape
+meanwhile. It is then converted without the global interpreter lock, on one thread,
+and threads can share a profile. Between parts of the array Python handles its
+signals, so an interrupt from the keyboard ends a long one. There is no limit on
+the work: each colour reads up to two to the power of its channels points of a
+table, 16 for four inks and 32,768 for fifteen channels. Each call reads the
+profile's tags again, so convert many colours in one array rather than one at a
+time.
 
 There is no function for sYCC, since the facade has none that is public. A file with
 sYCC colour decodes to sRGB with `mode="rendered"`.
@@ -898,8 +907,8 @@ One wheel for each system serves every version, because the extension uses only
 the stable ABI of Python 3.10, the `abi3` in the wheel's name. This was chosen over
 a wheel for each version because all the tests pass on it and it costs nothing
 that could be measured. On x86-64 Linux with Python 3.13, calls that mostly
-convert Python objects took from about 5 per cent less to 5 per cent more time than
-in a build for that version alone, and decoding took the same. It follows that:
+convert Python objects took within about 10 per cent of the time that they take in a
+build for that version alone, and decoding took the same. It follows that:
 
 - a build with any supported Python gives an extension that all of them load;
 - a later Python should load it too, which nothing has tested yet;

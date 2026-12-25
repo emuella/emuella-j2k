@@ -219,8 +219,45 @@ fn array<'py>(
             ),
         ));
     }
+    // Checked here so that a wrong shape costs nothing, and again below, since
+    // another thread may change the shape of the array before it is copied.
+    // numpy frees the old shape then, so nothing may borrow it for longer.
+    let dimensions = given.shape().to_vec();
+    result_shape(py, transform, &dimensions)?;
+    // A copy that no other thread can write to, in order and in this
+    // processor's byte order.
+    let options = dict!(py, {"dtype": "float64", "order": "C", "copy": true});
+    let copy = numpy
+        .call_method("array", (colors,), Some(&options))
+        .map_err(|error| {
+            if error.is_instance_of::<PyMemoryError>(py) {
+                codec_error(py, no_storage(given.len().saturating_mul(size_of::<f64>())))
+            } else {
+                error
+            }
+        })?;
+    let dimensions = copy.cast::<PyUntypedArray>()?.shape().to_vec();
+    let shape = result_shape(py, transform, &dimensions)?;
+    let copy = copy
+        .call_method0("ravel")?
+        .cast_into::<PyArray1<f64>>()?
+        .readonly();
+    let converted = converted(py, transform, output, copy.as_slice()?, &dimensions)?;
+    converted
+        .into_pyarray(py)
+        .call_method1("reshape", (PyTuple::new(py, shape)?,))
+}
+
+/// The shape of the result for colours of the shape `dimensions`, if they have
+/// the channels of the profile, and if numpy can have an array of the size of
+/// the copy and of the result.
+fn result_shape(
+    py: Python<'_>,
+    transform: &Transform<'_>,
+    dimensions: &[usize],
+) -> PyResult<Vec<usize>> {
     let channels = transform.inputs();
-    let mut shape = given.shape().to_vec();
+    let mut shape = dimensions.to_vec();
     match shape.last_mut() {
         Some(last) if *last == channels => *last = 3,
         _ => {
@@ -229,31 +266,22 @@ fn array<'py>(
                 &format!(
                     "the last dimension of the array must be the {channels} channels of the \
                      profile, and its shape is {}",
-                    colors.getattr("shape")?
+                    PyTuple::new(py, dimensions)?
                 ),
             ));
         }
     }
-    // A copy that no other thread can write to, in order and in this
-    // processor's byte order.
-    let options = dict!(py, {"dtype": "float64", "order": "C", "copy": true});
-    let copy = numpy
-        .call_method("array", (colors,), Some(&options))
-        .and_then(|copy| copy.call_method0("ravel"))
-        .map_err(|error| {
-            if error.is_instance_of::<PyMemoryError>(py) {
-                codec_error(py, no_storage(given.len().saturating_mul(size_of::<f64>())))
-            } else {
-                error
-            }
-        })?
-        .cast_into::<PyArray1<f64>>()?
-        .readonly();
-    let dimensions = given.shape();
-    let converted = converted(py, transform, output, copy.as_slice()?, dimensions)?;
-    converted
-        .into_pyarray(py)
-        .call_method1("reshape", (PyTuple::new(py, shape)?,))
+    // numpy leaves out the dimensions of 0 when it limits the size.
+    let bytes = dimensions[..dimensions.len() - 1]
+        .iter()
+        .filter(|&&length| length > 0)
+        .fold(channels.max(3) * size_of::<f64>(), |bytes, &length| {
+            bytes.saturating_mul(length)
+        });
+    if isize::try_from(bytes).is_err() {
+        return Err(codec_error(py, no_storage(bytes)));
+    }
+    Ok(shape)
 }
 
 /// Three numbers for each colour of `device`, an array of the shape

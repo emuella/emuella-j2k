@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import unittest
+import warnings
 
 import numpy
 
@@ -287,9 +288,16 @@ class Refusals(Colour):
             self.profile("matrix-gamma.icc").convert([0.5, Number(), 0.5])
 
     def test_storage_that_cannot_be_had(self):
-        image = numpy.broadcast_to(numpy.float64(0.5), (1 << 46, 3))
-        with self.assertRaises(emuella_j2k.AllocationFailedError):
-            self.profile("matrix-gamma.icc").convert(image)
+        # The copy of the second is larger than any array can be, and so is the
+        # result of the last, which has no numbers but counts as if it had.
+        for name, image in (
+            ("matrix-gamma.icc", numpy.broadcast_to(numpy.float64(0.5), (1 << 46, 3))),
+            ("matrix-gamma.icc", numpy.broadcast_to(numpy.float16(0.5), (1 << 60, 3))),
+            ("grey-input-xyz.icc", numpy.zeros((0, 1 << 59, 1))),
+        ):
+            with self.subTest(shape=image.shape):
+                with self.assertRaises(emuella_j2k.AllocationFailedError):
+                    self.profile(name).convert(image)
 
 
 class Interpreter(Colour):
@@ -331,6 +339,42 @@ except ImportError:
             thread.join()
         for slot, colors in enumerate(found):
             numpy.testing.assert_array_equal(colors, expected[slot % 3])
+
+    def test_a_thread_can_change_the_shape_of_the_array(self):
+        """The place of a refused number is that in the array as it was copied,
+        whatever another thread does to the caller's while it is searched."""
+        profile = self.profile("matrix-gamma.icc")
+        count = 400_000
+        numbers = numpy.full((count, 3), 0.5)
+        numbers[-1, -1] = numpy.nan
+        others = []
+
+        def place(colors):
+            with self.assertRaises(emuella_j2k.InvalidArgumentError) as caught:
+                profile.convert(colors)
+            return str(caught.exception)
+
+        def change(colors, delay):
+            time.sleep(delay)
+            with warnings.catch_warnings():
+                # Later releases of numpy advise against it.
+                warnings.simplefilter("ignore")
+                colors.shape = (3 * count,)
+            # Arrays that take the storage of the old shape.
+            others[:] = [numpy.zeros(0) for _ in range(20)]
+
+        start = time.perf_counter()
+        expected = place(numbers)
+        taken = time.perf_counter() - start
+        self.assertIn(f"the number at [{count - 1}, 2] is NaN", expected)
+        for trial in range(30):
+            colors = numbers.copy()
+            thread = threading.Thread(target=change, args=(colors, taken * trial / 30))
+            thread.start()
+            found = place(colors)
+            thread.join()
+            if "its shape is" not in found:  # changed before it was copied
+                self.assertEqual(found, expected)
 
     def slow(self, seconds):
         """A profile of many channels, and an array that it takes this long to

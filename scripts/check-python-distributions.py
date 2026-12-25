@@ -41,8 +41,8 @@ def compiled_extension_member(value: str) -> PurePosixPath:
         or path.suffix.lower() not in COMPILED_EXTENSION_SUFFIXES
     ):
         raise argparse.ArgumentTypeError(
-            "compiled extension member must be the interpreter-derived "
-            "emuella_j2k/emuella_j2k.<ABI> path"
+            "compiled extension member must be an emuella_j2k/emuella_j2k.* path "
+            "with the suffix of an extension module"
         )
     return path
 
