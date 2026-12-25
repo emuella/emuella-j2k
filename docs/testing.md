@@ -70,9 +70,10 @@ The gate also runs `sh scripts/check-python-binding.sh`, which builds the
 Python extension and checks its inspection, descriptions, refusals and arrays
 against the facade's answers for the project-authored general-path and
 container fixtures, from memory and from paths and file objects, and its
-encodes against the facade's bytes. The interpreter that runs them, `python3`
-or the one that `PYTHON` names, must have numpy 2.1.0 or later. The check
-fails before it builds anything if numpy cannot be imported there. Hosted CI
+encodes against the facade's bytes. It runs the binding's JPIP client and server
+against those of the command-line program, which it builds too. The interpreter
+that runs them, `python3` or the one that `PYTHON` names, must have numpy 2.1.0 or
+later. The check fails before it builds anything if numpy cannot be imported there. Hosted CI
 makes a virtual environment of Python 3.13 for these tests alone and installs
 there the version and hashes in
 `crates/emuella-j2k-python/tests/requirements.txt`, the oldest numpy that the

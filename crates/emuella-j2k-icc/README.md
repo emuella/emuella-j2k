@@ -300,6 +300,10 @@ as page 69 also requires.
 - the grey model of a profile that is not an input, display or output profile
   of grey data (8.3.4, 8.4.4 and 8.5.3).
 
+The last two are for `matrix_model()` and `grey_model()` only: `Profile::transform`
+passes over a model that does not suit the profile, and gives `Error::MissingTag`
+for `A2B0` when nothing else is left.
+
 `Error::Truncated` and `Error::Malformed` name data that contradicts the text,
 which [Version 2](#version-2) changes in places:
 

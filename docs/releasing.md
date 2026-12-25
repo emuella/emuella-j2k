@@ -54,6 +54,8 @@ directory for the evidence. The dry run names 3.10, 3.11, 3.12, 3.13 and 3.14:
 python3 scripts/package-python.py EVIDENCE_DIRECTORY python3.10 python3.14
 ```
 
+The scripts themselves need Python 3.11 or later, although the wheel serves 3.10.
+
 The inspectors permit only the declared members, and a compiled one only when its
 bytes have the SHA-256 of what the build left. Every file that a `NOTICE` names has
 to be in the same package, at the path that it gives.

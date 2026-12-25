@@ -4,7 +4,7 @@
 
 Distribution target: `wasm` (`emuella-j2k-wasm`)
 
-Locked graph: repository `Cargo.lock` SHA-256 `f6a420c83f2ad9675cc6eaec61f8a6e5de6a89c3130616da74f600888fb7c271`.
+Locked graph: repository `Cargo.lock` SHA-256 `32ff9e3b784c2252241fd36f3f8971119794b886ff50db56108a1be8edc3b75c`.
 
 This inventory is derived from `cargo metadata --locked --format-version 1`
 without a platform filter, so `runtime` is the conservative union of normal,

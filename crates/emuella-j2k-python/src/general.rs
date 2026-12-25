@@ -637,7 +637,7 @@ fn plane_array<'py>(
 /// - `icc_black_point_compensation`: whether that rendering maps the profile's
 ///   black to that of the output.
 #[pyclass(frozen, module = "emuella_j2k")]
-struct Decoder {
+pub(crate) struct Decoder {
     bytes: Vec<u8>,
     metadata: Metadata,
 }

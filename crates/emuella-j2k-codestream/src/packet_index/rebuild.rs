@@ -16,7 +16,13 @@
 //! tile-part lengths.
 
 use super::*;
+use crate::part2::{PART2_RSIZ_BIT, admit_decoded, segments::RLT};
 use core::cell::Cell;
+
+/// Rsiz bit 14, which tells of a CAP marker segment.
+const CAP_RSIZ_BIT: u16 = 0x4000;
+/// The bit of Pcap for ISO/IEC 15444-2 (ISO/IEC 15444-1:2024 Table A.11ter).
+const PART2_PCAP_BIT: u32 = 1 << (32 - 2);
 
 /// What a client holds of one data-bin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,6 +433,30 @@ struct TilePart<'a> {
     body: Run<'a>,
 }
 
+/// A CAP marker segment, or none, without what it says of Part 2 (ISO/IEC
+/// 15444-1:2024 A.5.2). Nothing is left of one that says no more.
+fn capability_without_part2(segment: &[u8]) -> Result<Vec<u8>> {
+    if segment.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pcap = read_u32(segment, 4)?;
+    let others = pcap & !PART2_PCAP_BIT;
+    if others == pcap {
+        return Ok(segment.to_vec());
+    }
+    if others == 0 {
+        return Ok(Vec::new());
+    }
+    // There is a Ccap for each bit of Pcap that is set, the highest first.
+    let at = 8 + 2 * (pcap >> 31) as usize;
+    let mut kept = segment.to_vec();
+    kept.drain(at..at + 2);
+    kept[4..8].copy_from_slice(&others.to_be_bytes());
+    let length = read_u16(segment, 2)? - 2;
+    kept[2..4].copy_from_slice(&length.to_be_bytes());
+    Ok(kept)
+}
+
 /// The headers held of one tile, joined.
 struct HeldTile<'a> {
     /// The marker segments to write.
@@ -436,6 +466,8 @@ struct HeldTile<'a> {
     has_header: bool,
     /// Every tile-part is held whole.
     complete: bool,
+    /// It has precinct lengths, which are not written.
+    measured: bool,
 }
 
 impl<'a> HeldTile<'a> {
@@ -450,6 +482,7 @@ impl<'a> HeldTile<'a> {
             parts: Vec::new(),
             has_header: false,
             complete: false,
+            measured: false,
         };
         let Some(bin) = bin else {
             return Ok(held);
@@ -505,8 +538,10 @@ impl<'a> HeldTile<'a> {
     fn keep(&mut self, segment: Segment<'a>, packed: &mut Vec<Segment<'a>>) {
         match segment.marker {
             Marker::Ppt => packed.push(segment),
-            // The packets that these measure are written anew.
+            // The packets that these measure are written anew, and those that
+            // are absent take other lengths.
             Marker::Plt => {}
+            RLT => self.measured = true,
             _ => self.header.push(segment),
         }
     }
@@ -982,10 +1017,15 @@ pub fn rebuild_codestream<'a>(
 
     let mut headers = Written::new(limits.max_bytes);
     headers.put(&Marker::Soc.code().to_be_bytes())?;
+    let mut capability = 0..0;
     for segment in &main.segments {
+        let start = headers.bytes.len();
         // These tell of the tile-parts and packets that the codestream had.
         if !matches!(segment.marker, Marker::Tlm | Marker::Plm | Marker::Ppm) {
             headers.put(&main.bytes[segment.offset..segment.data_offset + segment.data_len])?;
+        }
+        if segment.marker == Marker::Cap {
+            capability = start..headers.bytes.len();
         }
     }
     let mut tiles = Vec::new();
@@ -1006,6 +1046,36 @@ pub fn rebuild_codestream<'a>(
         headers.bytes[ends[0] + 6..ends[0] + 10].copy_from_slice(&length.to_be_bytes());
     }
     headers.put(&Marker::Eoc.code().to_be_bytes())?;
+    // Precinct lengths and the headers that are absent may hold all that a
+    // codestream uses of Part 2, and no other bit of Rsiz tells of the lengths
+    // (ISO/IEC 15444-2:2021 Table A.2). Nothing that is written is of Part 2
+    // then, so neither Rsiz nor CAP declares it. A codestream that is held whole
+    // and uses nothing of what it declares is left for the decoder to refuse, as
+    // it does the original.
+    if main.siz.capabilities & PART2_RSIZ_BIT != 0
+        && tiles.iter().any(|tile| tile.measured || !tile.complete)
+        && matches!(
+            admit_decoded(
+                &source::SliceSource::new(&headers.bytes),
+                Some(limits.index)
+            ),
+            Ok(None)
+        )
+    {
+        // Ccap^2 says more of Part 2, where CAP has it.
+        let kept = capability_without_part2(&headers.bytes[capability.clone()])?;
+        let rsiz = if kept.is_empty() {
+            0
+        } else {
+            main.siz.capabilities & CAP_RSIZ_BIT
+        };
+        for start in &mut starts {
+            *start -= capability.len() - kept.len();
+        }
+        headers.bytes.splice(capability, kept);
+        // Rsiz is the first field of SIZ, which follows SOC.
+        headers.bytes[6..8].copy_from_slice(&rsiz.to_be_bytes());
+    }
     let opened = GeneralPart1Source::open(source::SliceSource::new(&headers.bytes), limits.index);
     let opened = match opened {
         Ok(opened) => opened,

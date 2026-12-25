@@ -3,10 +3,11 @@
 use crate::{
     answer::media_type,
     view::bin_key,
-    wire::{Connection, Framing, Incoming, Url},
+    wire::{Connection, Framing, Incoming, Stop, Url},
 };
 use emuella_j2k::{
-    DataBin, DataBinForm, DataBinRebuild, DataBinRebuildLimits, HeldDataBin, J2kError, rebuild_file,
+    DataBin, DataBinForm, DataBinRebuild, DataBinRebuildLimits, HeldDataBin, J2kError,
+    rebuild_codestream, rebuild_file,
 };
 use emuella_jpip::{
     Cache, CacheLimits, Close, DataMessage, Decoder, EndReason, Event, Field, FieldError,
@@ -17,7 +18,7 @@ use std::{
     error::Error,
     fmt,
     io::{self, ErrorKind},
-    thread,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -143,6 +144,8 @@ pub enum ClientError {
     Stalled(EndReason),
     /// A limit of [`ClientLimits`] on this was reached.
     Limit(&'static str),
+    /// The flag that [`Client::stop_with`] was given is set.
+    Stopped,
     /// What the server sent makes no image, or one that is not supported, or
     /// that the client has no storage for ([`J2kError::AllocationFailed`]).
     Image(J2kError),
@@ -162,6 +165,7 @@ impl fmt::Display for ClientError {
             Self::CacheFull => f.write_str("JPIP client: the cache is full"),
             Self::Stalled(reason) => write!(f, "JPIP client: nothing new comes: {reason:?}"),
             Self::Limit(what) => write!(f, "JPIP client: {what} went over the limit"),
+            Self::Stopped => f.write_str("JPIP client: the caller stopped it"),
             Self::Image(error) => write!(f, "JPIP client: image: {error}"),
         }
     }
@@ -307,6 +311,8 @@ pub struct Client {
     progress: Progress,
     /// When all calls must have ended.
     end: Option<Instant>,
+    /// Ends all calls while it is set.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl fmt::Debug for Client {
@@ -340,6 +346,7 @@ impl Client {
             received: 0,
             progress: Progress::default(),
             end: None,
+            stop: None,
         })
     }
 
@@ -350,6 +357,19 @@ impl Client {
     /// to look up the name of a host, which nothing here can cut short.
     pub fn finish_by(&mut self, end: Option<Instant>) {
         self.end = end;
+    }
+
+    /// Let calls of [`fetch`](Self::fetch) and [`close`](Self::close) end soon
+    /// after another thread sets `stop`, and at once while it is set. A fetch then
+    /// ends with [`Stopped`](ClientError::Stopped), and what had come is kept. It
+    /// takes the place of an earlier flag, and `None` takes that away.
+    ///
+    /// The look-up of a host and the wait for a connection to it are not cut
+    /// short. They have the limits of the system and of
+    /// [`ClientLimits::connect_time`]. On Windows the sending of a request is not
+    /// either, and ends when the time of the call is up.
+    pub fn stop_with(&mut self, stop: Option<Arc<AtomicBool>>) {
+        self.stop = stop;
     }
 
     /// `time` from now, or the end of all calls when that is sooner.
@@ -383,7 +403,10 @@ impl Client {
         let before = self.received;
         let (mut attempts, mut counted) = (1, 1);
         self.progress.start(wanted);
+        let stop = self.stop.clone();
+        let stop = Stop(stop.as_deref());
         loop {
+            stop.check()?;
             let (error, again) = match self.attempt(wanted, deadline) {
                 Ok((_, end)) if self.is_stalled(end, wanted.len) => {
                     return Err(ClientError::Stalled(end));
@@ -404,7 +427,7 @@ impl Client {
                 return Err(error);
             }
             if matches!(error, ClientError::Io(_)) {
-                thread::sleep(self.limits.pause.min(left));
+                stop.sleep(self.limits.pause.min(left))?;
             }
             attempts += 1;
             counted += u32::from(!free);
@@ -442,12 +465,26 @@ impl Client {
     /// `Image`, for data that no image has or that goes over
     /// [`ClientLimits::rebuild`].
     pub fn picture(&self) -> Result<DataBinRebuild, ClientError> {
-        let form = match self.form {
+        let held = |bin| self.held(bin);
+        rebuild_file(&held, self.bins(), &self.limits.rebuild).map_err(ClientError::Image)
+    }
+
+    /// As [`picture`](Self::picture), but always the codestream alone, also of an
+    /// image that is a file on the server. Its colour is not in that.
+    ///
+    /// # Errors
+    /// As for [`picture`](Self::picture).
+    pub fn codestream(&self) -> Result<DataBinRebuild, ClientError> {
+        let held = |bin| self.held(bin);
+        rebuild_codestream(&held, self.bins(), &self.limits.rebuild).map_err(ClientError::Image)
+    }
+
+    /// The data-bins that have the packets.
+    fn bins(&self) -> DataBinForm {
+        match self.form {
             StreamKind::Jpp => DataBinForm::Precincts,
             StreamKind::Jpt => DataBinForm::Tiles,
-        };
-        let held = |bin| self.held(bin);
-        rebuild_file(&held, form, &self.limits.rebuild).map_err(ClientError::Image)
+        }
     }
 
     fn held(&self, bin: DataBin) -> Option<HeldDataBin<'_>> {
@@ -517,11 +554,13 @@ impl Client {
                 let text = request(&self.url, &path, &query, self.form);
                 // Once there is an answer the server has read it, and the answer
                 // itself changes nothing.
-                let _ = connection.send(&text, deadline);
+                let stop = Stop(self.stop.as_deref());
+                let _ = connection.send(&text, deadline, stop);
                 let _ = Incoming {
                     connection: &mut connection,
                     limits: &self.limits,
                     deadline,
+                    stop,
                     received: &mut self.received,
                     ended: &Cell::new(None),
                     budget: self.limits.response_bytes,
@@ -636,13 +675,15 @@ impl Client {
         let Self {
             url, form, limits, ..
         } = self;
+        let stop = Stop(self.stop.as_deref());
         let path = self.channel.as_ref().map_or(&url.path, |on| &on.path);
-        connection.send(&request(url, path, query, *form), deadline)?;
+        connection.send(&request(url, path, query, *form), deadline, stop)?;
         let ended = Cell::new(None);
         let mut incoming = Incoming {
             connection: &mut connection,
             limits,
             deadline,
+            stop,
             received: &mut self.received,
             ended: &ended,
             budget: limits.response_bytes,

@@ -6,9 +6,10 @@ its Python surface carries no compatibility promise before the first release.
 
 The binding is an adapter over the [Rust facade](rust-api.md). It calls the
 facade and adds no codec behaviour: admission, sample values, descriptors,
-encoded bytes and refusals are the facade's. Only the
-[conversion of colours](#colour-conversion) calls another crate, the one that the
-facade renders ICC profiles with. The module also keeps the earlier
+encoded bytes and refusals are the facade's. Only two parts call other crates of
+the project: the [conversion of colours](#colour-conversion) the one that the facade
+renders ICC profiles with, and [JPIP](#jpip) the one that has its client and server.
+The module also keeps the earlier
 `Htj2kCodec` class and `version()` function unchanged. It supports
 [Python 3.10 to 3.14](#versions-of-python).
 
@@ -842,6 +843,150 @@ copy is as large as the arrays and is not counted in `max_working_bytes`.
 the flag: each soon raises `CancelledError`. Python handles signals between
 calls, so an interrupt from the keyboard waits for the encode to end.
 
+## JPIP
+
+[JPIP](jpip.md) lets a program view a part of a large image after only the data for
+that part has come. `JpipServer` offers images, and `JpipClient` fetches from this or
+another server. Both are those of
+[`emuella-jpip-http`](../crates/emuella-jpip-http/README.md), over plain HTTP.
+
+```python
+images = {"harbour.jp2": pathlib.Path("harbour.jp2"), "chart": chart_bytes}
+with emuella_j2k.JpipServer(images) as server:
+    with emuella_j2k.JpipClient(server.url("harbour.jp2")) as client:
+        window = {"region": (7000, 2000, 900, 600), "reduce": 1}
+        report = client.fetch(**window)
+        image = client.decode(**window)         # equal to a decode of the file
+        pathlib.Path("mole.jp2").write_bytes(client.image())
+```
+
+### Networks
+
+**Only programs on the same machine can reach a server**, unless `address` is
+another than `"127.0.0.1"`. There is no encryption, no authentication and no limit on
+what one client takes. Everyone who can reach the port can see every image that the
+server has. To serve others, put a reverse proxy in front of it that has all of
+these. A client does not check that a server is the one that was meant, and what comes
+is not encrypted. It takes every server to be hostile, and a server every client:
+see [the server](jpip.md#whom-it-answers) and [the client](jpip.md#safety).
+
+### The client in Python
+
+`JpipClient(url, *, stream="jpp", **limits)` is a client for one image. The URL is
+like `http://host:port/name`. `stream="jpt"` asks for data by tiles instead of
+precincts. Nothing is sent before the first fetch.
+
+| Member | What it does |
+| --- | --- |
+| `fetch(...)` | Fetches what a window needs and is not there yet, and returns a report |
+| `fetch_headers(*, timeout=None, cancel=None)` | Fetches the headers alone, and returns a report |
+| `image(*, codestream=False)` | The JP2 or JPH file, or the raw codestream, of what has come, as `bytes`. `codestream=True` gives the codestream of a file too |
+| `decode(...)` | Decodes what has come, with the arguments and results of [`Decoder.decode`](#requests). It asks the server for nothing |
+| `image_size` | The width and height of the whole image, or `None` before the headers have come |
+| `bytes_received`, `bytes_held` | All bytes that came, and those of the image that are held |
+| `url`, `limits` | What the client was made with |
+| `forget()` | Drops what is held. The next fetch starts from nothing |
+| `close()` | Ends the session at the server, for which it waits no longer than for a connection. The client cannot be used again. A `with` block does this |
+
+`fetch` takes `region`, `reduce`, `components` and `max_quality_layers` as `decode`
+does, and refuses what the image has not with the same exception, before it asks for
+it. A tile is fetched by its region. A decode of a window is equal to a decode of the
+original once the same window, or a larger one, has come whole. Otherwise what is
+missing is as it would be with fewer quality layers, so a decode shows a lower quality
+there, and does not fail. A few images can be read only with the header of every tile.
+A decode of a region of one raises `JpipIncompleteError` until a fetch without `region`
+has brought them all. These arguments say how to fetch:
+
+| Argument | Default | Values |
+| --- | --- | --- |
+| `max_bytes` | `None` (all) | end when about this many bytes have come, with HTTP and headers. The same call goes on from there |
+| `step` | 1,048,576 | bytes that one request asks for, of 1,024 to 134,217,728 |
+| `timeout` | `None` | seconds for the whole call. Without it only [each request](#limits-of-both) has a limit |
+| `cancel` | `None` | a `CancelFlag` |
+
+The report is a dictionary:
+
+| Key | Value |
+| --- | --- |
+| `complete` | whether all of the window has come |
+| `end` | why the server ended its last answer: `"window_done"`, `"image_done"`, `"window_change"`, `"byte_limit"`, `"quality_limit"`, `"session_limit"`, `"response_limit"`, `"unspecified"` or `"reserved"` |
+| `bytes`, `requests` | what came for this call, and how many requests were sent |
+| `window` | what the server gives, or `None` if the headers left no bytes for it: the `frame_size` of the whole image at the resolution, the `offset` and `size` of the region in it, `components` as pairs of a first and a last one, `max_quality_layers`, and `as_asked`, which is false where the server chose otherwise |
+
+Where a component transform may join the first three components, a fetch of one
+brings them all.
+
+### The server in Python
+
+`JpipServer(images, *, address="127.0.0.1", port=0, hosts=[], ids=None, **limits)`
+runs from its construction. `images` is a dictionary of names, with a path or the
+`bytes` of each. [What can be served](jpip.md#targets) is a raw codestream or a JP2 or
+JPH file. Bytes are copied. A file is read as clients need it, and one that is
+written to afterwards gives errors instead of a mixture. `port=0` leaves the choice of
+the port to the system.
+
+| Member | What it does |
+| --- | --- |
+| `address` | The IP address and port on which it listens |
+| `url(name)` | The URL of an image |
+| `names`, `limits` | What the server was made with |
+| `running` | Whether it has not been stopped |
+| `stop()` | Stops it. Answers that are under way have `stop_time` to end, and all connections and threads are gone when this returns |
+
+It also stops at the end of a `with` block, when nothing refers to it any more, and
+when the interpreter ends. In a [process that `os.fork` made](#waits-threads-and-interrupts),
+the server is not running, and that of the first process goes on.
+
+`hosts` are names under which clients may reach the server, besides `localhost` and
+IP addresses. A request for any other is refused. `ids` maps names of images to what
+clients [know their bytes by](jpip.md#targets). It must change whenever the bytes do.
+Without it a server makes one from the contents of bytes, and from the name, length
+and times of a file.
+
+### Limits of both
+
+Limits are keyword arguments of the constructors, and `limits` has each with its
+number. Times are in seconds. Another name raises `TypeError`. Those of the client,
+[with these defaults](jpip.md#safety), are:
+
+- `connect_time`, `read_time` and `fetch_time`, which is for each request with every
+  attempt, `attempts`, and `pause` between them;
+- `head_bytes`, `headers`, `entries` and `response_bytes` of an answer;
+- `cache_bytes`, `cache_bins` and `cache_ranges`, and `bin_bytes` of one data-bin;
+- `image_bytes`, `image_packets`, `image_packet_state`, `image_boxes`,
+  `image_header_bytes`, `image_markers` and `image_tile_parts` of what `image` makes.
+
+Those of the server, [with these](jpip.md#limits-of-the-server), are:
+
+- `connections`, `requests` on one of them, `head_bytes`, `headers`, `body_bytes`,
+  `query_bytes` and `query_entries`;
+- `idle_time`, `request_time`, `queue_time`, `write_time`, `response_time` and
+  `stop_time`;
+- `sessions`, `session_channels`, `session_waiting`, `session_bins`,
+  `session_capabilities`, `session_idle_time` and `session_time`;
+- `message_bytes`, `response_bytes` and `response_steps` of a response, and
+  `index_bytes` and `indexing` for the packets of tiles;
+- `image_boxes`, `image_box_bytes`, `image_header_bytes`, `image_markers` and
+  `image_tile_parts` of each image.
+
+### Waits, threads and interrupts
+
+Every call that waits does so without the global interpreter lock. Ctrl+C ends a
+wait within about a twentieth of a second, as do a `CancelFlag` and the end of
+`timeout`, also while the client looks up a host or connects. The request may take a
+little longer to end behind the scenes, and the next call waits for that. What had
+come is kept. A second Ctrl+C ends the `close` of a `with` block in the same way.
+
+Threads may share a client. Its calls then follow one another, but its properties
+answer at once and tell how far a fetch is. For fetches at the same time, give each
+thread its own client. A server has threads of its own, which never run Python.
+
+Clients and servers belong to the process that made them. In one that `os.fork` made
+of it, as `multiprocessing` does by default on Linux before Python 3.14, every fetch
+and decode of such a client raises `InvalidArgumentError`, and its `close` and the
+`stop` of a server do nothing. Make another client there. A process that `os.fork`
+made while a server ran keeps its port taken for as long as it runs itself.
+
 ## Exceptions
 
 Every refusal raises a subclass of `emuella_j2k.J2kError`, itself an
@@ -881,6 +1026,27 @@ array of [Part 2](#extensions-of-part-2) that its type cannot hold raises
 `InvalidArgumentError` with the name of the list. The message of a `TypeError` for
 an argument need not name it: from Python 3.11 a note on the exception does, which
 a traceback shows, and Python 3.10 has no notes.
+
+A [JPIP](#jpip) client or server that fails raises a subclass of `JpipError`, itself a
+`J2kError`:
+
+| Exception | When |
+| --- | --- |
+| `JpipConnectionError` | There is no connection, or it was lost, after every attempt |
+| `JpipTimeoutError`, a `JpipConnectionError` | The time for a connection, for more of an answer or for the call is over |
+| `JpipStatusError` | The server refused the request or sends the client elsewhere. `status` is the number of its answer, such as 404 |
+| `JpipProtocolError` | The answer breaks the rules, in the `part` `"http"`, `"header"` or `"message"` |
+| `JpipLimitError` | The answer goes over a limit, or a thousand requests brought too little |
+| `JpipCacheFullError`, a `JpipLimitError` | There is no room for more. `forget` makes some |
+| `JpipChangedError` | The image on the server is another now. What was held is gone, and the next fetch is of the new one |
+| `JpipStalledError` | The server brings nothing new although the window is not complete. `end` is its reason, as in a report |
+| `JpipIncompleteError` | Too little has come to make an image of |
+| `JpipCatalogueError` | An image cannot be served. `name` is its name, and `__cause__` the exception of the codec or the system |
+| `JpipServerError` | The server cannot listen on its address |
+
+What a client makes of the data raises the exceptions of the table above, as do a URL,
+an argument or a use after `close` that makes no sense, with `InvalidArgumentError`,
+and a `CancelFlag`, with `CancelledError`.
 
 A write of an [`Mj2Writer`](#writing-a-motion-jpeg-2000-file) that fails raises
 the `OSError` of the system or the exception of the file object, not a `J2kError`.
@@ -968,6 +1134,15 @@ black-point compensation. The tests require the same numbers to the last bit and
 same refusals, for these and for profiles with a byte changed or the end cut off.
 Others give arrays of every layout, refuse every kind of argument, use the
 interpreter while an array is converted, and end a long conversion with a signal.
+
+The JPIP client and server run against each other and against `serve` and `fetch` of
+the command-line program, in both forms of stream, and each window that comes must
+decode as it does from the original. Servers that refuse, break the rules, send too
+much, too little or nothing at all must give the exception for that. A flag, an
+interrupt and the end of a time must end a wait, and servers must stop with
+connections open, at the end of a block, at the end of the interpreter and not in a
+process that was forked. All of this is on the loopback interface, on ports that the
+system chooses.
 
 For encoding, the example writes the samples of images made from arithmetic,
 the arguments of each call and the facade's answer to the same request. The

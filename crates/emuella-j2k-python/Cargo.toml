@@ -22,6 +22,8 @@ bytemuck = "1.23.1"
 emuella-j2k-codestream = { workspace = true, features = ["std"] }
 emuella-j2k-core = { workspace = true, features = ["std"] }
 emuella-j2k-icc.workspace = true
+emuella-jpip = { workspace = true, features = ["std"] }
+emuella-jpip-http = { workspace = true }
 numpy.workspace = true
 # One build serves every supported Python, by the stable ABI of the oldest.
 pyo3 = { workspace = true, features = ["abi3-py310", "extension-module"] }

@@ -243,6 +243,17 @@ fn streams() -> Vec<(alloc::string::String, Vec<u8>, u16)> {
         }
     }
 
+    let mut spec = spread(ProgressionOrder::Rpcl);
+    spec.tile_parts = 1;
+    spec.packet_lengths = Lengths::Plt;
+    let measured = |spec: &SyntheticSpec| {
+        codestream::part2_fixture::with_precinct_lengths_in_tile_parts(&stream(spec, 3), 2)
+    };
+    let lengths = measured(&spec);
+    spec.irreversible = true;
+    spec.code_block_style = 0x40;
+    let high_throughput_lengths = measured(&spec);
+
     let mut spec = spread(ProgressionOrder::Lrcp);
     spec.sop = true;
     spec.eph = true;
@@ -302,6 +313,12 @@ fn streams() -> Vec<(alloc::string::String, Vec<u8>, u16)> {
         ],
     );
     add("a decomposition of Part 2".into(), &spec);
+    streams.push(("precinct lengths".into(), lengths, 3));
+    streams.push((
+        "precinct lengths of high throughput".into(),
+        high_throughput_lengths,
+        3,
+    ));
     streams
 }
 
@@ -923,7 +940,10 @@ fn a_plan_holds_what_its_window_needs() {
 /// resolutions and components it needs.
 #[test]
 fn a_plan_of_part_2_sub_bands_takes_whole_resolutions() {
-    let (_, bytes, _) = streams().pop().unwrap();
+    let (_, bytes, _) = streams()
+        .into_iter()
+        .find(|(name, ..)| name.contains("Part 2"))
+        .unwrap();
     let index = DataBinIndex::open(SliceSource::new(&bytes)).unwrap();
     let tiles = index.tiles().unwrap();
     let window = DataBinWindow::new(1, [10, 8], [11, 9]).with_components(Some(vec![0]));

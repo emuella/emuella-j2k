@@ -512,6 +512,77 @@ pub fn with_precinct_lengths(bytes: &[u8], layers: usize, wide: bool) -> Vec<u8>
     with_segments(bytes, 0x8000, &[], &tiles)
 }
 
+/// Split each tile-part of what [`with_precinct_lengths`] gives in two, each of
+/// which holds the lengths of its own precincts, the first after an index.
+///
+/// # Panics
+///
+/// Panics as [`with_component_transforms`] does.
+#[must_use]
+pub fn with_precinct_lengths_in_tile_parts(bytes: &[u8], layers: usize) -> Vec<u8> {
+    let bytes = with_precinct_lengths(bytes, layers, true);
+    let word = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let after = |at: usize| at + 2 + usize::from(word(at + 2));
+    let mut at = 2;
+    while word(at) != 0xff90 {
+        at = after(at);
+    }
+    let mut output = bytes[..at].to_vec();
+    while word(at) == 0xff90 {
+        let end = at + u32::from_be_bytes(bytes[at + 6..at + 10].try_into().unwrap()) as usize;
+        let mut header = Vec::new();
+        let mut lengths = Vec::new();
+        let mut segment = at + 12;
+        while word(segment) != 0xff93 {
+            let next = after(segment);
+            match word(segment) {
+                // The last of them has the lengths.
+                RLT => {
+                    lengths = bytes[segment + 8..next]
+                        .as_chunks()
+                        .0
+                        .iter()
+                        .map(|length| u32::from_be_bytes(*length))
+                        .collect();
+                }
+                // PLT would have to be split as well.
+                0xff58 => {}
+                _ => header.extend(&bytes[segment..next]),
+            }
+            segment = next;
+        }
+        let (first, second) = lengths.split_at(lengths.len() / 2);
+        let start = segment + 2;
+        let middle = start + first.iter().sum::<u32>() as usize;
+        let run = rlt(first, true);
+        let index = join(
+            &(run.1.len() as u32 + 4).to_be_bytes(),
+            &((first.len() as u16) << 1 | 1).to_be_bytes(),
+        );
+        for (part, segments, packets) in [
+            (0, vec![(RLT, index), run], start..middle),
+            (1, vec![rlt(second, true)], middle..end),
+        ] {
+            let sot = output.len();
+            output.extend(&bytes[at..at + 10]);
+            output.extend([part, 2]);
+            if part == 0 {
+                output.extend(&header);
+            }
+            for (code, payload) in &segments {
+                push(&mut output, *code, payload);
+            }
+            output.extend([0xff, 0x93]);
+            output.extend(&bytes[packets]);
+            let length = (output.len() - sot) as u32;
+            output[sot + 6..sot + 10].copy_from_slice(&length.to_be_bytes());
+        }
+        at = end;
+    }
+    output.extend(&bytes[at..]);
+    output
+}
+
 /// An RLT segment with precinct lengths of 32 or 16 bits.
 #[must_use]
 pub fn rlt(lengths: &[u32], wide: bool) -> Segment {

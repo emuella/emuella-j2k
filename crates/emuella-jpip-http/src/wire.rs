@@ -11,6 +11,8 @@ use std::{
     cell::Cell,
     io::{self, ErrorKind, Read, Write},
     net::{Ipv6Addr, TcpStream, ToSocketAddrs},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -193,6 +195,49 @@ fn left(deadline: Instant) -> io::Result<Duration> {
     Ok(left)
 }
 
+/// The flag that ends the waits of a client, if it has one.
+#[derive(Clone, Copy)]
+pub(crate) struct Stop<'a>(pub Option<&'a AtomicBool>);
+
+impl Stop<'_> {
+    /// How long a wait goes on before it looks at the flag.
+    const LOOK: Duration = Duration::from_millis(50);
+
+    pub fn check(self) -> Result<(), ClientError> {
+        match self.0 {
+            Some(stop) if stop.load(Ordering::SeqCst) => Err(ClientError::Stopped),
+            _ => Ok(()),
+        }
+    }
+
+    /// The part of a wait of `time` that ends before the next look.
+    fn part(self, time: Duration) -> Duration {
+        match self.0 {
+            Some(_) => time.min(Self::LOOK),
+            None => time,
+        }
+    }
+
+    pub fn sleep(self, time: Duration) -> Result<(), ClientError> {
+        let start = Instant::now();
+        loop {
+            self.check()?;
+            let left = time.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Ok(());
+            }
+            thread::sleep(self.part(left));
+        }
+    }
+}
+
+/// Whether a read or a write ended because its time was up. What that looks like
+/// depends on the system.
+fn is_over(error: &io::Error) -> bool {
+    let kind = error.kind();
+    kind == ErrorKind::WouldBlock || (cfg!(windows) && kind == ErrorKind::TimedOut)
+}
+
 impl Connection {
     /// Connect to the first address of the host that answers.
     pub fn open(url: &Url, limits: &ClientLimits, deadline: Instant) -> io::Result<Self> {
@@ -229,14 +274,25 @@ impl Connection {
         self.rest[self.at..].is_empty() && quiet().unwrap_or(false)
     }
 
-    pub fn send(&self, mut bytes: &[u8], deadline: Instant) -> io::Result<()> {
+    pub fn send(
+        &self,
+        mut bytes: &[u8],
+        deadline: Instant,
+        stop: Stop<'_>,
+    ) -> Result<(), ClientError> {
         while !bytes.is_empty() {
-            self.stream.set_write_timeout(Some(left(deadline)?))?;
+            stop.check()?;
+            let left = left(deadline)?;
+            // Windows does not say what a write has sent whose time was up, so
+            // there it is not cut into parts. A request seldom has to wait.
+            let time = if cfg!(windows) { left } else { stop.part(left) };
+            self.stream.set_write_timeout(Some(time))?;
             match (&self.stream).write(bytes) {
-                Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero).into()),
                 Ok(count) => bytes = &bytes[count..],
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
+                Err(error) if is_over(&error) && !cfg!(windows) => {}
+                Err(error) => return Err(error.into()),
             }
         }
         Ok(())
@@ -248,6 +304,7 @@ pub(crate) struct Incoming<'a> {
     pub connection: &'a mut Connection,
     pub limits: &'a ClientLimits,
     pub deadline: Instant,
+    pub stop: Stop<'a>,
     /// Counts every byte that comes.
     pub received: &'a mut u64,
     /// When the last message came. What is left of the body then is only its
@@ -270,19 +327,22 @@ impl Incoming<'_> {
         let Connection { stream, rest, at } = &mut *self.connection;
         rest.drain(..std::mem::take(at));
         let start = rest.len();
+        let asked = Instant::now();
         let count = loop {
-            let time = left(until)?.min(self.limits.read_time);
+            self.stop.check()?;
+            let quiet = self.limits.read_time.saturating_sub(asked.elapsed());
+            if quiet.is_zero() {
+                return Err(io::Error::from(ErrorKind::TimedOut).into());
+            }
+            let time = self.stop.part(left(until)?.min(quiet));
             stream.set_read_timeout(Some(time))?;
             rest.resize(start + PART, 0);
             let read = stream.read(&mut rest[start..]);
             rest.truncate(start + *read.as_ref().unwrap_or(&0));
             match read {
                 Ok(count) => break count,
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                // What a wait that is over looks like depends on the system.
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    return Err(io::Error::from(ErrorKind::TimedOut).into());
-                }
+                // The next turn finds whether all the time is up.
+                Err(error) if error.kind() == ErrorKind::Interrupted || is_over(&error) => {}
                 Err(error) => return Err(error.into()),
             }
         };
