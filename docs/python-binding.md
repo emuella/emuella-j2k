@@ -275,22 +275,24 @@ diffuser, so white paper is darker than 1. The others are relative to the medium
 Nothing is rounded: multiply sRGB by 255 and round it for `uint8`.
 
 `InvalidInputError` is for a profile that is damaged, cut off or contrary to its
-version, and for one without a tag that it must have. `UnsupportedError`, with the
-feature `"color_model"`, is for one that is not converted:
+version, and for one without a tag that it must have. That includes a profile with
+colorants and curves alone, or a grey curve alone, that the crate does not evaluate
+for its class, colour space or connection space: the message names a tag that it
+would need, such as the table `A2B0`. `UnsupportedError`, with the feature
+`"color_model"`, is for one that is not converted:
 
 - of a major version other than 2 and 4;
 - a DeviceLink, Abstract or NamedColor profile;
 - with only floating-point tags (`D2B0` to `D2B3`) for the intent;
 - with a table that is a `lut8Type` to XYZ, which has no encoding for it, or that
   does not give three numbers;
-- with a parametric curve of a function type other than 0 to 4;
-- with colorants and curves, or a grey curve, in a class or a colour space that
-  the crate does not evaluate them for; and
+- with a parametric curve of a function type other than 0 to 4; and
 - for black-point compensation, one whose colours are not grey, RGB, CMYK or
   L\*a\*b\*, a CMYK profile whose only tags from the profile connection space are
   floating-point (`B2D0` to `B2D3`), or an `"icc_absolute_colorimetric"` conversion.
 
-The guide of the crate has the [whole list](../crates/emuella-j2k-icc/README.md#what-is-refused).
+[What is refused](../crates/emuella-j2k-icc/README.md#what-is-refused) in the guide
+of the crate has the details.
 
 `IccProfile` refuses what the header and the table of tags show, and `convert` the
 rest: it reads only the tags that its intent needs, so it can refuse one intent and

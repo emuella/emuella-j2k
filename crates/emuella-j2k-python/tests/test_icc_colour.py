@@ -287,6 +287,22 @@ class Refusals(Colour):
         with self.assertRaisesRegex(KeyError, "its own"):
             self.profile("matrix-gamma.icc").convert([0.5, Number(), 0.5])
 
+    def test_curves_that_are_not_evaluated(self):
+        """Without a table, such a profile lacks the tag of one."""
+        for name, at, field in (
+            ("matrix-gamma", 12, b"prtr"),
+            ("matrix-gamma", 12, b"spac"),
+            ("matrix-gamma", 16, b"CMYK"),
+            ("matrix-gamma", 20, b"Lab "),
+            ("grey-input-xyz", 12, b"spac"),
+        ):
+            with self.subTest(name=name, field=field):
+                data = bytearray((pathlib.Path(FIXTURES) / "colour" / f"{name}.icc").read_bytes())
+                data[at : at + 4] = field
+                profile = emuella_j2k.IccProfile(bytes(data))
+                with self.assertRaisesRegex(emuella_j2k.InvalidInputError, "'A2B0'"):
+                    profile.convert([0.5] * profile.info["channels"])
+
     def test_storage_that_cannot_be_had(self):
         # The copy of the second is larger than any array can be, and so is the
         # result of the last, which has no numbers but counts as if it had.
