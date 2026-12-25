@@ -103,7 +103,39 @@ jobs:
           path: nextest-reports/*/junit.xml
           if-no-files-found: warn
 
-  # Windows x86-64, beside the job above and in two parts, neither of which
+  # The binding's tests on the supported versions of Python that the job above
+  # does not use. One build serves them all, and needs nothing from another job.
+  binding-versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: clippy,rustfmt
+      - name: Provide the other versions of Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: |
+            3.10
+            3.11
+            3.12
+            3.14
+      - name: Install pinned numpy in an environment of each
+        run: |
+          for version in 3.10 3.11 3.12 3.14; do
+            "python$version" -m venv "$RUNNER_TEMP/python$version"
+            "$RUNNER_TEMP/python$version/bin/python" -m pip install \
+              --disable-pip-version-check --no-deps --only-binary :all: \
+              --require-hashes -r crates/emuella-j2k-python/tests/requirements.txt
+          done
+      - name: Test the Python binding on each
+        run: >-
+          sh scripts/check-python-binding.sh
+          "$RUNNER_TEMP/python3.10/bin/python" "$RUNNER_TEMP/python3.11/bin/python"
+          "$RUNNER_TEMP/python3.12/bin/python" "$RUNNER_TEMP/python3.14/bin/python"
+
+  # Windows x86-64, beside the jobs above and in two parts, neither of which
   # needs anything from another. Every step runs, so that one run shows all
   # that fails. What does not depend on the system is checked above alone.
   windows-tests:
@@ -156,11 +188,22 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+      - name: Provide the oldest supported Python
+        id: oldest_python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+          update-environment: false
       - name: Install pinned numpy for the binding's tests
-        run: >-
-          python -m pip install --disable-pip-version-check --no-deps
-          --only-binary :all: --require-hashes
-          -r crates/emuella-j2k-python/tests/requirements.txt
+        shell: bash
+        env:
+          OLDEST_PYTHON: ${{ steps.oldest_python.outputs.python-path }}
+        run: |
+          for python in python "$OLDEST_PYTHON"; do
+            "$python" -m pip install --disable-pip-version-check --no-deps \
+              --only-binary :all: --require-hashes \
+              -r crates/emuella-j2k-python/tests/requirements.txt
+          done
       - name: Restore Rust build cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -174,8 +217,8 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         env:
-          PYTHON: python
-        run: sh scripts/check-python-binding.sh
+          OLDEST_PYTHON: ${{ steps.oldest_python.outputs.python-path }}
+        run: sh scripts/check-python-binding.sh python "$OLDEST_PYTHON"
       - name: Lint what is compiled for Windows
         if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
