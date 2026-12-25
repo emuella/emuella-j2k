@@ -2517,9 +2517,9 @@ fn with_bytes(input: &[u8], bytes: &[(usize, u8)]) -> Vec<u8> {
 
 /// The quantisation mutations that the deleted R15 codestream tests held,
 /// with the public answers of the general path and the domain adapter
-/// pinned as they stood when R15 retired: the route, and the digests of the
-/// output or the refusal. The
-/// scalar-derived fixture with the derived exponent of its selected
+/// pinned at R15 retirement, except that an exponent which leaves no
+/// magnitude planes now fails at its QCC, before the HT cleanup pass.
+/// The scalar-derived fixture with the derived exponent of its selected
 /// component collapsed, QCC and QCD styles 0x63 and a QCC exponent of 31;
 /// the heterogeneous fixture with QCC style 0x43 and a QCC exponent of 31;
 /// and the six-level fixture with its unused QCD and unselected QCC
@@ -2548,6 +2548,13 @@ fn retired_ht_reduced_component_quantiser_mutations_keep_their_answers() {
         (
             "scalar QCC(0) exponent collapse",
             (qcc(0).data_offset + 2, 0),
+            "InvalidInput { offset: Some(139), message: \"quantization exponent and guard bits produce no decodable magnitude bitplanes\" }",
+        ),
+        (
+            // With three guards, four is the smallest LL exponent that
+            // leaves a plane at level six. The packet still fails as before.
+            "scalar QCC(0) with one plane in the finest bands",
+            (qcc(0).data_offset + 2, 4 << 3),
             "InvalidInput { offset: None, message: \"HT cleanup pass lies below the sub-band's least significant bit-plane\" }",
         ),
         (

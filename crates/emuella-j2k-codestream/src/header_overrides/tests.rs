@@ -221,9 +221,11 @@ fn a_derived_declaration_keeps_the_step_that_it_signals() {
             // Every level above the first two lowers the exponent by one.
             let subbands = 1 + 3 * usize::from(levels);
             assert!(declaration.subband_count() >= subbands);
-            let all = declaration.expanded(subbands).unwrap().steps;
-            assert_eq!(all.len(), subbands);
-            assert_eq!(all[subbands - 1].exponent, exponent + 1 - levels);
+            let finest = declaration
+                .quantization
+                .resolved_step(subbands - 1, None)
+                .unwrap();
+            assert_eq!(finest.exponent, i16::from(exponent + 1 - levels));
         }
     }
 }
@@ -306,7 +308,8 @@ fn declare(
     let code = if component.is_some() { QCC } else { QCD };
     let offset = segment(bytes, code, &payload);
     Steps {
-        count: if derived { 97 } else { subbands + more },
+        // Two guard bits and LL exponent nine serve ten detail levels.
+        count: if derived { 1 + 3 * 10 } else { subbands + more },
         derived,
         serves: more > 0 && !derived,
         offset,

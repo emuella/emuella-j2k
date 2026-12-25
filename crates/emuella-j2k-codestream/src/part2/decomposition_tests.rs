@@ -528,6 +528,46 @@ fn structures_drawn_at_random_decode() {
     }
 }
 
+#[test]
+fn dfs_widths_decode_with_component_and_tile_styles() {
+    for wide in [0, 1] {
+        let (mut spec, components) = image((37, 27), 8, |spec| {
+            spec.decomposition_segments = vec![dfs(1, &SPLITS), dfs(2, &[3])];
+            spec.decomposition_segments[wide].1.insert(0, 0);
+            spec.decompose(0x81, first_splits());
+        });
+        let mut second = spec.clone();
+        second.decompose(0x82, vec![Down(vec![Coded])]);
+        spec.component_coding = vec![(1, second)];
+        assert_decodes(&spec, &components, "DFS in COD and COC");
+    }
+
+    let (mut spec, components) = image((37, 27), 8, structured);
+    spec.decomposition_segments[0].1.insert(0, 0);
+    assert_decodes(&spec, &components, "wide DFS with tile ADS");
+}
+
+#[test]
+fn dfs_width_does_not_depend_on_which_style_is_named() {
+    let named = |index: u8, splits: &[u8]| {
+        Headers::new(0x8020)
+            .main(COD, cod(0, 0, 0, 0x80 | index, 1))
+            .main(fixture::QCD, [0x40, 64, 72])
+            .main(DFS_CODE, join(&[0], &dfs(index, splits).1))
+            .bytes()
+    };
+    assert!(open(&named(15, &[2])).is_ok());
+    // Even a reference to index 5 cannot decide the width of this segment.
+    assert_eq!(
+        refused(&named(5, &[2])).0,
+        crate::UnsupportedConstruct::Part2Capabilities
+    );
+    for splits in [&[][..], &[1; 33]] {
+        assert!(rejected(&named(15, splits)).contains("between one and 32"));
+    }
+    assert!(rejected(&named(15, &[0])).contains("selects no split"));
+}
+
 /// A tile's COD takes the number of levels of each component from the main
 /// header, and one that holds a number of levels, or none, leaves Annex F
 /// or keeps the main header's decomposition.

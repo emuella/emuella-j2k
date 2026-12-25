@@ -1455,9 +1455,7 @@ fn admit_with_part2(
                 let state = &headers.state;
                 tile_styles = tile_component_styles(state, siz.component_count(), rect.tile_index)?;
                 validate_tile_component_styles(siz, &tile_styles, part15_mode)?;
-                let quantization =
-                    tile_component_quantization(state, rect.tile_index, &tile_styles)?;
-                validate_tile_bitplanes(maxshifts, rect.tile_index, &quantization)?;
+                tile_component_quantization(state, rect.tile_index, &tile_styles, maxshifts)?;
                 validate_tile_progression(headers, codestream, rect.tile_index, &tile_styles)?;
                 tile_styles.as_slice()
             }
@@ -1579,27 +1577,6 @@ fn validate_tile_component_styles(
             Some(Marker::Coc),
             "the multiple component transform requires one wavelet transform on components 0 to 2",
         ));
-    }
-    Ok(())
-}
-
-/// Check that every sub-band of one tile fits the classic Tier-1 coefficient
-/// store: its magnitude bit-planes (equation E-2, PDF page 130), with any
-/// Maxshift added (H.1, PDF page 156, equation H-3), as packet decoding will
-/// require. Wide components reach this bound first.
-fn validate_tile_bitplanes(
-    maxshifts: &Maxshifts,
-    tile_index: u16,
-    quantization: &[ComponentQuantization],
-) -> Result<()> {
-    for (component, quantization) in (0_u16..).zip(quantization) {
-        let shift = maxshifts.shift(tile_index, component);
-        for subband in 0..quantization.steps.len() {
-            // HT code-blocks share the sub-band's Part 1 bit-plane count.
-            let available =
-                quantization.available_bitplanes(subband, EntropyCoder::ClassicTier1)?;
-            coded_bitplanes(available, shift)?;
-        }
     }
     Ok(())
 }
@@ -2061,93 +2038,58 @@ fn tile_quantization_declarations(
 /// Effective quantisation of every component in one tile (A.6.4, A.6.5):
 /// tile QCC, then tile QCD, then main QCC, then main QCD. Each declaration
 /// must suit its component's transform and provide every sub-band of the
-/// tile-component, and every sub-band must have a decodable magnitude
-/// bitplane. A scalar-derived declaration is expanded here by equation E-5
-/// from its LL step.
-pub(crate) fn tile_component_quantization(
-    state: &EffectiveHeaderState,
+/// tile-component. Check E-2 at the actual depth of each sub-band.
+/// Admission also checks the magnitude store with any Maxshift added.
+pub(crate) fn tile_component_quantization<'a>(
+    state: &'a EffectiveHeaderState,
     tile_index: u16,
     styles: &[CodingStyleMarker],
-) -> Result<Vec<ComponentQuantization>> {
-    let mut quantization = Vec::new();
-    quantization
-        .try_reserve_exact(styles.len())
-        .map_err(|_| CodestreamError::allocation_failed())?;
+    maxshifts: &Maxshifts,
+) -> Result<Vec<&'a QuantizationDeclaration>> {
     let declarations = tile_quantization_declarations(state, styles.len(), tile_index)?;
     let mut decompositions = TileDecompositions::new(state.decompositions.as_ref(), tile_index);
-    for ((component, declaration), style) in (0..).zip(declarations).zip(styles) {
+    for ((component, declaration), style) in (0..).zip(&declarations).zip(styles) {
+        let quantization = &declaration.quantization;
         validate_quantization_transform_compatibility(
-            declaration.quantization.style,
+            quantization.style,
             style.transform,
             declaration.marker,
             declaration.marker_offset,
         )?;
         let decomposition = decompositions.get(component)?;
-        if let Some(decomposition) = &decomposition
-            && declaration.quantization.style == transform::QuantizationStyle::ScalarDerived
-        {
-            quantization.push(derived_quantization(declaration, decomposition)?);
-            continue;
-        }
         let expected = match &decomposition {
             Some(decomposition) => decomposition.bands().len(),
             None => coding_style_subband_count(*style)?,
         };
-        if declaration.subband_count() < expected {
+        if quantization.style != transform::QuantizationStyle::ScalarDerived
+            && declaration.subband_count() < expected
+        {
             return Err(invalid(
                 Some(declaration.marker_offset),
                 Some(declaration.marker),
                 "quantisation does not provide every sub-band of its tile-component",
             ));
         }
-        let resolved = declaration.expanded(expected)?;
-        for subband in 0..expected {
-            resolved.available_bitplanes(subband, EntropyCoder::ClassicTier1)?;
+        let shift = maxshifts.shift(tile_index, component);
+        for index in 0..expected {
+            let step = quantization
+                .resolved_step(index, decomposition.as_deref())
+                .map_err(|error| match error {
+                    CodestreamError::Unsupported {
+                        construct, message, ..
+                    } => unsupported(
+                        Some(declaration.marker_offset),
+                        Some(declaration.marker),
+                        construct,
+                        message,
+                    ),
+                    other => other,
+                })?;
+            let available = step.magnitude_planes(quantization.guard_bits)?;
+            coded_bitplanes(available, shift)?;
         }
-        quantization.push(resolved);
     }
-    Ok(quantization)
-}
-
-/// The steps that a scalar-derived declaration gives the sub-bands of an
-/// arbitrary decomposition, by Equation E-5 of ISO/IEC 15444-1 with the level
-/// counts n_b of ISO/IEC 15444-2, Annex F.
-fn derived_quantization(
-    declaration: &QuantizationDeclaration,
-    decomposition: &Decomposition,
-) -> Result<ComponentQuantization> {
-    let base = *declaration
-        .quantization
-        .steps
-        .first()
-        .ok_or(CodestreamError::SizeOverflow)?;
-    let refusal = |message| {
-        unsupported(
-            Some(declaration.marker_offset),
-            Some(declaration.marker),
-            UnsupportedConstruct::Part2Capabilities,
-            message,
-        )
-    };
-    let exponent = decomposition
-        .derived_exponents(base.exponent)
-        .map_err(refusal)?;
-    let steps = decomposition
-        .bands()
-        .iter()
-        .map(|band| {
-            transform::IrreversibleQuantizationStep::new(exponent(band), base.mantissa)
-                .map_err(|_| refusal("derived quantisation gives a sub-band an exponent above 31"))
-        })
-        .try_collect_header()?;
-    let quantization = ComponentQuantization {
-        steps,
-        ..declaration.quantization
-    };
-    for subband in 0..quantization.steps.len() {
-        quantization.available_bitplanes(subband, EntropyCoder::ClassicTier1)?;
-    }
-    Ok(quantization)
+    Ok(declarations)
 }
 
 /// Admit marker segments by where they occur. Tile-header coding,
@@ -3829,7 +3771,9 @@ fn decode_tile(
         undecided_mixed: &plan.undecided_mixed,
         bypass_bitplane: plan.bypass_bitplane,
         block_quantisers: &plan.quantisers,
-        quantisers: quantisers.map(|quantisers| (quantisers, tile.rect.tile_index)),
+        headers: &scope.effective_headers()?.state,
+        tile: tile.rect.tile_index,
+        quantisers,
         masks: &masks_of_slots,
         reuse,
     };
@@ -4196,9 +4140,11 @@ struct ComponentGeometry<'a> {
     bypass_bitplane: u8,
     /// The quantisers of code-blocks whose precincts have their own, in order
     /// of their keys.
-    block_quantisers: &'a [(PacketCodeBlockKey, Quantiser)],
-    /// The Part 2 quantisers, and the tile to find them for.
-    quantisers: Option<(&'a Quantisers, u16)>,
+    block_quantisers: &'a [(PacketCodeBlockKey, SubbandQuantiser)],
+    headers: &'a EffectiveHeaderState,
+    tile: u16,
+    /// The Part 2 quantisers.
+    quantisers: Option<&'a Quantisers>,
     /// The visual masking of the slots whose retained resolutions have any.
     masks: &'a [Option<Part2VisualMasking>],
     /// Where coefficient planes and code-block scratch are taken from and
@@ -4835,43 +4781,72 @@ impl ComponentGeometry<'_> {
         }
     }
 
+    fn precinct_quantiser(
+        &self,
+        contribution: &PacketCodeBlockContribution,
+    ) -> Option<SubbandQuantiser> {
+        if self.block_quantisers.is_empty() {
+            return None;
+        }
+        let key = PacketCodeBlockKey {
+            component_index: contribution.component_index,
+            resolution: contribution.resolution,
+            subband_index: contribution.subband_index,
+            code_block_x: contribution.code_block_x,
+            code_block_y: contribution.code_block_y,
+        };
+        let at = self
+            .block_quantisers
+            .binary_search_by_key(&key, |(key, _)| *key)
+            .ok()?;
+        Some(self.block_quantisers[at].1)
+    }
+
+    /// The index in QCD order. In arbitrary decompositions the packet
+    /// carries a local index within the resolution.
+    fn band_index(&self, slot: usize, contribution: &PacketCodeBlockContribution) -> usize {
+        let first = self.decomposition(slot).map_or(0, |decomposition| {
+            decomposition.bands_of(contribution.resolution).0
+        });
+        first + usize::from(contribution.subband_index)
+    }
+
+    /// Public packet metadata carries only unsigned steps. For a negative
+    /// exponent, recover the full step from the effective declaration. A
+    /// precinct override already keeps its resolved step with the plan.
+    fn irreversible_step(
+        &self,
+        slot: usize,
+        contribution: &PacketCodeBlockContribution,
+    ) -> Result<ResolvedStep> {
+        if let Some(step) = contribution.irreversible_quantization_step {
+            return Ok(step.into());
+        }
+        if let Some(quantiser) = self.precinct_quantiser(contribution) {
+            return quantiser.step.ok_or(CodestreamError::SizeOverflow);
+        }
+        let declaration = self
+            .headers
+            .quantization(self.tile, contribution.component_index);
+        declaration.quantization.resolved_step(
+            self.band_index(slot, contribution),
+            self.decomposition(slot),
+        )
+    }
+
     /// The quantiser of a contribution to `slot`.
     fn quantiser(&self, slot: usize, contribution: &PacketCodeBlockContribution) -> Quantiser {
-        if !self.block_quantisers.is_empty() {
-            let key = PacketCodeBlockKey {
-                component_index: contribution.component_index,
-                resolution: contribution.resolution,
-                subband_index: contribution.subband_index,
-                code_block_x: contribution.code_block_x,
-                code_block_y: contribution.code_block_y,
-            };
-            let found = self
-                .block_quantisers
-                .binary_search_by_key(&key, |(key, _)| *key);
-            if let Some((_, quantiser)) = found.ok().and_then(|at| self.block_quantisers.get(at)) {
-                return *quantiser;
-            }
+        if let Some(quantiser) = self.precinct_quantiser(contribution) {
+            return quantiser.quantiser;
         }
-        let (Some((quantisers, tile)), Some(component)) =
-            (self.quantisers, self.decode_set.get(slot))
-        else {
+        let Some(quantisers) = self.quantisers else {
             return Quantiser::Scalar(0);
         };
-        if let Some(decomposition) = self.decomposition(slot) {
-            let (first, _) = decomposition.bands_of(contribution.resolution);
-            let band = first + usize::from(contribution.subband_index);
-            return quantisers.get(tile, *component, band);
-        }
-        // The sub-bands in the order of QCD: LL, then HL, LH and HH of each
-        // resolution (ISO/IEC 15444-1 A.6.4).
-        let orientation = match contribution.subband {
-            PacketSubbandKind::LowLow => 0,
-            PacketSubbandKind::HighLow => 1,
-            PacketSubbandKind::LowHigh => 2,
-            PacketSubbandKind::HighHigh => 3,
-        };
-        let below = usize::from(contribution.resolution.saturating_sub(1)) * 3;
-        quantisers.get(tile, *component, below + orientation)
+        quantisers.get(
+            self.tile,
+            contribution.component_index,
+            self.band_index(slot, contribution),
+        )
     }
 
     /// Refuse contribution `index` when it is the zero-length placeholder of
@@ -5332,10 +5307,14 @@ impl ComponentGeometry<'_> {
             // decode of its code-blocks to report it.
             let scale = match self.style(slot)?.transform {
                 WaveletTransform::Reversible53 => 1.0,
-                WaveletTransform::Irreversible97 => {
-                    band_step_size::<f32>(siz, contribution, self.log2_gain(slot, contribution))
-                        .map_or(f64::INFINITY, f64::from)
-                }
+                WaveletTransform::Irreversible97 => band_step_size::<f32>(
+                    siz,
+                    self,
+                    slot,
+                    contribution,
+                    self.log2_gain(slot, contribution),
+                )
+                .map_or(f64::INFINITY, f64::from),
             };
             record_peak(&mut peaks[slot], contribution, largest, scale);
         }
@@ -6325,7 +6304,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                     return Ok(());
                 }
                 let gain = geometry.log2_gain(slot, contribution);
-                let delta = band_step_size::<T>(siz, contribution, gain)?;
+                let delta = band_step_size::<T>(siz, &geometry, slot, contribution, gain)?;
                 geometry.stop.check()?;
                 geometry.check_decided(index)?;
                 let shift = geometry.shift(slot)?;
@@ -6590,6 +6569,8 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
 /// whose gain has the base two logarithm `gain`.
 fn band_step_size<T: IrreversibleSample>(
     siz: &SizMarker,
+    geometry: &ComponentGeometry<'_>,
+    slot: usize,
     contribution: &PacketCodeBlockContribution,
     gain: u8,
 ) -> Result<T> {
@@ -6597,21 +6578,30 @@ fn band_step_size<T: IrreversibleSample>(
         .components
         .get(usize::from(contribution.component_index))
         .ok_or(CodestreamError::SizeOverflow)?;
-    let step = contribution.irreversible_quantization_step.ok_or_else(|| {
-        invalid(
-            None,
-            Some(Marker::Qcd),
-            "the irreversible transform requires a scalar quantisation step \
-                     for every sub-band",
-        )
-    })?;
-    // Part 1 has no gain above that of HH. The splits of an arbitrary
-    // decomposition multiply theirs, by a power of two that is exact.
+    let resolved = geometry.irreversible_step(slot, contribution)?;
+    // E-3 scales by a power of two. Factor a negative exponent into
+    // the scale just like excess gain in an arbitrary decomposition.
+    let step = resolved
+        .unsigned()
+        .unwrap_or(transform::IrreversibleQuantizationStep {
+            exponent: 0,
+            mantissa: resolved.mantissa,
+        });
     let part1 = gain.min(2);
+    let extra = i16::from(gain - part1) - resolved.exponent.min(0);
+    // At most five extra bits from a negative exponent with seven
+    // guards, and four from three joint splits of an arbitrary level.
+    let factor = 1_i32
+        .checked_shl(extra as u32)
+        .filter(|factor| *factor > 0)
+        .ok_or(CodestreamError::SizeOverflow)?;
     T::delta(step, component.bits_per_sample, part1)
-        .map(|step| match gain - part1 {
-            0 => step,
-            above => T::scaled(1 << above, step),
+        .map(|step| {
+            if extra == 0 {
+                step
+            } else {
+                T::scaled(factor, step)
+            }
         })
         .map_err(|_| invalid(None, Some(Marker::Qcd), "quantisation step is out of range"))
 }
@@ -9135,32 +9125,191 @@ mod tests {
         assert_round_trip(&spec, &[(8, false), (12, true)]);
     }
 
-    /// A codestream of one mid-grey sample, written out by hand: 9-7, one
-    /// guard bit and a derived step of exponent 5, with a main COD of one
-    /// decomposition level and, where given, a tile COD of another count.
-    /// Each resolution level is one empty packet.
-    fn derived_step_codestream(tile_levels: Option<u8>) -> Vec<u8> {
-        let cod = |levels| [0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, levels, 4, 4, 0, 0];
-        let tile_header = tile_levels.map(cod);
-        let packets = 1 + tile_levels.unwrap_or(1);
-        let length = 14 + tile_header.map_or(0, |cod| cod.len()) as u8 + packets;
+    fn irreversible_cod(levels: u8) -> [u8; 14] {
+        [0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, levels, 4, 4, 0, 0]
+    }
+
+    /// One unsigned component, one row and a single tile.
+    fn step_codestream(width: u8, levels: u8, main: &[u8], tile: &[u8], packets: &[u8]) -> Vec<u8> {
+        let length = u8::try_from(14 + tile.len() + packets.len()).unwrap();
         let mut bytes = Vec::new();
         #[rustfmt::skip]
         bytes.extend([
             0xff, 0x4f,
             0xff, 0x51, 0, 41, 0, 0,
-            0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, width, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, width, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 1, 7, 1, 1,
         ]);
-        bytes.extend(cod(1));
-        bytes.extend([0xff, 0x5c, 0, 5, (1 << 5) | 1, 5 << 3, 0]);
+        bytes.extend(irreversible_cod(levels));
+        bytes.extend(main);
         bytes.extend([0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, length, 0, 1]);
-        bytes.extend(tile_header.into_iter().flatten());
+        bytes.extend(tile);
         bytes.extend([0xff, 0x93]);
-        bytes.resize(bytes.len() + usize::from(packets), 0);
+        bytes.extend(packets);
         bytes.extend([0xff, 0xd9]);
         bytes
+    }
+
+    fn derived_step_codestream(tile_levels: Option<u8>) -> Vec<u8> {
+        let qcd = [0xff, 0x5c, 0, 5, (1 << 5) | 1, 5 << 3, 0];
+        let tile = tile_levels.map(irreversible_cod);
+        let packets = vec![0; 1 + usize::from(tile_levels.unwrap_or(1))];
+        step_codestream(1, 1, &qcd, tile.as_slice().as_flattened(), &packets)
+    }
+
+    #[test]
+    fn derived_steps_use_only_effective_levels_and_guard_bits() {
+        let qcd = |guards: u8| [0xff, 0x5c, 0, 5, (guards << 5) | 1, 0, 0];
+        let qcc = |guards: u8| [0xff, 0x5d, 0, 6, 0, (guards << 5) | 1, 0, 0];
+        let check = |levels, main: &[u8], tile: &[u8], effective, admitted| {
+            let packets = vec![0; 1 + effective];
+            let input = step_codestream(1, levels, main, tile, &packets);
+            let result = decode_general_part1(&input, None, None);
+            if admitted {
+                assert_eq!(result.unwrap().components[0].samples, [128]);
+            } else {
+                // An impossible magnitude count is a header error even when
+                // the request would otherwise fall back to another route.
+                assert!(matches!(
+                    parse(&input),
+                    Err(CodestreamError::InvalidMarker {
+                        offset: Some(_),
+                        marker: Some(Marker::Qcd | Marker::Qcc),
+                        ..
+                    })
+                ));
+                assert!(
+                    matches!(result, Err(CodestreamError::InvalidMarker { .. })),
+                    "{result:?}"
+                );
+            }
+        };
+        // At two levels the finest exponent is -1. At six it is -5,
+        // the lowest that leaves one magnitude bit-plane with seven guards.
+        for (levels, guards, admitted) in [
+            (0, 1, false),
+            (0, 2, true),
+            (1, 2, true),
+            (2, 3, true),
+            (2, 2, false),
+            (6, 7, true),
+            (7, 7, false),
+            (32, 7, false),
+        ] {
+            check(levels, &qcd(guards), &[], usize::from(levels), admitted);
+        }
+        check(2, &qcd(2), &irreversible_cod(1), 1, true);
+        check(1, &qcd(2), &irreversible_cod(2), 2, false);
+        check(1, &qcd(3), &irreversible_cod(2), 2, true);
+        let coc = |levels| [0xff, 0x53, 0, 9, 0, 0, levels, 4, 4, 0, 0];
+        check(1, &[coc(2).as_slice(), &qcd(2)].concat(), &[], 2, false);
+        check(2, &qcd(2), &coc(1), 1, true);
+        let main = [qcd(2).as_slice(), &qcc(3)].concat();
+        check(2, &main, &[], 2, true);
+        // Even the LL step of a fully overridden default is unused.
+        check(2, &[qcd(0).as_slice(), &qcc(3)].concat(), &[], 2, true);
+        let non_negative = [0xff, 0x5d, 0, 6, 0, 0x41, 8, 0];
+        let overridden = step_codestream(
+            1,
+            2,
+            &[qcd(3).as_slice(), &non_negative].concat(),
+            &[],
+            &[0; 3],
+        );
+        let parsed = parse(&overridden).unwrap();
+        let components = parse_component_quantization(&overridden, &parsed, 7).unwrap();
+        assert_eq!(components[0].steps[6].exponent, 0);
+
+        check(2, &main, &qcd(2), 2, false);
+        check(2, &main, &qcc(2), 2, false);
+        check(2, &main, &[qcd(2).as_slice(), &qcc(3)].concat(), 2, true);
+    }
+
+    #[test]
+    fn derived_step_below_zero_reconstructs_the_finest_band() {
+        let mut data = Vec::new();
+        let block = tier1::encode_baseline_code_block(
+            &[0, 1, 0, 0],
+            tier1::CodeBlockEncodeSpec {
+                dimensions: tier1::CodeBlockDimensions::new(4, 1).unwrap(),
+                subband: tier1::Subband::HighLow,
+                available_bitplanes: 1,
+                code_block_style: 0,
+            },
+            &mut data,
+        )
+        .unwrap();
+        assert_eq!(block.pass_count, 1);
+        assert!(data.len() < 8);
+        // Empty LL and coarse packets, then one included HL block with
+        // no missing planes, one coding pass and a three-bit length.
+        let mut packets = vec![0, 0, 0xe0 | data.len() as u8];
+        packets.extend(data);
+        let decode = |main: &[u8]| {
+            let bytes = step_codestream(8, 2, main, &[], &packets);
+            decode_general_part1(&bytes, None, None)
+                .unwrap()
+                .components
+                .remove(0)
+                .samples
+        };
+        // A single pass at exponent -1 and M_b = 1 has the same midpoint
+        // as the first of two planes at exponent 0 and M_b = 2.
+        let mut explicit = vec![0xff, 0x5c, 0, 17, 0x62];
+        explicit.extend([0x02, 0x00].repeat(7));
+        let expected = decode(&explicit);
+        assert_eq!(expected, [193, 29, 0, 255, 0, 0, 160, 231]);
+        let derived = [0xff, 0x5c, 0, 5, 0x61, 0x02, 0x00];
+        assert_eq!(decode(&derived), expected);
+        let input = step_codestream(8, 2, &derived, &[], &packets);
+        // Skip one plane in the packet. With an RGN shift of one the
+        // coefficient is background. Clamping the exponent to zero would
+        // add a plane and incorrectly move it across the ROI threshold.
+        packets[2] = 0xd0 | (packets[2] & 7) >> 1;
+        packets.insert(3, (block.byte_len as u8 & 1) << 7);
+        let rgn = [0xff, 0x5e, 0, 5, 0, 0, 1];
+        let shifted = step_codestream(8, 2, &derived, &rgn, &packets);
+        let result = decode_general_part1(&shifted, None, None).unwrap();
+        assert_eq!(result.components[0].samples, expected);
+        // The same step in a tile QCC, on a tile whose COD adds a
+        // level. The second positioned read can reuse the packet plan.
+        let qcc = [0xff, 0x5d, 0, 6, 0, 0x61, 0x02, 0];
+        let tile = [irreversible_cod(2).as_slice(), &qcc, &rgn].concat();
+        let overridden = step_codestream(8, 1, &[0xff, 0x5c, 0, 5, 0x41, 8, 0], &tile, &packets);
+        // Now give just the finest precinct the derived step. Its
+        // signed exponent must survive in the plan alongside its quantiser.
+        let qpd = (crate::part2_fixture::QPD, vec![2, 0, 0x61, 0x02, 0]);
+        let precinct = crate::part2::precinct_quantiser::tests::with_precincts(
+            &step_codestream(8, 2, &explicit, &rgn, &packets),
+            &[qpd],
+            &[],
+        );
+        for stream in [&overridden, &precinct] {
+            let source = GeneralPart1Source::open(
+                source::SliceSource::new(stream),
+                Part1SourceIndexLimits::default(),
+            )
+            .unwrap();
+            for _ in 0..2 {
+                let result = source
+                    .decode(
+                        GeneralPart1Request::default(),
+                        GeneralPart1Control::default(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(result.components[0].samples, expected);
+            }
+        }
+        // Without RGN the code-block would have no plane left to code.
+        let extra = step_codestream(8, 2, &derived, &[], &packets);
+        assert!(decode_general_part1(&extra, None, None).is_err());
+        let parsed = parse(&input).unwrap();
+        assert!(matches!(
+            parse_component_quantization(&input, &parsed, 7),
+            Err(CodestreamError::Unsupported { .. })
+        ));
     }
 
     /// A tile's own COD applies the main header's derived step to more

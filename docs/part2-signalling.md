@@ -14,7 +14,7 @@ check, and a Part 2 marker in it stays an unknown marker.
 
 ## Decoded
 
-These extensions of ISO/IEC 15444-2:2021 decode from raw J2K and HTJ2K
+These extensions of ISO/IEC 15444-2:2023 decode from raw J2K and HTJ2K
 codestreams, alone and together. Annex H of ISO/IEC 15444-4 has four
 codestreams that use the first two; the others are self-checked. Each document
 lists the cases of its extension that are refused by name, the readings
@@ -137,7 +137,7 @@ the reading in use. Page numbers are PDF pages.
 | COC anchor and block coder fields (pages 28–30, 51) | Tables A.11bis and A.49 mention SPcoc and COC beside COD; the syntax and Table A.5 define the fields for COD only | Scoc keeps its Part 1 definition and COC has no SXcod | No COC layout holds the fields; a COC that sets the block coder bit under its `Ccap^2` capability is refused by name |
 | RLT progression (page 52) | Bars two orders from every COD, COC and POC of the tile | Only the orders in force count: any POC before any COD, a tile's own before the main header's (ISO/IEC 15444-1 A.6.6, page 54) | An order that never applies cannot separate a precinct's packets; the literal reading also refuses a tile whose COD a POC overrides |
 | Lvms (page 35) | 9 in Table A.22, 7 in the prose | 9 | The listed fields occupy 9 bytes |
-| Sdfs (pages 36–37) | 16 bits, 0 to 15, in Table A.25; 8 bits by Equation A-2 | 8 bits, 1 to 127 | COD refers to a style by 7 bits; a segment that fits only the 16-bit form is refused by name |
+| Sdfs (pages 36–37) | Table A.25 gives 16 bits and indices 0 to 15. Equation A-2 allows 8 bits | Read compact indices 1 to 127 and [unambiguous wide indices](#dfs-index-width) 1 to 15 | Table A.9 lets COD and COC name indices 1 to 127. Neither width has clear precedence |
 | DFS placement | A.3.3 allows the main header only, Table A.19 also tile-parts | Main header only | The clause that defines the segment governs |
 | ADS strings (pages 37–38) | Fields are padded to bytes; Equation A-3 rounds their sum | Each string is padded | A segment that fits only the equation is refused by name |
 | Lcbd (pages 40–41) | Equation A-5 prints one condition twice and names Lmct | 5 bytes when one depth serves all components, otherwise 4 plus one for each | The only assignment that matches the listed fields |
@@ -154,6 +154,29 @@ the reading in use. Page numbers are PDF pages.
 Two codestream-wide rules follow from Table A.2 (page 27). Rsiz bits 12 and 13
 must be zero, so either one is refused by name as a reserved capability. Rsiz
 cannot declare a variable DC offset together with component transforms.
+
+### DFS index width
+
+The reviewed retrieval is catalogued as 2021. Its cover and foreword (PDF
+pages 1 and 3) identify the third edition, ISO/IEC 15444-2:2023, which replaces
+2021. The reviewed material contained no separate 2021 text and no correction
+resolving the conflict in A.3.3 (Figure A.3, Equation A-2 and Table A.25,
+PDF pages 36–37).
+The following is Emuella's compatibility policy.
+
+Each DFS segment stands alone. After the length, a non-zero first byte must
+be a compact index. A wide index in the table's range must start with zero.
+In either layout one byte after the index counts the splits, and the segment
+must end after exactly enough bytes to hold them, four splits per byte.
+
+A leading zero can also fit a compact definition of index zero. For example,
+after that zero, a 5 followed by a 1 and one packed byte could describe five
+splits in compact form or one split for wide index 5. COD and COC cannot
+select zero (Table A.9, page 30), but a header can contain unused definitions.
+The reader therefore refuses overlapping lengths by name, even when a coding
+style names the wide index. It also refuses a wide zero by name. Other
+out-of-range indices and malformed lengths are invalid. Both widths share
+the same index space and the same main-header placement rule.
 
 ## Evidence
 
@@ -186,7 +209,7 @@ evidence for decoding is with
 
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision
+ISO/IEC 15444-2:2023, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: Annex A (PDF pages 27–52), J.2.1
 (pages 131–132) and K.1.2 (pages 146–147). ISO/IEC 15444-1:2024, retrieval
 revision `34e5d1639b9f121807e620c001893ca9d2c8f977`: A.5.1 and A.6.

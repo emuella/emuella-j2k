@@ -18,11 +18,10 @@ use super::segments::{
 };
 use super::{PART2_RSIZ_BIT, headers};
 use crate::{
-    CodestreamError, ComponentQuantization, EntropyCoder, Marker, MarkerSegment,
-    Part1PrecinctTopology, Result, SizMarker, UnsupportedConstruct, WaveletTransform,
-    checked_slice, invalid, unsupported,
+    CodestreamError, Marker, MarkerSegment, Part1PrecinctTopology, ResolvedStep, Result, SizMarker,
+    UnsupportedConstruct, WaveletTransform, checked_slice, invalid, unsupported,
 };
-use emuella_j2k_transform::{IrreversibleQuantizationStep, QuantizationStyle};
+use emuella_j2k_transform::QuantizationStyle;
 
 /// Rsiz bit 11: the codestream may use precinct-dependent quantisation, and
 /// its SOT marker segments have the widths of the extended Table A.4.
@@ -63,7 +62,7 @@ pub(crate) struct SubbandQuantiser {
     /// The magnitude bit-planes M_b (ISO/IEC 15444-1 Equation E-2).
     pub(crate) available_bitplanes: u8,
     /// The step of an irreversible transform.
-    pub(crate) step: Option<IrreversibleQuantizationStep>,
+    pub(crate) step: Option<ResolvedStep>,
     pub(crate) quantiser: Quantiser,
 }
 
@@ -124,8 +123,8 @@ impl PrecinctQuantiser {
         let exponent = u8::try_from(exponent).map_err(|_| CodestreamError::SizeOverflow)?;
         // Equation E-5 of Part 1, from the step of the lowest LL sub-band.
         let exponent = match decomposition {
-            _ if !derived => exponent,
-            None => exponent.saturating_sub(level.saturating_sub(1)),
+            _ if !derived => i16::from(exponent),
+            None => i16::from(exponent) - i16::from(level.saturating_sub(1)),
             Some(decomposition) => {
                 let derived = decomposition
                     .derived_exponents(exponent)
@@ -141,14 +140,10 @@ impl PrecinctQuantiser {
                 derived(bands.get(position).ok_or(CodestreamError::SizeOverflow)?)
             }
         };
-        let step = IrreversibleQuantizationStep::new(exponent, mantissa).map_err(|_| {
-            self.invalid("derived quantisation gives a sub-band an exponent above 31")
-        })?;
-        let quantization = ComponentQuantization {
-            style,
-            guard_bits: values.guard_bits,
-            steps: alloc::vec![step],
-        };
+        if exponent > 31 {
+            return Err(self.invalid("derived quantisation gives a sub-band an exponent above 31"));
+        }
+        let step = ResolvedStep { exponent, mantissa };
         let quantiser = match values.style {
             Part2QuantisationStyle::TrellisDerived | Part2QuantisationStyle::TrellisExpounded => {
                 Quantiser::Trellis
@@ -159,14 +154,10 @@ impl PrecinctQuantiser {
             }),
         };
         Ok(SubbandQuantiser {
-            available_bitplanes: quantization
-                .available_bitplanes(0, EntropyCoder::ClassicTier1)
-                .map_err(|_| {
-                    self.invalid(
-                        "a precinct's exponent and guard bits leave no magnitude bit-planes",
-                    )
-                })?,
-            step: quantization.irreversible_step(0),
+            available_bitplanes: step.magnitude_planes(values.guard_bits).map_err(|_| {
+                self.invalid("a precinct's exponent and guard bits leave no magnitude bit-planes")
+            })?,
+            step: (style != QuantizationStyle::NoQuantization).then_some(step),
             quantiser,
         })
     }
@@ -344,4 +335,4 @@ impl Unplaced {
 
 #[cfg(test)]
 #[path = "precinct_quantiser_tests.rs"]
-mod tests;
+pub(crate) mod tests;

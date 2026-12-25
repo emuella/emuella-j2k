@@ -97,9 +97,11 @@ JPH file, and refuses anything else with an error that names it:
 - a size field that is not the profile's length, a missing `acsp` signature, a
   major version other than 2 and 4, or a tag outside the profile.
 
-The matrix profiles are not of RGB data alone: ICC offers them to any device of
-three components that the model suits (ICC 8.3.3 and 8.4.3, PDF pages 42 to
-44), and I.3.1 (PDF page 162) counts on spaces besides greyscale and RGB.
+The [reader](jp2-presentation.md#restricted-icc) and writer accept the same
+three-component data spaces for each class and version. ICC 8.3.3 and 8.4.3
+(PDF pages 42 to 44) allow any such space that the matrix model suits.
+ICC.1:2001-04 6.3.1.2 and 6.3.2.2 (PDF pages 29–30 and 32–33) give version 2
+the same freedom for Input profiles and restrict Display matrices to RGB.
 
 Two of these are readings of the text. ICC lets a matrix profile hold
 transform tags too, and says that they take precedence over its curves and
@@ -131,11 +133,11 @@ above, not the values of curves and matrices, the contents of an `A2B0` tag,
 private tags, the illuminant or profile identifier, whether the profile needed
 the `chad` tag that ICC 8.2 asks of some, or whether the profile suits the
 image. A profile that it takes may therefore still be one that a reader
-declines to render. This project's own reader, for one, renders `METH` 3 only
-[on request](jp2-presentation.md#any-icc-profile), and of `METH` 2 profiles
-[refuses](jp2-presentation.md#restricted-icc) without that request those of
-three components other than RGB, and some for their values, such as a
-`parametricCurveType` of function 4.
+declines to render. This project's reader renders `METH` 3 only
+[on request](jp2-presentation.md#any-icc-profile). Some
+[`METH` 2 profiles](jp2-presentation.md#restricted-icc) also need that
+request, such as those with a `parametricCurveType` of function 4 or a
+negative matrix entry.
 
 ## Channels
 

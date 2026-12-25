@@ -273,16 +273,11 @@ impl Decomposition {
     pub(crate) fn derived_exponents(
         &self,
         exponent: u8,
-    ) -> core::result::Result<impl Fn(&Band) -> u8, &'static str> {
-        let levels = self.levels.len();
-        // A step past the range leaves no magnitude bit-planes, or more than
-        // any coefficient store has, as in Part 1.
-        let derive = move |band: &Band| {
-            (usize::from(exponent) + usize::from(band.half_levels / 2))
-                .saturating_sub(levels)
-                .try_into()
-                .unwrap_or(u8::MAX)
-        };
+    ) -> core::result::Result<impl Fn(&Band) -> i16, &'static str> {
+        let levels =
+            i16::try_from(self.levels.len()).map_err(|_| "too many decomposition levels")?;
+        let derive =
+            move |band: &Band| i16::from(exponent) + i16::from(band.half_levels / 2) - levels;
         self.underivable.map_or(Ok(derive), Err)
     }
 

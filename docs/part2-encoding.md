@@ -4,13 +4,13 @@ Status: the [general encoder](general-encode.md) writes the non-linear point
 transforms, the irreversible array-based decorrelation of components, the
 variable DC offsets, the variable deadzones, the trellis coded quantisation, the
 arbitrary decomposition, the symmetric wavelet kernels and the bypass start of
-ISO/IEC 15444-2:2021, as raw J2K and HTJ2K codestreams. They are implemented from
+ISO/IEC 15444-2:2023, as raw J2K and HTJ2K codestreams. They are implemented from
 the text and self-checked.
 
 An image encoded without them is as before: the codestream is one of Part 1 or
 Part 15, byte for byte what the encoder wrote before it knew Part 2.
 
-Clauses and pages are those of ISO/IEC 15444-2:2021, PDF pages, retrieval
+Clauses and pages are those of ISO/IEC 15444-2:2023, PDF pages, retrieval
 revision `cfb91bb6371f797e23b4a589faa555746fef4be6`, unless Part 1 is named. The
 code is `general_encode/part2.rs` in `emuella-j2k-codestream`, with the
 component stages in `arrays.rs`, the arrays derived from an image in
@@ -563,7 +563,7 @@ arithmetic coder has nothing to learn there. These are the sizes and times on a 
 | SGcod (Table A.8, page 29) | 2 for its component transform, array-based, with component stages |
 | Levels in COD and COC (Tables A.7 and A.9, pages 28 to 30) | 128 plus the index of a DFS marker segment where first splits differ from those of Part 1. Otherwise their number |
 | Transform in COD and COC | The index of an ATK marker segment for a component with a kernel. Otherwise 0 or 1 |
-| DFS (pages 36 and 37) | One for each list of first splits that differs from the others, from index 1 |
+| DFS (pages 36 and 37) | One for each distinct list of first splits, with an 8-bit index from 1 to 15 |
 | ADS (pages 37 and 38) | One for each `depths` and `structure` that differ from the others, from index 1 |
 | COC in the header of each tile's first tile-part | One for each component that has an ADS, whose index plus 128 stands for the levels. Its other fields are those of the main header |
 | ATK (pages 38 to 40) | One for each kernel that differs from the others, from index 2, with 8-bit or 16-bit integers or 32-bit or 64-bit floating point, whichever is the first that holds all its numbers |
@@ -574,6 +574,13 @@ arithmetic coder has nothing to learn there. These are the sizes and times on a 
 | DCO (pages 34 and 35) | One, in the main header, for all components |
 | NLT (pages 46 to 48) | In the main header: one for all components where they share transform, depth and sign, and otherwise one for each that has a transform. It has the decoded depth and sign |
 | QCD and QCC (page 32) | An entry for each sub-band of the component where steps are not derived. An extended style where the component has an adjustment other than zero: 3 to 5, as [above](#deadzones). With a trellis 9 for derived steps and 10 for expounded ones, whose steps are written as in styles 1 and 2. Otherwise a Part 1 style |
+
+The encoder keeps the compact `Sdfs` of Equation A-2. This preserves existing
+codestream bytes and gives a length of four bytes plus the packed splits.
+The indices also fit the range of Table A.25, which assigns the field 16 bits.
+The [reader accepts both widths](part2-signalling.md#dfs-index-width) when
+unambiguous. This choice settles [issue 351](https://github.com/emuella/emuella-j2k/issues/351)
+for Emuella while the two readings remain in conflict.
 
 DFS, ADS and ATK, then CBD, MCT, MCC and MCO, or else DCO, and then NLT stand in the
 main header between the marker segments of quantisation and regions and those of
@@ -877,10 +884,10 @@ samples for the kernels. OpenJPH refused all as they stand, but other forms of t
 images show how it reads two of the marker segments:
 
 - It takes DFS from a component that a COC names, with an index of 16 bits, as Table
-  A.25 has it. We write [8 bits](part2-signalling.md#readings-of-the-text), as the length
-  of Equation A-2 does. With that byte added to our codestreams, levels that split one
-  way came back exactly without quantisation, and within the steps with it.
-  [Issue 351](https://github.com/emuella/emuella-j2k/issues/351) is to settle the size.
+  A.25 has it. With the extra index byte and adjusted length, levels that split
+  one way came back exactly without quantisation, and within the steps with it.
+  This observation concerns interoperability with that reader. Our
+  [encoder](#signalling) still writes 8 bits.
 - It takes kernels with one coefficient in each step and an even first step, and starts
   with the first step in ATK, where the text starts with the last (G.2.2.2, page 98).
   With the steps in the opposite order, and nothing else changed, four such kernels
@@ -893,7 +900,7 @@ reads no classic code-blocks.
 
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision `cfb91bb6371f797e23b4a589faa555746fef4be6`:
+ISO/IEC 15444-2:2023, retrieval revision `cfb91bb6371f797e23b4a589faa555746fef4be6`:
 Annex A (PDF pages 27–52), Annex B (pages 53–54), Annex C (pages 55–56), Annex D
 (pages 57–63), Annex F (pages 72–95), Annex G (pages 96–102), Annex J (pages 130–138),
 Annex K (pages 146–150) and Annex P (pages 402–403). ISO/IEC 15444-1:2024, retrieval

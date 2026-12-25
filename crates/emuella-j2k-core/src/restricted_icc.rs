@@ -34,9 +34,8 @@ pub(crate) enum Profile {
     /// A Monochrome profile's grey TRC (kTRC), whose output is the PCS
     /// luminance Y (ICC.1:2010 F.2).
     Monochrome(Curve),
-    /// A Three-Component Matrix-Based profile's red, green and blue TRCs
-    /// and the XYZ tristimulus values of its red, green and blue colourants
-    /// (rXYZ, gXYZ and bXYZ), the columns of its matrix (ICC.1:2010 F.3).
+    /// The TRCs and matrix columns in device channel order (ICC.1:2010
+    /// F.3). The tag names use r, g and b even for other data spaces.
     Matrix {
         curves: [Curve; 3],
         columns: [[f64; 3]; 3],
@@ -77,6 +76,21 @@ fn read_s15_fixed16(bytes: &[u8], at: usize) -> Option<f64> {
     read_u32(bytes, at).map(|word| f64::from(word as i32) / 65536.0)
 }
 
+/// The reader and writer recognise the same data colour space signatures
+/// (ICC.1:2010 Table 19 and ICC.1:2001-04 Table 13).
+pub(crate) fn data_channel_count(space: &[u8]) -> Option<usize> {
+    Some(match space {
+        b"GRAY" => 1,
+        b"XYZ " | b"Lab " | b"Luv " | b"YCbr" | b"Yxy " | b"RGB " | b"HSV " | b"HLS " | b"CMY " => {
+            3
+        }
+        b"CMYK" => 4,
+        [digit @ b'2'..=b'9', b'C', b'L', b'R'] => usize::from(digit - b'0'),
+        [digit @ b'A'..=b'F', b'C', b'L', b'R'] => usize::from(digit - b'A') + 10,
+        _ => return None,
+    })
+}
+
 /// Parse and validate the profile that follows the METH, PREC and APPROX
 /// fields of a METH 2 colour specification box. Every profile that Part 1
 /// does not admit, or that this reader cannot interpret unambiguously, is a
@@ -112,25 +126,41 @@ pub(crate) fn parse(profile: &[u8]) -> Result<Profile> {
             "a restricted ICC profile must connect to the XYZ profile connection space (ISO/IEC 15444-1 I.5.3.3); request component mode",
         ));
     }
-    let monochrome = match &profile[16..20] {
-        b"GRAY" => true,
-        b"RGB " => false,
-        _ => {
-            return Err(refuse(
-                "a restricted ICC profile must describe grey or RGB data (ISO/IEC 15444-1 I.5.3.3); request component mode",
-            ));
-        }
-    };
+    let space = &profile[16..20];
+    if !matches!(data_channel_count(space), Some(1 | 3)) {
+        return Err(refuse(
+            "a restricted ICC profile must describe grey or three-channel data; request component mode",
+        ));
+    }
     let tags = Tags::read(profile)?;
-    if monochrome {
+    if space == b"GRAY" {
         return Ok(Profile::Monochrome(curve(tags.find(b"kTRC")?)?));
     }
+    // Keep the existing RGB and grey reader's leniency. For other spaces
+    // admit only the matrix model of the profile's version, and leave
+    // overriding transforms to the optional general ICC renderer.
+    let non_rgb_matrix = space != b"RGB ";
+    if non_rgb_matrix {
+        if profile[8] == 2 && &profile[12..16] == b"mntr" {
+            return Err(refuse(
+                "a version 2 ICC display matrix requires RGB data (ICC.1:2001-04 6.3.2.2)",
+            ));
+        }
+        if tags.has_overriding_transform() {
+            return Err(refuse(
+                "an ICC transform tag overrides the matrix; request any_icc_profile or component mode",
+            ));
+        }
+    }
+    let trc = |name| {
+        let data = tags.find(name)?;
+        if non_rgb_matrix && profile[8] == 2 && data.starts_with(b"para") {
+            return Err(refuse("a version 2 ICC matrix requires curveType curves"));
+        }
+        curve(data)
+    };
     Ok(Profile::Matrix {
-        curves: [
-            curve(tags.find(b"rTRC")?)?,
-            curve(tags.find(b"gTRC")?)?,
-            curve(tags.find(b"bTRC")?)?,
-        ],
+        curves: [trc(b"rTRC")?, trc(b"gTRC")?, trc(b"bTRC")?],
         columns: [
             tristimulus(tags.find(b"rXYZ")?)?,
             tristimulus(tags.find(b"gXYZ")?)?,
@@ -184,6 +214,18 @@ impl<'a> Tags<'a> {
             self.entry(index)
                 .is_some_and(|(tag, _, _)| &tag == signature)
         })
+    }
+
+    /// A transform to the PCS can take precedence over the matrix
+    /// (ICC.1:2010 8.10.2). Version 2 has no D2B tags.
+    pub(crate) fn has_overriding_transform(&self) -> bool {
+        [b"A2B0", b"A2B1", b"A2B2"]
+            .iter()
+            .any(|tag| self.contains(tag))
+            || (self.profile[8] == 4
+                && [b"D2B0", b"D2B1", b"D2B2", b"D2B3"]
+                    .iter()
+                    .any(|tag| self.contains(tag)))
     }
 
     /// The data of the one tag with `signature`. A missing tag means the
@@ -705,6 +747,36 @@ mod tests {
     }
 
     #[test]
+    fn non_rgb_matrices_respect_the_profile_version_and_class() {
+        let tags = matrix_tags(curv(&[]));
+        for space in [
+            b"XYZ ", b"Lab ", b"Luv ", b"YCbr", b"Yxy ", b"HSV ", b"HLS ", b"CMY ", b"3CLR",
+        ] {
+            for class in [b"scnr", b"mntr"] {
+                let mut bytes = profile(class, space, &tags);
+                if class == b"mntr" {
+                    assert!(refusal(&bytes).contains("requires RGB"));
+                } else {
+                    assert!(matches!(parse(&bytes), Ok(Profile::Matrix { .. })));
+                }
+                bytes[8] = 4;
+                assert!(matches!(parse(&bytes), Ok(Profile::Matrix { .. })));
+            }
+        }
+        let mut bytes = profile(b"scnr", b"3CLR", &matrix_tags(para(0, &[2.2])));
+        assert!(refusal(&bytes).contains("curveType"));
+        bytes[8] = 4;
+        assert!(parse(&bytes).is_ok());
+
+        let mut tags = matrix_tags(curv(&[]));
+        tags.push((b"D2B1", vec![0; 8]));
+        let mut bytes = profile(b"scnr", b"3CLR", &tags);
+        assert!(parse(&bytes).is_ok());
+        bytes[8] = 4;
+        assert!(refusal(&bytes).contains("overrides"));
+    }
+
+    #[test]
     fn profiles_outside_part_1_are_refused() {
         let gamma = || curv(&[461]);
         let valid = profile(b"scnr", b"RGB ", &matrix_tags(gamma()));
@@ -717,7 +789,7 @@ mod tests {
         lab[20..24].copy_from_slice(b"Lab ");
         assert!(refusal(&lab).contains("XYZ"));
         let cmyk = profile(b"scnr", b"CMYK", &matrix_tags(gamma()));
-        assert!(refusal(&cmyk).contains("grey or RGB"));
+        assert!(refusal(&cmyk).contains("grey or three-channel"));
         // A LUT-based profile without the matrix and TRC tags.
         let lut = profile(b"scnr", b"RGB ", &[(b"A2B0", vec![0; 32])]);
         assert!(refusal(&lut).contains("lacks"));

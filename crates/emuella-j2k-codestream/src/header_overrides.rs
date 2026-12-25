@@ -170,7 +170,11 @@ fn too_few_steps(declaration: &QuantizationDeclaration) -> super::CodestreamErro
     invalid(
         Some(declaration.marker_offset),
         Some(declaration.marker),
-        "effective quantization declaration does not provide every tile-component subband",
+        if declaration.quantization.style == transform::QuantizationStyle::ScalarDerived {
+            super::ResolvedStep::NO_MAGNITUDE_PLANES
+        } else {
+            "effective quantization declaration does not provide every tile-component subband"
+        },
     )
 }
 

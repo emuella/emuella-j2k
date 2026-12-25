@@ -566,6 +566,30 @@ range. A reversible 5/3 level can produce 17-bit transformed magnitudes: the
 two polarities of the 2 × 2 full-range checkerboard produce HH coefficients of
 −131070 and 131070 and signal a QCD exponent of 17.
 
+For one level the encoder measures the largest absolute coefficient of
+each band across all components before it writes QCD. It signals one guard
+bit and the number of bits needed for that magnitude as the exponent, with
+a minimum of one even for an empty or all-zero band. One guard bit makes
+that exponent the band's full magnitude capacity in bits. This preserves
+the profile's bytes. The [general encoder](general-encode.md#exponents-and-guard-bits)
+uses the informative E-10 method instead and normally writes three guard
+bits for HT. Both choices permit exact reversible reconstruction under
+Part 1 A.6.4 and E.1 (PDF pages 52–53 and 129–130).
+
+Each included block has one HT cleanup pass and no refinement or placeholder
+passes. Its packet signals one fewer zero bit-plane than the band's capacity.
+Part 15 B.3 (PDF pages 40–41) and 7.6 (PDF pages 30–31) therefore deliver all
+the magnitude planes to Part 1, including when the count of zero bit-planes
+is zero. CAP separately bounds the HT cleanup magnitudes. For this reversible
+profile they must each be strictly below two raised to the signalled bound
+(Part 15 8.7.3, Table 4 and A.3.7, PDF pages 32–33 and 37). The encoder
+uses the greatest fitted exponent with a minimum bound of eight. The
+16-bit checkerboard above therefore has bound 17. A JPH file carries the
+same signalling in its contiguous codestream (Part 15 D.3 and D.5, PDF
+pages 62–63). The
+[reader comparison](general-encode.md#the-older-ht-encoder-without-a-rate-target)
+records where FFmpeg has trouble with this profile.
+
 The project-authored direct scalar cleanup materialiser holds per-quad MagSgn
 values and masks in `u32`. A 17-bit transformed magnitude can use up to 18
 explicit bits once the interleaved sign representation is included. Potential

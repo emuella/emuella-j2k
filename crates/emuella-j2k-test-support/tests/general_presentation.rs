@@ -1294,6 +1294,66 @@ fn restricted_icc_matrix_profiles_render_as_srgb() {
 }
 
 #[test]
+fn restricted_icc_matrix_channels_follow_profile_order_for_non_rgb_data() {
+    let channels = [
+        component(6, false, 96),
+        component(5, false, 97),
+        component(7, false, 98),
+    ];
+    let refs = channels.each_ref();
+    let definitions = [cdef(&[(0, 0, 2), (1, 0, 3), (2, 0, 1)])];
+    let entries = [0, 0x3000, 0xFFFF];
+    let tags = matrix_tags([curv(&[512]), curv(&entries), curv(&[])]);
+    let expected = matrix_srgb(
+        [refs[2], refs[0], refs[1]],
+        [&|x| x * x, &table_curve(&entries), &|x| x],
+        7,
+    );
+    // A general ICC transform would give at least eight bits per channel.
+    // A restricted matrix keeps seven, even with an intent and compensation.
+    let options = with_intent(RELATIVE).with_icc_black_point_compensation(true);
+    for (brand, coding) in [(*b"jp2 ", spec()), (*b"jph ", ht_spec())] {
+        let stream = encode(&coding, &channels);
+        for profile in [
+            version_2(icc_profile(b"scnr", b"YCbr", &tags)),
+            version_4(icc_profile(b"scnr", b"Lab ", &tags), b"XYZ "),
+            version_4(icc_profile(b"mntr", b"3CLR", &tags), b"XYZ "),
+        ] {
+            let colr = restricted_icc(&profile);
+            let input = file(brand, &stream, &refs, Some(&colr), &definitions);
+            renders(&input, ColorModel::Rgb, &expected);
+            decodes_components(&input, &refs);
+            let source = SourceFileDecoder::open(SliceSource::new(&input)).unwrap();
+            let default = DecodeOptions::default();
+            let whole = decode(&input, &default).unwrap();
+            assert_eq!(source.metadata().support, SupportStatus::Supported);
+            assert_eq!(
+                source.rendered_shape(&default).unwrap(),
+                decode_shape(&input, &default).unwrap()
+            );
+            assert_eq!(source.decode_rendered(&default).unwrap(), whole);
+            assert_eq!(source.decode_rendered(&options).unwrap(), whole);
+            assert_eq!(decode(&input, &options).unwrap(), whole);
+        }
+    }
+}
+
+#[test]
+fn a_non_rgb_matrix_does_not_override_a_lookup_table() {
+    let channels = [97, 98, 99].map(|seed| component(8, false, seed));
+    let refs = channels.each_ref();
+    let mut tags = matrix_tags([(); 3].map(|()| curv(&[])));
+    tags.push((b"A2B0", table(3, |_| [0; 3])));
+    let expected = [(); 3].map(|()| plane(8, false, vec![0; (W * H) as usize]));
+    for (brand, coding) in [(*b"jp2 ", spec()), (*b"jph ", ht_spec())] {
+        let stream = encode(&coding, &channels);
+        let profile = version_4(icc_profile(b"scnr", b"3CLR", &tags), b"XYZ ");
+        let input = file(brand, &stream, &refs, Some(&restricted_icc(&profile)), &[]);
+        renders_when_asked(&input, &refs, RELATIVE, ColorModel::Rgb, &expected);
+    }
+}
+
+#[test]
 fn restricted_icc_monochrome_profiles_render_as_greyscale() {
     // The grey TRC gives the PCS luminance Y of a neutral (ICC.1:2010 F.2),
     // which is greyscale encoded by Equation J-8.
@@ -1376,7 +1436,9 @@ fn restricted_icc_profiles_outside_part_1_are_refused() {
     let mut lab = valid.clone();
     lab[20..24].copy_from_slice(b"Lab ");
     profiles.push(lab);
-    profiles.push(icc_profile(b"scnr", b"CMYK", &matrix_tags(gamma())));
+    for space in [b"CMYK", b"2CLR", b"4CLR", b"3clr", b"rgb "] {
+        profiles.push(icc_profile(b"scnr", space, &matrix_tags(gamma())));
+    }
     // A LUT-based profile without matrix and TRC tags.
     profiles.push(icc_profile(b"scnr", b"RGB ", &[(b"A2B0", vec![0; 32])]));
     let mut version = valid.clone();
@@ -1856,7 +1918,7 @@ fn version_2_profiles_render_when_asked() {
     );
     let matrix = |class, space| version_2(icc_profile(class, space, &tags));
     render(&matrix(b"mntr", b"RGB "), 3, &expected);
-    render(&matrix(b"scnr", b"YCbr"), 2, &expected);
+    render(&matrix(b"scnr", b"YCbr"), 3, &expected);
 
     let grey = |class| {
         let tags = [(b"kTRC", curv(&entries))];

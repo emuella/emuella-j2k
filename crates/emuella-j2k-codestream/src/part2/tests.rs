@@ -719,6 +719,61 @@ fn masking_regions_and_styles_are_typed() {
 }
 
 #[test]
+fn dfs_width_is_local_to_each_segment() {
+    let with = |payload: &[u8]| Headers::new(0x8020).main(DFS, payload);
+    for (index, count, packed) in [
+        (1, 2, &[0x60][..]),
+        (4, 4, &[0x6d]),
+        (5, 5, &[0x6d, 0xc0]),
+        (15, 8, &[0x6d, 0x97]),
+        (15, 32, &[0x6d; 8]),
+    ] {
+        let compact = join(&[index, count], packed);
+        let wide = join(&[0], &compact);
+        assert_eq!(content(&with(&wide), DFS), content(&with(&compact), DFS));
+        rejection(&with(&wide).main(DFS, compact), DFS);
+        rejection(&Headers::new(0x8020).tile(DFS, wide.as_slice()), DFS);
+        rejection(&Headers::new(0x8000).main(DFS, wide), DFS);
+    }
+
+    // The low byte of a wide index could count the splits of compact
+    // index zero. These segments fit both lengths, even at the boundaries.
+    for (index, count, packed) in [
+        (5, 1, &[0x40][..]),
+        (8, 4, &[0x6d]),
+        (9, 5, &[0x6d, 0x40]),
+        (12, 8, &[0x6d, 0x97]),
+        (13, 9, &[0x6d, 0x97, 0x80]),
+        (15, 12, &[0x6d, 0x97, 0x56]),
+    ] {
+        let headers = with(&join(&[0, index, count], packed));
+        assert_eq!(
+            refusal(&headers, DFS),
+            Part2Extension::ArbitraryDecomposition.refusal()
+        );
+    }
+    assert_eq!(
+        refusal(&with(&[0, 0, 1, 0x40]), DFS),
+        Part2Extension::ArbitraryDecomposition.refusal()
+    );
+    for payload in [
+        &[][..],
+        &[0],
+        &[0, 1],
+        &[0, 1, 2],
+        &[0, 1, 2, 0x60, 0],
+        &[0, 1, 5, 0x6d],
+        &[0, 16, 2, 0x60],
+        &[0, 127, 2, 0x60],
+        &[1, 2],
+        &[1, 2, 0x60, 0],
+        &[1, 5, 0x6d],
+    ] {
+        rejection(&with(payload), DFS);
+    }
+}
+
+#[test]
 fn kernels_are_typed() {
     let with = |payload: &[u8]| Headers::new(0x80c0).main(ATK, payload);
     assert_eq!(
@@ -885,14 +940,11 @@ fn segments_of_the_other_reading_are_refused_by_name() {
         refusal(&overlap, COD),
         Part2Extension::SingleSampleOverlap.refusal()
     );
-    let wide_style = Headers::new(0x8020).main(DFS, [0, 1, 2, 0x60]);
     let summed = Headers::new(0x8020).main(ADS, [1, 1, 0x80, 1]);
-    for (headers, code) in [(wide_style, DFS), (summed, ADS)] {
-        assert_eq!(
-            refusal(&headers, code),
-            Part2Extension::ArbitraryDecomposition.refusal()
-        );
-    }
+    assert_eq!(
+        refusal(&summed, ADS),
+        Part2Extension::ArbitraryDecomposition.refusal()
+    );
     let mut bytes = Headers::new(0x8800).bytes();
     let sot = bytes
         .windows(2)
