@@ -180,7 +180,11 @@ What is left out of Part 2 encoding:
 |---|---|---|---|---|
 | `read_file_icc_profiles` | `file_icc_profiles_read` with a source over memory | `read_file_icc_profiles(data)` | `info`, and `decode --icc-profile N` | `Decoder.iccProfiles()` |
 | `read_source_file_icc_profiles` | `file_icc_profiles_read` | `read_source_file_icc_profiles(source)` | – | – |
+| `Profile` of `emuella-j2k-icc` | – | [`IccProfile(data)`](python-binding.md#colour-conversion) | – | – |
 | `GeneralEncodeStep::derived_for_size` | `encode_step_derived_for_size` | `derived_step_for_size(size, bits_per_sample, decomposition_levels)` | `--step SIZE` | `derivedStepForSize(size, bitsPerSample, decompositionLevels)` |
+
+Python alone converts colours apart from an image. The other adapters use a profile
+when they render a file.
 
 The command line and a WebAssembly `Decoder` take a JP2 or JPH file whole, so they
 have nothing to read on demand. The profiles of a [JPX file](#reading-jpx-files) are

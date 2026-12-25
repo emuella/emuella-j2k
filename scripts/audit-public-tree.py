@@ -402,8 +402,9 @@ def main() -> int:
     versions_job = ci_workflow.partition("\n  binding-versions:\n")[2].partition(
         "\n  windows-tests:\n"
     )[0]
-    # The job of the canonical gate has 3.13.
-    if 'python-version: "3.13"' not in ci_workflow or any(
+    # The job of the canonical gate on Linux has 3.13.
+    test_job = ci_workflow.partition("\n  test:\n")[2].partition("\n  binding-versions:\n")[0]
+    if 'python-version: "3.13"' not in test_job or any(
         f'"$RUNNER_TEMP/python{version}/bin/python"' not in versions_job
         for version in versions
         if version != "3.13"

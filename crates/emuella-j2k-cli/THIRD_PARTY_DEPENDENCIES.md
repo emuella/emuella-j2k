@@ -4,7 +4,7 @@
 
 Distribution target: `cli` (`emuella-j2k-cli`)
 
-Locked graph: repository `Cargo.lock` SHA-256 `046d9f1b9a8531e9ffa841352c843aa80882e024e3024e3347043f6aa9134cd5`.
+Locked graph: repository `Cargo.lock` SHA-256 `f6a420c83f2ad9675cc6eaec61f8a6e5de6a89c3130616da74f600888fb7c271`.
 
 This inventory is derived from `cargo metadata --locked --format-version 1`
 without a platform filter, so `runtime` is the conservative union of normal,

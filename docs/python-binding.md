@@ -6,7 +6,9 @@ its Python surface carries no compatibility promise before the first release.
 
 The binding is an adapter over the [Rust facade](rust-api.md). It calls the
 facade and adds no codec behaviour: admission, sample values, descriptors,
-encoded bytes and refusals are the facade's. The module also keeps the earlier
+encoded bytes and refusals are the facade's. Only the
+[conversion of colours](#colour-conversion) calls another crate, the one that the
+facade renders ICC profiles with. The module also keeps the earlier
 `Htj2kCodec` class and `version()` function unchanged. It supports
 [Python 3.10 to 3.14](#versions-of-python).
 
@@ -206,6 +208,108 @@ The limits of `read_file_icc_profiles` count the boxes with a profile and their
 contents. Those of `read_source_file_icc_profiles` count every box that is passed
 over, as for the metadata, and the bytes of the signature, File Type and JP2 Header
 boxes. Past either, `ResourceLimitError` is raised.
+
+## Colour conversion
+
+`IccProfile(data)` takes an ICC profile of version 2 or 4 as `bytes`, copies it,
+and checks its header and table of tags. `info` is what the header says, and
+`convert` turns colours of the profile's device into sRGB, linear sRGB or XYZ. The
+numbers are those of
+[`emuella-j2k-icc`](../crates/emuella-j2k-icc/README.md), whose guide gives the
+equations and the order in which a profile's tags are used.
+
+```python
+data = open("inks.jph", "rb").read()
+(found,) = emuella_j2k.read_file_icc_profiles(data)
+profile = emuella_j2k.IccProfile(found["profile"])
+print(profile.info["color_space"], profile.info["channels"])  # cmyk 4
+
+print(profile.convert([0.1, 0.9, 0.8, 0.0]))  # one colour: a tuple of three
+
+inks = numpy.stack(emuella_j2k.Decoder(data).decode().planes, axis=-1)
+xyz = profile.convert(inks / 255, "xyz", intent="media_relative_colorimetric")
+```
+
+| `info` | Values |
+| --- | --- |
+| `version` | the major version, the minor version and the bug fix, as `(4, 3, 0)` |
+| `device_class` | `"input"`, `"display"`, `"output"` or `"color_space"` |
+| `color_space` | `"xyz"`, `"lab"`, `"luv"`, `"ycbcr"`, `"yxy"`, `"rgb"`, `"grayscale"`, `"hsv"`, `"hls"`, `"cmyk"`, `"cmy"`, or `"n_color"` for one named by its number of channels alone |
+| `channels` | the numbers in each colour, 1 to 15 |
+| `pcs` | the space in which the profile gives colours before they are converted, `"xyz"` or `"lab"` |
+| `rendering_intent` | the intent that the profile names. `convert` does not use it |
+
+`convert(colors, output="srgb", *, intent="perceptual",
+black_point_compensation=False)` takes the four intents by the names that
+`any_icc_profile` has. Black-point compensation maps the profile's black to that of
+the output, as [rendering does](jp2-presentation.md#black-point-compensation).
+
+`colors` is one of:
+
+- a list or tuple of numbers, which is one colour and gives a tuple of three
+  floats. It needs no numpy.
+- a numpy array of `float16`, `float32` or `float64`, whose last dimension is the
+  channels, whatever others come before it. It gives a new `float64` array with the
+  same dimensions but 3 for the last. The mask of a masked array is left out, and
+  the numbers under it are converted like the others.
+
+**What goes in** is 0 to 1 for every channel, so a sample of `B` bits without a sign
+is divided by `2**B - 1` first. The channels are in the order of the space's name,
+such as red, green, blue, or cyan, magenta, yellow, black; those of `"n_color"` are
+in the profile's own order. A channel of L\*a\*b\* data is a place between the
+least and the greatest that its encoding holds: `L / 100`, `(a + 128) / 255` and
+`(b + 128) / 255`. A number below 0 or above 1, or that is not a number, is refused
+with its place in the array. Nothing is clipped on the way in, unlike in the Rust
+crate, so use `numpy.clip` where resampling went past an end.
+
+**What comes out** depends on `output`:
+
+| `output` | Three numbers | Clipped |
+| --- | --- | --- |
+| `"srgb"` | red, green and blue with the sRGB encoding | to 0 to 1, the only one that is |
+| `"linear_srgb"` | red, green and blue in proportion to light | no: below 0 or above 1 for a colour outside the gamut |
+| `"xyz"` | X, Y and Z relative to D50, whose white is 0.9642, 1 and 0.8249 | no: a profile and black-point compensation can both give less than 0 |
+
+The numbers of an `"icc_absolute_colorimetric"` conversion are relative to a perfect
+diffuser, so white paper is darker than 1. The others are relative to the medium.
+Nothing is rounded: multiply sRGB by 255 and round it for `uint8`.
+
+`InvalidInputError` is for a profile that is damaged, cut off or contrary to its
+version, and for one without a tag that it must have. That includes a profile with
+colorants and curves alone, or a grey curve alone, that the crate does not evaluate
+for its class, colour space or connection space: the message names a tag that it
+would need, such as the table `A2B0`. `UnsupportedError`, with the feature
+`"color_model"`, is for one that is not converted:
+
+- of a major version other than 2 and 4;
+- a DeviceLink, Abstract or NamedColor profile;
+- with only floating-point tags (`D2B0` to `D2B3`) for the intent;
+- with a table that is a `lut8Type` to XYZ, which has no encoding for it, or that
+  does not give three numbers;
+- with a parametric curve of a function type other than 0 to 4; and
+- for black-point compensation, one whose colours are not grey, RGB, CMYK or
+  L\*a\*b\*, a CMYK profile whose only tags from the profile connection space are
+  floating-point (`B2D0` to `B2D3`), or an `"icc_absolute_colorimetric"` conversion.
+
+[What is refused](../crates/emuella-j2k-icc/README.md#what-is-refused) in the guide
+of the crate has the details.
+
+`IccProfile` refuses what the header and the table of tags show, and `convert` the
+rest: it reads only the tags that its intent needs, so it can refuse one intent and
+serve another. A shape, type, number or name that does not fit is an
+`InvalidArgumentError`.
+
+An array is copied first, so another thread can write to it or change its shape
+meanwhile. It is then converted without the global interpreter lock, on one thread,
+and threads can share a profile. Between parts of the array Python handles its
+signals, so an interrupt from the keyboard ends a long one. There is no limit on
+the work: each colour reads up to two to the power of its channels points of a
+table, 16 for four inks and 32,768 for fifteen channels. Each call reads the
+profile's tags again, so convert many colours in one array rather than one at a
+time.
+
+There is no function for sYCC, since the facade has none that is public. A file with
+sYCC colour decodes to sRGB with `mode="rendered"`.
 
 ## JPX files
 
@@ -748,7 +852,7 @@ Every refusal raises a subclass of `emuella_j2k.J2kError`, itself an
 | `InvalidArgumentError` | `InvalidParameter`, `BufferTooSmall`, and arguments that have no spelling in the facade, such as an unknown `mode` or `progression` |
 | `SampleRangeError`, an `InvalidArgumentError` | `SampleOutOfRange` |
 | `LayerTargetError`, an `InvalidArgumentError` | `LayerTargetTooSmall`, `LayerTargetTooHigh` |
-| `InvalidInputError` | `InvalidInput`, `TruncatedInput` |
+| `InvalidInputError` | `InvalidInput`, `TruncatedInput`, and a damaged [ICC profile](#colour-conversion) |
 | `UnsupportedError` | `Unsupported` |
 | `SourceError` | `Source` |
 | `ResourceLimitError` | `LimitExceeded` |
@@ -762,7 +866,8 @@ Every refusal raises a subclass of `emuella_j2k.J2kError`, itself an
 `"color_model"`, `"component_layout"`, `"partial_decode_mode"`,
 `"incremental_input"` or `"other"`. Rendering a JPH file with any-ICC colour
 (`METH` 3) without `any_icc_profile`, for example, raises `UnsupportedError`
-with feature `"color_model"`.
+with feature `"color_model"`. So does an [ICC profile](#colour-conversion) that is
+not converted.
 
 `SampleRangeError` has the attributes `component`, `x` and `y`.
 `LayerTargetError` has `layer`, counted from 0, `target`, and either `needed`,
@@ -804,8 +909,8 @@ One wheel for each system serves every version, because the extension uses only
 the stable ABI of Python 3.10, the `abi3` in the wheel's name. This was chosen over
 a wheel for each version because all the tests pass on it and it costs nothing
 that could be measured. On x86-64 Linux with Python 3.13, calls that mostly
-convert Python objects took from about 5 per cent less to 5 per cent more time than
-in a build for that version alone, and decoding took the same. It follows that:
+convert Python objects took within about 10 per cent of the time that they take in a
+build for that version alone, and decoding took the same. It follows that:
 
 - a build with any supported Python gives an extension that all of them load;
 - a later Python should load it too, which nothing has tested yet;
@@ -855,6 +960,14 @@ does. Other tests count the bytes that a request reads, share a file object
 between threads, and make a file object fail, shrink, interrupt, cancel or use
 the decoder that is reading it. Metadata is read from the files that the binding
 writes, and refused where it is damaged or exceeds a limit.
+
+For the conversion of colours, the example writes in `colour/colour.json` profiles
+of every kind that the tests of `emuella-j2k-icc` build, and that crate's header
+fields, numbers and refusals for them, under every intent, with and without
+black-point compensation. The tests require the same numbers to the last bit and the
+same refusals, for these and for profiles with a byte changed or the end cut off.
+Others give arrays of every layout, refuse every kind of argument, use the
+interpreter while an array is converted, and end a long conversion with a signal.
 
 For encoding, the example writes the samples of images made from arithmetic,
 the arguments of each call and the facade's answer to the same request. The
