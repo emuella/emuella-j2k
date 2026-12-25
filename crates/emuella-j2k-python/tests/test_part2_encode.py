@@ -9,6 +9,7 @@ import io
 import json
 import os
 import pathlib
+import sys
 import threading
 import unittest
 
@@ -364,7 +365,10 @@ class Refusals(unittest.TestCase):
             with self.assertRaises(error) as raised:
                 call(*arguments, **named)
             self.assertIs(type(raised.exception), error)
-            # The name of an argument of another type is in a note.
+            # The name of an argument of another type is in a note, which
+            # exceptions have from Python 3.11.
+            if error is TypeError and message[0] == "'" and sys.version_info < (3, 11):
+                return
             notes = getattr(raised.exception, "__notes__", [])
             self.assertIn(message, " ".join([str(raised.exception), *notes]))
 

@@ -228,14 +228,21 @@ def unpack(archive: Path, contents: Contents, place: Path) -> Path:
     return place / contents.name
 
 
-def main(make, description: str, argument: str = "EVIDENCE_DIRECTORY") -> int:
-    """Run a packaging script, whose optional argument is a directory."""
+def main(
+    make, description: str, argument: str = "EVIDENCE_DIRECTORY", more: str | None = None
+) -> int:
+    """Run a packaging script, whose optional argument is a directory.
+
+    With `more`, any number of others can follow, and `make` takes a list of them.
+    """
     sys.dont_write_bytecode = True
-    if len(sys.argv) > 2 or sys.argv[1:2] in (["-h"], ["--help"]):
-        print(f"usage: {Path(sys.argv[0]).name} [{argument}]\n\n{description}")
+    if (len(sys.argv) > 2 and not more) or sys.argv[1:2] in (["-h"], ["--help"]):
+        others = f" [{more}...]" if more else ""
+        print(f"usage: {Path(sys.argv[0]).name} [{argument}{others}]\n\n{description}")
         return 0 if len(sys.argv) == 2 else 2
     try:
-        make(Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else None)
+        chosen = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
+        make(chosen, sys.argv[2:]) if more else make(chosen)
     except (OSError, ReleaseError) as error:
         print(f"packaging failed: {error}", file=sys.stderr)
         return 1

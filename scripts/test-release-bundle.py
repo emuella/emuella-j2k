@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import importlib.util
 import io
@@ -196,6 +197,30 @@ class DescriptionTests(unittest.TestCase):
             self.assertRaisesRegex(release.ReleaseError, "differently"),
         ):
             c_library.flags(self.folder, environment)
+
+
+class ArgumentTests(unittest.TestCase):
+    def call(self, *arguments: str, more: str | None) -> tuple[int, mock.Mock]:
+        make = mock.Mock()
+        with (
+            mock.patch.object(sys, "argv", ["script.py", *arguments]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            return release.main(make, "What it does.", more=more), make
+
+    def test_others_follow_the_directory_only_where_the_script_takes_them(self) -> None:
+        status, make = self.call("evidence", "python3.10", "python3.14", more="PYTHON")
+        self.assertEqual(status, 0)
+        make.assert_called_once_with(Path("evidence").resolve(), ["python3.10", "python3.14"])
+        status, make = self.call(more="PYTHON")
+        self.assertEqual(status, 0)
+        make.assert_called_once_with(None, [])
+        status, make = self.call("evidence", "python3.10", more=None)
+        self.assertEqual(status, 2)
+        make.assert_not_called()
+        status, make = self.call("evidence", more=None)
+        self.assertEqual(status, 0)
+        make.assert_called_once_with(Path("evidence").resolve())
 
 
 if __name__ == "__main__":

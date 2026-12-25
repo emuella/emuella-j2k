@@ -71,14 +71,14 @@ Python extension and checks its inspection, descriptions, refusals and arrays
 against the facade's answers for the project-authored general-path and
 container fixtures, from memory and from paths and file objects, and its
 encodes against the facade's bytes. It runs the binding's JPIP client and server
-against those of the command-line program, which it builds too. The interpreter that runs them, `python3`
-or the one that `PYTHON` names, must have numpy 2.1.0 or later. The check
-fails before it builds anything if numpy cannot be imported there. Hosted CI
+against those of the command-line program, which it builds too. The interpreter
+that runs them, `python3` or the one that `PYTHON` names, must have numpy 2.1.0 or
+later. The check fails before it builds anything if numpy cannot be imported there. Hosted CI
 makes a virtual environment of Python 3.13 for these tests alone and installs
 there the version and hashes in
 `crates/emuella-j2k-python/tests/requirements.txt`, the oldest numpy that the
 package admits. See the [Python binding](python-binding.md#tests) for the test
-design.
+design, and [below](#versions-of-python) for the other versions of Python.
 
 The gate also runs `sh scripts/check-wasm.sh`, which builds the
 [WebAssembly package](wasm.md#tests) and compares it with the native facade in
@@ -88,6 +88,29 @@ there the test prints `NOT CHECKED` for that part and reports it as `SKIP`. Run
 the script with one of them installed after a change to the declarations or the
 example.
 
+## Versions of Python
+
+The binding supports [CPython 3.10 to 3.14](python-binding.md#versions-of-python)
+with one build, and every pull request runs all its tests on each:
+
+| Job of hosted CI | Versions of Python |
+|---|---|
+| `test`, in the canonical gate on Linux | 3.13 |
+| `binding-versions`, on Linux, which waits for nothing | 3.10, 3.11, 3.12 and 3.14 |
+| `windows-adapters` | 3.13 and 3.10 |
+
+The [release dry run](releasing.md#binary-packages) installs and tests the wheel on
+all five, on Linux and Windows. The tests use numpy 2.1.0 up to Python 3.13, and
+2.3.2 on 3.14, for which it is the first with wheels.
+
+To do the same, name interpreters that have numpy:
+
+```sh
+sh scripts/check-python-binding.sh /path/to/python3.10 /path/to/python3.14
+```
+
+The scripts themselves need Python 3.11 or later, except for this one.
+
 ## Windows
 
 Every pull request must pass on Windows too. So C consumers use standard C alone
@@ -95,18 +118,18 @@ and compile without warnings in Visual Studio, what needs Unix is under
 `cfg(unix)` or a skip that says so, and Python opens text with an `encoding`.
 
 Hosted CI builds and tests on Windows x86-64 with Visual Studio's tools, in
-two jobs beside the Linux one that wait for nothing:
+two jobs beside the Linux ones that wait for nothing:
 
 | Job | Runs |
 |---|---|
 | `windows-tests` | The `workspace` configuration, which has the tests of the command line, and the documentation tests |
-| `windows-adapters` | The C library with its native consumers, the Python binding, and Clippy over what is compiled for Windows |
+| `windows-adapters` | The C library with its native consumers, the Python binding on two versions of Python, and Clippy over what is compiled for Windows |
 
 They repeat what can depend on the system. The Linux job alone runs the canonical
 gate, with its audits, the policy of dependencies, the public API snapshot, the
 fuzz workspace, WebAssembly, and the tests of optional features and of optimised
 builds. A change that takes the [documentation route](documentation-verification.md)
-there still runs both Windows jobs.
+there still runs both Windows jobs, and `binding-versions`.
 
 To run the same on Windows, with Python 3.11 or later:
 

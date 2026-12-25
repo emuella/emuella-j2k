@@ -7,7 +7,8 @@ its Python surface carries no compatibility promise before the first release.
 The binding is an adapter over the [Rust facade](rust-api.md). It calls the
 facade and adds no codec behaviour: admission, sample values, descriptors,
 encoded bytes and refusals are the facade's. The module also keeps the earlier
-`Htj2kCodec` class and `version()` function unchanged.
+`Htj2kCodec` class and `version()` function unchanged. It supports
+[Python 3.10 to 3.14](#versions-of-python).
 
 ## Decoding
 
@@ -787,7 +788,9 @@ does, and refuses what the image has not with the same exception, before it asks
 it. A tile is fetched by its region. A decode of a window is equal to a decode of the
 original once the same window, or a larger one, has come whole. Otherwise what is
 missing is as it would be with fewer quality layers, so a decode shows a lower quality
-there, and does not fail. These arguments say how to fetch:
+there, and does not fail. A few images can be read only with the header of every tile.
+A decode of a region of one raises `JpipIncompleteError` until a fetch without `region`
+has brought them all. These arguments say how to fetch:
 
 | Argument | Default | Values |
 | --- | --- | --- |
@@ -826,8 +829,8 @@ the port to the system.
 | `stop()` | Stops it. Answers that are under way have `stop_time` to end, and all connections and threads are gone when this returns |
 
 It also stops at the end of a `with` block, when nothing refers to it any more, and
-when the interpreter ends. In a process that `os.fork` made, the server is not
-running, and that of the first process goes on.
+when the interpreter ends. In a [process that `os.fork` made](#waits-threads-and-interrupts),
+the server is not running, and that of the first process goes on.
 
 `hosts` are names under which clients may reach the server, besides `localhost` and
 IP addresses. A request for any other is refused. `ids` maps names of images to what
@@ -873,6 +876,12 @@ Threads may share a client. Its calls then follow one another, but its propertie
 answer at once and tell how far a fetch is. For fetches at the same time, give each
 thread its own client. A server has threads of its own, which never run Python.
 
+Clients and servers belong to the process that made them. In one that `os.fork` made
+of it, as `multiprocessing` does by default on Linux before Python 3.14, every fetch
+and decode of such a client raises `InvalidArgumentError`, and its `close` and the
+`stop` of a server do nothing. Make another client there. A process that `os.fork`
+made while a server ran keeps its port taken for as long as it runs itself.
+
 ## Exceptions
 
 Every refusal raises a subclass of `emuella_j2k.J2kError`, itself an
@@ -908,7 +917,9 @@ Wrong Python types, such as a `str` input or a region of three values, raise
 `TypeError` or `ValueError` before reaching the facade, and an integer that no
 such parameter could hold raises `OverflowError`. A number within a list or an
 array of [Part 2](#extensions-of-part-2) that its type cannot hold raises
-`InvalidArgumentError` with the name of the list.
+`InvalidArgumentError` with the name of the list. The message of a `TypeError` for
+an argument need not name it: from Python 3.11 a note on the exception does, which
+a traceback shows, and Python 3.10 has no notes.
 
 A [JPIP](#jpip) client or server that fails raises a subclass of `JpipError`, itself a
 `J2kError`:
@@ -947,11 +958,34 @@ path or file object, a frame at a time, and `Mj2Movie` holds a whole file.
 leaves out. Of the facade's older encoders of fixed profiles, `Htj2kCodec` alone
 calls any.
 
+## Versions of Python
+
+The package needs CPython 3.10 or later. The tests of the binding pass on 3.10,
+3.11, 3.12, 3.13 and 3.14, and [hosted CI](testing.md#versions-of-python) runs
+them on each. Behaviour is the same on all of them, but for the
+[notes of a `TypeError`](#exceptions).
+
+One wheel for each system serves every version, because the extension uses only
+the stable ABI of Python 3.10, the `abi3` in the wheel's name. This was chosen over
+a wheel for each version because all the tests pass on it and it costs nothing
+that could be measured. On x86-64 Linux with Python 3.13, calls that mostly
+convert Python objects took from about 5 per cent less to 5 per cent more time than
+in a build for that version alone, and decoding took the same. It follows that:
+
+- a build with any supported Python gives an extension that all of them load;
+- a later Python should load it too, which nothing has tested yet;
+- the extension cannot use what the stable ABI of 3.10 lacks, such as the buffer
+  protocol of the C API, and code that tries does not compile; and
+- free-threaded builds of Python and PyPy do not accept the wheel. Neither is
+  tested or supported.
+
 ## numpy
 
 The package metadata requires [numpy](https://numpy.org) 2.1.0 or later, so an
 installer brings numpy with the package. That version is the first for Python
-3.13, the oldest Python that the package supports.
+3.13, and has wheels for 3.10 to 3.12 as well. An installer picks a version that
+supports its Python: numpy 2.2 is the last for 3.10, and 2.3.2 the first with
+wheels for 3.14.
 
 numpy is not bundled: no file of it is in the wheel or the source distribution,
 and whoever installs it receives its licence files with it. numpy itself is under
@@ -1030,5 +1064,6 @@ each way that a file can end, the folder of its path must hold the finished file
 or what it held before.
 
 The script fails if the interpreter has no numpy, and skips no comparison. Set
-`PYTHON` to choose the interpreter; the
-[testing guide](testing.md#canonical-local-gate) says what hosted CI uses.
+`PYTHON` to choose the interpreter, or name several as arguments to run the tests
+on each with the one build; the
+[testing guide](testing.md#versions-of-python) says what hosted CI uses.
