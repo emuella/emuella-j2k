@@ -8,6 +8,7 @@ needs no numpy. Round trips and other array layouts use numpy.
 """
 
 import ctypes
+import io
 import json
 import os
 import pathlib
@@ -249,6 +250,9 @@ import emuella_j2k
 image = memoryview(bytes(range(64))).cast("B", shape=[8, 8])
 encoder = emuella_j2k.Encoder()
 codestream = encoder.encode(image)
+booleans = memoryview(bytes([0, 1, 2, 255])).cast("?", shape=[1, 4])
+logical = memoryview(bytes([0, 1, 1, 1])).cast("B", shape=[1, 4])
+assert encoder.encode(booleans) == encoder.encode(logical, precision=1)
 file = encoder.encode_file(image, emuella_j2k.FileOptions("grayscale"))
 assert emuella_j2k.Decoder(file).info["format"] == "jp2"
 sys.stdout.buffer.write(codestream)
@@ -534,6 +538,94 @@ class InterpreterLock(unittest.TestCase):
         # The flag is of the call, not of the encoder.
         unset = emuella_j2k.CancelFlag()
         self.assertTrue(emuella_j2k.Encoder().encode(grey(), cancel=unset))
+
+
+class BooleanSamples(unittest.TestCase):
+    """A buffer of format '?' can store True as any non-zero byte."""
+
+    def setUp(self):
+        self.storage = bytes([0, 1, 2, 255])
+        self.view = memoryview(self.storage).cast("?", shape=[1, 4])
+        self.array = numpy.frombuffer(self.storage, dtype=bool).reshape(1, 4)
+        self.expected = numpy.array([[0, 1, 1, 1]], dtype=numpy.uint8)
+        self.encoder = emuella_j2k.Encoder()
+
+    def test_samples_at_default_and_explicit_precision(self):
+        file = emuella_j2k.FileOptions("grayscale")
+        for options in ({}, {"precision": 8}):
+            bits = options.get("precision", 1)
+            for name, image in (("memoryview", self.view), ("numpy", self.array)):
+                with self.subTest(image=name, options=options, route="encode"):
+                    self.assertEqual(self.encoder.component_depths(image, **options), [bits])
+                    data = self.encoder.encode(image, **options)
+                    (plane,) = emuella_j2k.Decoder(data).decode().planes
+                    numpy.testing.assert_array_equal(plane, self.expected)
+                    self.assertEqual(data, self.encoder.encode(self.expected, precision=bits))
+                with self.subTest(image=name, options=options, route="encode_file"):
+                    data = self.encoder.encode_file(image, file, **options)
+                    (plane,) = emuella_j2k.Decoder(data).decode(mode="components").planes
+                    numpy.testing.assert_array_equal(plane, self.expected)
+                with self.subTest(image=name, options=options, route="encode_frame"):
+                    stream = io.BytesIO()
+                    with emuella_j2k.Mj2Writer(stream, 600) as film:
+                        track = film.add_video_track(10, file)
+                        film.encode_frame(track, image, self.encoder, 1, **options)
+                    movie = emuella_j2k.Mj2Movie(stream.getvalue())
+                    (plane,) = movie.decode(track, 0).planes
+                    numpy.testing.assert_array_equal(plane, self.expected)
+
+    def test_strides_layouts_and_decorrelation(self):
+        # Make the views before interpreting the bytes as booleans.
+        storage = numpy.array([[0, 1, 2, 255], [2, 0, 255, 0]], dtype=numpy.uint8)
+        planar = storage.reshape(2, 1, 4)[:, :, ::-1].view(bool)
+        expected = [self.expected[:, ::-1], numpy.array([[0, 1, 0, 1]], dtype=numpy.uint8)]
+        images = (
+            (memoryview(planar), "CHW"),
+            (numpy.moveaxis(planar, 0, 2), "HWC"),
+            ([emuella_j2k.Component(planar[0]), planar[1]], "HWC"),
+        )
+        for image, layout in images:
+            for options in ({}, {"precision": 8}):
+                case = dict(layout=layout, kind=type(image), options=options)
+                with self.subTest(**case, route="encode"):
+                    data = self.encoder.encode(image, layout=layout, **options)
+                    planes = emuella_j2k.Decoder(data).decode().planes
+                    numpy.testing.assert_array_equal(planes, expected)
+                with self.subTest(**case, route="decorrelation"):
+                    bits = options.get("precision", 1)
+                    found = self.encoder.decorrelation(image, [0, 1], 1, layout=layout, **options)
+                    reference = self.encoder.decorrelation(expected, [0, 1], 1, precision=bits)
+                    for key in ("array", "offsets", "variances"):
+                        numpy.testing.assert_array_equal(found[key], reference[key])
+        self.assertEqual(storage.tobytes(), self.storage + bytes([2, 0, 255, 0]))
+
+    def test_integer_bytes_keep_their_values(self):
+        for code, values in (("B", [0, 1, 2, 255]), ("b", [0, 1, 2, -1])):
+            image = memoryview(self.storage).cast(code, shape=[1, 4])
+            data = self.encoder.encode(image)
+            (plane,) = emuella_j2k.Decoder(data).decode().planes
+            numpy.testing.assert_array_equal(plane, [values])
+            with self.assertRaises(emuella_j2k.SampleRangeError):
+                self.encoder.encode(image, precision=1)
+
+    def test_mixed_components_and_region(self):
+        integers = memoryview(self.storage).cast("B", shape=[1, 4])
+        component = emuella_j2k.Component(self.array, precision=8, region=self.view)
+        reference = emuella_j2k.Component(self.expected, region=self.expected)
+        self.assertEqual(
+            self.encoder.encode([component, integers]),
+            self.encoder.encode([reference, integers]),
+        )
+
+    def test_limits_and_cancellation(self):
+        needs = self.encoder.requirements(self.view)
+        limited = emuella_j2k.Encoder(max_working_bytes=needs["working_bytes"] - 1)
+        with self.assertRaises(emuella_j2k.ResourceLimitError):
+            limited.encode(self.view)
+        cancel = emuella_j2k.CancelFlag()
+        cancel.cancel()
+        with self.assertRaises(emuella_j2k.CancelledError):
+            self.encoder.encode(self.view, cancel=cancel)
 
 
 class RoundTrips(unittest.TestCase):

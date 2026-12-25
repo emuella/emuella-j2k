@@ -12,6 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyMemoryView, PyTuple};
 
 use super::parameters::{Coding, Quantization, QuantizationArgument, choice};
+use crate::dict::filled;
 use crate::general::invalid;
 
 /// One component of an image: its samples and, where they differ from the
@@ -117,6 +118,8 @@ struct Item {
     bytes: usize,
     signed: bool,
     big_endian: bool,
+    /// Boolean samples need 0 or 1. A mask already treats any non-zero byte as true.
+    normalise_booleans: bool,
     /// The precision of its samples when the caller gives none.
     precision: Option<u8>,
 }
@@ -129,8 +132,9 @@ impl Item {
             _ => ("@", format),
         };
         let signed = matches!(code, "b" | "h" | "i" | "l" | "q" | "n");
-        let unsigned = matches!(code, "?" | "B" | "H" | "I" | "L" | "Q" | "N");
-        if !(signed || unsigned) || !array.allows(bytes) {
+        let unsigned = matches!(code, "B" | "H" | "I" | "L" | "Q" | "N");
+        let boolean = code == "?" && bytes == 1;
+        if !(signed || unsigned || boolean) || !array.allows(bytes) {
             return Err(invalid(&format!(
                 "invalid parameter `{}`: {}, not items of format '{format}'",
                 array.parameter(),
@@ -145,10 +149,11 @@ impl Item {
                 ">" | "!" => true,
                 _ => cfg!(target_endian = "big"),
             },
-            precision: match (code, bytes) {
-                ("?", _) => Some(1),
-                (_, 1) => Some(8),
-                (_, 2) => Some(16),
+            normalise_booleans: array == Use::Samples && boolean,
+            precision: match bytes {
+                1 if boolean => Some(1),
+                1 => Some(8),
+                2 => Some(16),
                 _ => None,
             },
         })
@@ -184,6 +189,21 @@ impl<'py> Array<'py> {
             )));
         }
         Ok(Self { view, shape, item })
+    }
+
+    fn copy(&self) -> PyResult<Bound<'py, PyBytes>> {
+        let packed = self.view.call_method0("tobytes")?.cast_into::<PyBytes>()?;
+        // A memoryview packs the original bytes. Any non-zero byte represents
+        // true, regardless of the precision chosen for the codestream.
+        let bytes = packed.as_bytes();
+        if self.item.normalise_booleans && bytes.iter().any(|&byte| byte > 1) {
+            return filled(self.view.py(), bytes.len(), |samples| {
+                for (sample, &byte) in samples.iter_mut().zip(bytes) {
+                    *sample = u8::from(byte != 0);
+                }
+            });
+        }
+        Ok(packed)
     }
 }
 
@@ -427,10 +447,7 @@ impl<'py> Picture<'py> {
 
     /// Copy the items of every array, packed in row-major order.
     pub(super) fn copies(&self) -> PyResult<Vec<Bound<'py, PyBytes>>> {
-        self.arrays
-            .iter()
-            .map(|array| Ok(array.view.call_method0("tobytes")?.cast_into::<PyBytes>()?))
-            .collect()
+        self.arrays.iter().map(Array::copy).collect()
     }
 
     /// Describe the components to the facade, with the samples in `copies`.

@@ -581,7 +581,9 @@ decodes to the samples of `image`.
 An array is any object with Python's buffer protocol, such as a numpy array or
 a `memoryview`, of integers of 8, 16, 32 or 64 bits, signed or unsigned, or
 booleans, in either byte order and with any strides. Its type tells whether the
-samples are signed.
+samples are signed. A Boolean buffer (format `?`) gives unsigned samples of
+0 for false and 1 for true. Any non-zero byte means true, even with an explicit
+precision such as `precision=8`.
 
 | Argument of each member with an `image` | Default | Meaning |
 | --- | --- | --- |
@@ -837,7 +839,9 @@ A call first checks the image's description and the encoder's parameters,
 global interpreter lock, and encodes the copy without that lock. `encode_file`
 checks its `FileOptions` against the image after the copy, before it encodes.
 Other threads run meanwhile, may change the arrays and may share the encoder. The
-copy is as large as the arrays and is not counted in `max_working_bytes`.
+copy is as large as the arrays. A Boolean sample array with a true value
+stored as a byte other than 1 also needs a temporary copy of that array while
+its samples are converted to 0 and 1. Neither copy counts towards `max_working_bytes`.
 
 `CancelFlag().cancel()`, from another thread, stops the encodes that were given
 the flag: each soon raises `CancelledError`. Python handles signals between
