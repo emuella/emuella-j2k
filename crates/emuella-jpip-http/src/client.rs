@@ -52,9 +52,9 @@ pub struct ClientLimits {
     pub read_time: Duration,
     /// For one call of [`Client::fetch`], with every attempt that it makes.
     pub fetch_time: Duration,
-    /// How often one call sends its request before a lost connection or session
-    /// is an error. One that is refused only because an earlier session, which
-    /// it was to end, is gone already does not count.
+    /// How many tries one call has, including failures to connect. A request
+    /// refused only because the earlier session it was to end is gone already
+    /// does not count.
     pub attempts: u32,
     /// Between two attempts, after a lost connection.
     pub pause: Duration,
@@ -200,8 +200,8 @@ pub struct Fetched {
     /// Every byte that came for this request, with headers, framing and what
     /// lost connections had brought.
     pub bytes: u64,
-    /// How often the request was sent, with those that
-    /// [`ClientLimits::attempts`] does not count.
+    /// Complete requests sent, including those that [`ClientLimits::attempts`]
+    /// does not count. Saturates at [`u32::MAX`].
     pub attempts: u32,
 }
 
@@ -307,6 +307,7 @@ pub struct Client {
     /// The server offers only channels that are of no use here.
     alone: bool,
     cache: Cache,
+    sent: u64,
     received: u64,
     progress: Progress,
     /// When all calls must have ended.
@@ -343,6 +344,7 @@ impl Client {
             given_up: None,
             alone: false,
             cache: Cache::for_stream(form, limits.cache),
+            sent: 0,
             received: 0,
             progress: Progress::default(),
             end: None,
@@ -400,8 +402,8 @@ impl Client {
     pub fn fetch(&mut self, wanted: &Query) -> Result<Fetched, ClientError> {
         check(wanted).map_err(ClientError::Request)?;
         let deadline = self.deadline(self.limits.fetch_time);
-        let before = self.received;
-        let (mut attempts, mut counted) = (1, 1);
+        let (sent, received) = (self.sent, self.received);
+        let mut counted = 1;
         self.progress.start(wanted);
         let stop = self.stop.clone();
         let stop = Stop(stop.as_deref());
@@ -415,8 +417,8 @@ impl Client {
                     return Ok(Fetched {
                         reply,
                         end,
-                        bytes: self.received - before,
-                        attempts,
+                        bytes: self.received - received,
+                        attempts: u32::try_from(self.sent - sent).unwrap_or(u32::MAX),
                     });
                 }
                 Err(fault) => fault,
@@ -429,7 +431,6 @@ impl Client {
             if matches!(error, ClientError::Io(_)) {
                 stop.sleep(self.limits.pause.min(left))?;
             }
-            attempts += 1;
             counted += u32::from(!free);
         }
     }
@@ -525,6 +526,16 @@ impl Client {
     #[must_use]
     pub fn cache(&self) -> &Cache {
         &self.cache
+    }
+
+    /// Complete HTTP requests written by all calls to [`fetch`](Self::fetch),
+    /// including retries and calls that ended with an error. A failed connection
+    /// or partial write before a request is complete adds nothing. Like
+    /// [`bytes_received`](Self::bytes_received), this saturates at [`u64::MAX`]
+    /// and survives [`forget`](Self::forget).
+    #[must_use]
+    pub fn requests_sent(&self) -> u64 {
+        self.sent
     }
 
     /// Every byte that has come from the server, with headers and framing.
@@ -678,6 +689,7 @@ impl Client {
         let stop = Stop(self.stop.as_deref());
         let path = self.channel.as_ref().map_or(&url.path, |on| &on.path);
         connection.send(&request(url, path, query, *form), deadline, stop)?;
+        self.sent = self.sent.saturating_add(1);
         let ended = Cell::new(None);
         let mut incoming = Incoming {
             connection: &mut connection,
