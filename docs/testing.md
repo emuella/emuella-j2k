@@ -205,7 +205,6 @@ smoke runner consumes the pinned `layer2/conformance-jpeg-2000` suite and its
 locally materialised `jpeg-2000/conformance` pack:
 
 ```sh
-cargo build -p emuella-j2k-cli
 python3 scripts/run-layer2-conformance-inspection.py \
   --testdata /path/to/emuella-testdata
 ```
@@ -221,22 +220,39 @@ process with a per-file timeout. Integrity failures, empty or unclassified
 selections, crashes, timeouts, unexpected acceptance or rejection, and
 rejection-diagnostic mismatches make the run fail.
 
-The normal invocation binds its evidence to this codec checkout. Run the
-documented `cargo build` immediately beforehand; the runner then requires a
-clean tracked checkout, reports its full `HEAD`, verifies that the executable
-is this worktree's canonical Cargo debug executable, and copies it to one
-private execution snapshot. The canonical path is `target/debug/emuella-j2k`
-unless `CARGO_TARGET_DIR` names an explicit build root. Every candidate runs
-through that snapshot; its SHA-256 is reported and rechecked after inspection,
-alongside the canonical source path and checkout. This identifies the tested
-checkout and bytes but is not a cryptographic build-provenance attestation.
+All six Layer 2 runners build the CLI automatically before the first case.
+They require a clean Git checkout, including the committed modes and bytes
+and no non-ignored untracked files. They export the complete tree from Git
+objects and build `emuella-j2k-cli`'s `emuella-j2k` binary in a fresh target
+directory with `--locked`, the pinned toolchain, the host target, the dev
+profile and default features. Compiler flags, profile overrides, wrappers and
+custom build directories from the environment are ignored. Cargo configuration
+files visible from the export or in Cargo home cause a refusal. Choose a
+separate `CARGO_HOME` and `CARGO_TARGET_DIR` if necessary.
 
-An arbitrary executable may be exercised explicitly with
-`--unbound-codec --codec /path/to/executable`. That mode still records the
-executable digest, but labels its source revision unbound and produces
-diagnostic evidence rather than pinned qualification evidence. It is intended
-for project-authored orchestration tests and deliberate external comparisons,
-not release qualification.
+The runners share builds in `target/layer2` or `$CARGO_TARGET_DIR/layer2`.
+A matching record binds the codec commit and tree, runner commit, Cargo and
+rustc versions, build options and executable SHA-256. The runners check that
+record and the executable on reuse. A damaged entry stops the run. Choose a
+fresh target directory to rebuild. The ordinary `target/debug/emuella-j2k`
+path is still accepted by `--codec` in bound mode, but its contents are never
+used or overwritten. Every case runs through a private execution snapshot.
+The runner reports the build and snapshot digest, then rechecks the snapshot,
+cached binary and checkout after the run. Keep the checkouts idle and use a
+trusted local toolchain, dependency store and private cache. The record cannot
+authenticate a cache supplied by somebody else.
+
+To measure a different revision with the same runner, pass
+`--codec-source /path/to/clean/checkout`. Both checkouts must have the same
+committed `testdata.lock.toml`. The runner reports their revisions separately
+and builds the selected codec without modifying it. Only select trusted
+source, as Cargo can execute build scripts.
+
+Inspection, decoded-pixel and rendered-pixel runs also accept
+`--unbound-codec --codec /path/to/executable` for diagnostic comparisons.
+This bypasses the build, records the snapshot digest and labels the source
+revision unbound. It cannot be combined with `--codec-source` or used for
+qualification.
 
 The deterministic summary separates J2K, HTJ2K, JP2, and JPH results by their
 Annex C, Annex G, or informative Annex H cohort. Successful metadata inspection
@@ -268,7 +284,6 @@ informative and states no error bounds, so the runner measures and gives no
 verdict:
 
 ```sh
-cargo build -p emuella-j2k-cli
 python3 scripts/run-layer2-extended-codestreams.py \
   --testdata /path/to/emuella-testdata \
   --case annex-h/extended/mct1
@@ -326,7 +341,6 @@ the TIFF references of their pictures. The rules above hold for them too: the
 runner measures, and no result is a pass.
 
 ```sh
-cargo build -p emuella-j2k-cli
 python3 scripts/run-layer2-jpx-files.py \
   --testdata /path/to/emuella-testdata \
   --case annex-h/jpx/multi-img
@@ -762,7 +776,6 @@ The codec-owned derived-set runner consumes the pinned catalogue derived-set
 contracts and the capability claim in `testdata.lock.toml`:
 
 ```sh
-cargo build -p emuella-j2k-cli
 python3 scripts/run-layer2-derived-set.py \
   --testdata /path/to/emuella-testdata \
   --derived-set DS0 --profile 0 --compliance-class 0
@@ -833,7 +846,6 @@ decoder family, read from the records' `compliance_class`, `profile` and
 `decoder` fields rather than from ID text:
 
 ```sh
-cargo build -p emuella-j2k-cli
 python3 scripts/run-layer2-decoded-pixel-canary.py \
   --testdata /path/to/emuella-testdata
 python3 scripts/run-layer2-decoded-pixel-canary.py \
@@ -1215,7 +1227,6 @@ The rendered-pixel Layer 2 journey consumes only the catalogue-owned
 `rendered_pixel_comparison` plan and its exact locked inventory:
 
 ```sh
-cargo build -p emuella-j2k-cli
 python3 scripts/run-layer2-rendered-pixel.py \
   --testdata /path/to/emuella-testdata
 ```
@@ -1254,7 +1265,7 @@ cargo run --release -p emuella-j2k-cli -- compare-component-pgm image.jph refere
 ```
 
 The runner applies the same exact catalogue lock, clean tracked checkout,
-complete inventory, archive, materialised-tree, canonical executable and
+complete inventory, archive, materialised-tree, verified build and
 private execution-snapshot checks as the inspection journey. It resolves and
 verifies both inventory paths before invoking the dedicated
 `compare-rendered-tiff-rgb` worker with a finite per-case timeout. Bound mode

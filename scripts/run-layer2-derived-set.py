@@ -101,12 +101,7 @@ def parse_args() -> argparse.Namespace:
         help="emuella-testdata checkout (or set EMUELLA_TESTDATA_ROOT)",
     )
     parser.add_argument("--pack-root", type=Path, help="explicit materialised pack root")
-    parser.add_argument(
-        "--codec",
-        type=Path,
-        default=common.canonical_codec_path(),
-        help="emuella-j2k executable built from this checkout",
-    )
+    common.add_codec_arguments(parser)
     parser.add_argument(
         "--derived-set",
         choices=DERIVED_SETS,
@@ -554,7 +549,7 @@ def execute(arguments: argparse.Namespace) -> int:
     selected = arguments.selection
     cases = load_derived_cases(suite, inventory, lock, capability, selected, read_capability)
     cases = selected_cases(cases, capability, arguments.report_all)
-    codec_identity = common.inspect_codec_identity(arguments.codec, False)
+    codec_identity = common.inspect_runner_codec(arguments)
     print(
         f"verified catalogue {lock.catalogue_commit}; suite {lock.suite_id} r{lock.suite_revision}; "
         f"pack {lock.pack_id}@{lock.pack_version}"

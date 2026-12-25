@@ -7,6 +7,8 @@ import argparse
 import contextlib
 import dataclasses
 import hashlib
+import importlib.util
+import json
 import math
 import os
 from pathlib import Path, PurePosixPath
@@ -18,19 +20,46 @@ import tomllib
 from typing import Any, Iterable, Iterator
 
 
+sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
+BUILD_SPEC = importlib.util.spec_from_file_location(
+    "layer2_codec", Path(__file__).with_name("layer2_codec.py")
+)
+assert BUILD_SPEC is not None and BUILD_SPEC.loader is not None
+build = importlib.util.module_from_spec(BUILD_SPEC)
+sys.modules[BUILD_SPEC.name] = build
+BUILD_SPEC.loader.exec_module(build)
+
 FORMAT_ORDER = {"j2k": 0, "htj2k": 1, "jp2": 2, "jph": 3}
 ALLOWED_EXTENSIONS = {".j2k", ".htj2k", ".jp2", ".jph"}
 ALLOWED_FORMATS = set(FORMAT_ORDER)
 ALLOWED_EXPECTATIONS = {"accept", "reject"}
 
 
-def canonical_codec_path(checkout: Path = ROOT) -> Path:
+def target_directory(checkout: Path) -> Path:
     target = os.environ.get("CARGO_TARGET_DIR")
     target_root = Path(target) if target else checkout / "target"
     if not target_root.is_absolute():
         target_root = checkout / target_root
-    return (target_root / "debug/emuella-j2k").resolve()
+    return target_root.resolve()
+
+
+def canonical_codec_path(checkout: Path = ROOT) -> Path:
+    return (target_directory(checkout) / "debug/emuella-j2k").resolve()
+
+
+def add_codec_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--codec",
+        type=Path,
+        default=canonical_codec_path(),
+        help="canonical path selects the verified Layer 2 build in bound mode",
+    )
+    parser.add_argument(
+        "--codec-source",
+        type=Path,
+        help="build from another clean codec checkout with the same testdata lock",
+    )
 
 
 class RunnerError(Exception):
@@ -74,6 +103,7 @@ class CodecIdentity:
     sha256: str
     checkout: Path | None
     commit: str | None
+    verified_build: build.Build | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -129,12 +159,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--pack-root", type=Path, help="explicit materialised pack root"
     )
-    parser.add_argument(
-        "--codec",
-        type=Path,
-        default=canonical_codec_path(),
-        help="emuella-j2k executable built from this checkout",
-    )
+    add_codec_arguments(parser)
     parser.add_argument(
         "--unbound-codec",
         action="store_true",
@@ -461,33 +486,40 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def inspect_codec_identity(codec: Path, unbound: bool) -> CodecIdentity:
-    codec = codec.resolve()
-    if not codec.is_file() or not os.access(codec, os.X_OK):
-        raise RunnerError(f"codec executable is absent or not executable: {codec}")
-    executable_sha256 = sha256_file(codec)
+def inspect_runner_codec(arguments: argparse.Namespace) -> CodecIdentity:
+    unbound = getattr(arguments, "unbound_codec", False)
+    source = getattr(arguments, "codec_source", None)
     if unbound:
-        return CodecIdentity(codec, executable_sha256, None, None)
+        if source is not None:
+            raise RunnerError("--codec-source cannot be used with --unbound-codec")
+        return inspect_codec_identity(arguments.codec, True)
+    return inspect_codec_identity(arguments.codec, False, source, arguments.lock)
+
+
+def inspect_codec_identity(
+    codec: Path, unbound: bool, source: Path | None = None, lock: Path | None = None
+) -> CodecIdentity:
+    codec = codec.resolve()
+    if unbound:
+        if not codec.is_file() or not os.access(codec, os.X_OK):
+            raise RunnerError(f"codec executable is absent or not executable: {codec}")
+        return CodecIdentity(codec, sha256_file(codec), None, None)
 
     checkout = ROOT.resolve()
-    top_level = Path(
-        run_git(checkout, "codec", "rev-parse", "--show-toplevel")
-    ).resolve()
-    if top_level != checkout:
-        raise RunnerError(
-            f"runner checkout mismatch: expected {checkout}, found {top_level}"
-        )
     canonical_codec = canonical_codec_path(checkout)
     if codec != canonical_codec:
-        raise RunnerError(
-            f"bound codec must use this checkout's canonical executable: {canonical_codec}; "
-            "use --unbound-codec for an arbitrary executable"
+        raise RunnerError(f"bound codec must use the canonical executable path: {canonical_codec}")
+    if lock is not None and lock.resolve() != checkout / build.LOCK:
+        raise RunnerError("bound codec requires the runner's committed testdata lock")
+    try:
+        verified = build.prepare(
+            checkout, (source or checkout).resolve(), target_directory(checkout) / "layer2"
         )
-    commit = run_git(checkout, "codec", "rev-parse", "HEAD^{commit}")
-    dirty = run_git(checkout, "codec", "status", "--porcelain", "--untracked-files=no")
-    if dirty:
-        raise RunnerError("codec checkout has tracked modifications")
-    return CodecIdentity(codec, executable_sha256, checkout, commit)
+    except (build.BuildError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        raise RunnerError(f"cannot verify Layer 2 build: {error}") from error
+    return CodecIdentity(
+        verified.path, verified.sha256, verified.codec.root, verified.codec.commit, verified
+    )
 
 
 @contextlib.contextmanager
@@ -521,21 +553,15 @@ def snapshot_codec(identity: CodecIdentity) -> Iterator[CodecSnapshot]:
 def verify_codec_identity_unchanged(identity: CodecIdentity) -> None:
     if sha256_file(identity.path) != identity.sha256:
         raise RunnerError("codec executable changed during the inspection run")
-    if identity.checkout is not None:
-        commit = run_git(identity.checkout, "codec", "rev-parse", "HEAD^{commit}")
-        dirty = run_git(
-            identity.checkout,
-            "codec",
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-        )
-        if commit != identity.commit or dirty:
-            raise RunnerError("codec checkout changed during the inspection run")
+    if identity.verified_build is not None:
+        try:
+            identity.verified_build.verify_sources()
+        except (build.BuildError, OSError) as error:
+            raise RunnerError(f"checkout changed during the inspection run: {error}") from error
 
 
 def print_codec_identity(identity: CodecIdentity, snapshot: CodecSnapshot) -> None:
-    if identity.commit is None:
+    if identity.verified_build is None:
         print(
             f"verified codec executable {identity.path}; execution snapshot SHA-256 "
             f"{snapshot.sha256}; "
@@ -543,7 +569,8 @@ def print_codec_identity(identity: CodecIdentity, snapshot: CodecSnapshot) -> No
         )
     else:
         print(
-            f"verified codec checkout {identity.commit} (tracked clean); executable "
+            f"verified codec checkout {identity.commit} (clean); "
+            f"build {json.dumps(identity.verified_build.recipe, sort_keys=True)}; executable "
             f"{identity.path}; execution snapshot SHA-256 {snapshot.sha256}"
         )
 
@@ -690,9 +717,7 @@ def execute(arguments: argparse.Namespace) -> int:
     )
     pack_root = (arguments.pack_root or default_root).resolve()
     asset_count, byte_count = verify_materialisation(pack_root, pack, inventory, lock)
-    codec_identity = inspect_codec_identity(
-        arguments.codec, getattr(arguments, "unbound_codec", False)
-    )
+    codec_identity = inspect_runner_codec(arguments)
     print(
         f"verified catalogue {lock.catalogue_commit}; suite {lock.suite_id} r{lock.suite_revision}; "
         f"pack {lock.pack_id}@{lock.pack_version}"

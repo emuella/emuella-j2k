@@ -133,12 +133,7 @@ def parse_args() -> argparse.Namespace:
         help="emuella-testdata checkout (or set EMUELLA_TESTDATA_ROOT)",
     )
     parser.add_argument("--pack-root", type=Path, help="explicit materialised pack root")
-    parser.add_argument(
-        "--codec",
-        type=Path,
-        default=common.canonical_codec_path(),
-        help="emuella-j2k executable built from this checkout",
-    )
+    common.add_codec_arguments(parser)
     parser.add_argument(
         "--unbound-codec",
         action="store_true",
@@ -614,7 +609,7 @@ def execute(arguments: argparse.Namespace) -> int:
         )
         for case in cases
     ]
-    codec_identity = common.inspect_codec_identity(arguments.codec, arguments.unbound_codec)
+    codec_identity = common.inspect_runner_codec(arguments)
     print(
         f"verified catalogue {lock.catalogue_commit}; suite {lock.suite_id} "
         f"r{lock.suite_revision}; pack {lock.pack_id}@{lock.pack_version}"
