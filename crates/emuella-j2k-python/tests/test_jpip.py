@@ -628,8 +628,12 @@ class Endings(JpipTest):
             with self.assertRaises(j2k.CancelledError):
                 client.fetch(cancel=flag)
             canceller.join()
-            with self.assertRaises(j2k.CancelledError):
-                client.fetch_headers(cancel=flag)
+        # One that is set already ends a call before it begins.
+        with j2k.JpipServer(IMAGES) as server, j2k.JpipClient(server.url("tiles.j2c")) as client:
+            for call in (client.fetch, client.fetch_headers):
+                with self.assertRaises(j2k.CancelledError):
+                    call(cancel=flag)
+            self.assertEqual(client.bytes_received, 0)
 
     def test_an_interrupt_ends_a_fetch(self):
         interrupts = [_thread.interrupt_main]
@@ -772,16 +776,36 @@ class Endings(JpipTest):
                 self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "done\n", ""))
 
     @unittest.skipUnless(hasattr(os, "fork"), "there is no fork")
-    def test_a_fork_leaves_the_server_to_its_process(self):
+    def test_a_fork_leaves_both_to_their_process(self):
         done = self.run_script(
+            "import socket\n"
+            "client.fetch_headers()\n"
+            # Another client is in the middle of a fetch meanwhile.
+            "listener = socket.create_server(('127.0.0.1', 0))\n"
+            "busy = j2k.JpipClient('http://127.0.0.1:%d/a' % listener.getsockname()[1])\n"
+            "threading.Thread(target=busy.fetch, daemon=True).start()\n"
+            "listener.accept()\n"
             "child = os.fork()\n"
             "if child == 0:\n"
             "    assert not server.running\n"
             "    server.stop()\n"
-            "    del server\n"
+            "    for old in (client, busy):\n"
+            "        for call in (old.fetch, old.fetch_headers, old.image, old.decode, old.forget):\n"
+            "            try:\n"
+            "                call()\n"
+            "            except j2k.InvalidArgumentError as error:\n"
+            "                assert 'process' in str(error)\n"
+            "            else:\n"
+            "                sys.exit(8)\n"
+            "        old.close()\n"
+            "    with j2k.JpipClient(client.url) as new:\n"
+            "        assert new.fetch()['complete']\n"
+            "        assert new.image() == image\n"
+            "    del server, client, busy, old, new\n"
             "    sys.exit(7)\n"
             "assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 7\n"
             "assert client.fetch()['complete']\n"
+            "assert client.image() == image\n"
             "print('done')"
         )
         self.assertEqual((done.returncode, done.stdout), (0, "done\n"), done.stderr)

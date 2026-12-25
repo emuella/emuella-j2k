@@ -155,6 +155,10 @@ fn wait<T: Send + 'static>(
     work: impl FnOnce(&Arc<AtomicBool>) -> T + Send + 'static,
 ) -> PyResult<T> {
     const LOOK: Duration = Duration::from_millis(50);
+    let cancelled = || CancelledError::new_err("a `CancelFlag` ended the wait");
+    if patience.cancel.is_some_and(CancelFlag::is_set) {
+        return Err(cancelled());
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let (sender, mut receiver) = mpsc::sync_channel(1);
     let theirs = Arc::clone(&stop);
@@ -187,7 +191,7 @@ fn wait<T: Send + 'static>(
             return given_up(signal);
         }
         if patience.cancel.is_some_and(CancelFlag::is_set) {
-            return given_up(CancelledError::new_err("a `CancelFlag` ended the wait"));
+            return given_up(cancelled());
         }
         if patience.end.is_some_and(|end| Instant::now() >= end) {
             return given_up(JpipTimeoutError::new_err(

@@ -285,12 +285,16 @@ impl Connection {
     ) -> Result<(), ClientError> {
         while !bytes.is_empty() {
             stop.check()?;
-            let time = stop.part(left(deadline)?);
+            let left = left(deadline)?;
+            // Windows does not say what a write has sent whose time was up, so
+            // there it is not cut into parts. A request seldom has to wait.
+            let time = if cfg!(windows) { left } else { stop.part(left) };
             self.stream.set_write_timeout(Some(time))?;
             match (&self.stream).write(bytes) {
                 Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero).into()),
                 Ok(count) => bytes = &bytes[count..],
-                Err(error) if error.kind() == ErrorKind::Interrupted || is_over(&error) => {}
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) if is_over(&error) && !cfg!(windows) => {}
                 Err(error) => return Err(error.into()),
             }
         }

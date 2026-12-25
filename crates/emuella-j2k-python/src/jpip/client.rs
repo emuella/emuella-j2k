@@ -47,6 +47,10 @@ const LEAST: (u64, u64) = (1000, 32);
 pub(super) struct JpipClient {
     url: String,
     limits: ClientLimits,
+    /// The process that made it. One that `fork` made of that has a copy of the
+    /// connection and of what the server believes to have sent, and may have a
+    /// lock that no thread gives back.
+    process: u32,
     /// None once it is closed. One call has it at a time.
     held: Arc<Mutex<Option<Held>>>,
     seen: Arc<Mutex<Seen>>,
@@ -353,8 +357,8 @@ impl Held {
             if headers.is_none() {
                 *headers = Some(match work.client.codestream()? {
                     DataBinRebuild::Rebuilt(image) => Some(image.bytes),
-                    // Some images need the header of every tile, which come with
-                    // the window.
+                    // Some images need the header of every tile. A window brings
+                    // those of its own.
                     _ => None,
                 });
             }
@@ -458,6 +462,10 @@ fn ranges(mut numbers: Vec<u16>) -> Vec<IndexRange> {
 }
 
 impl JpipClient {
+    fn is_ours(&self) -> bool {
+        self.process == std::process::id()
+    }
+
     /// Do `work` with the client when no other call has it.
     fn with<T: Send + 'static>(
         &self,
@@ -465,6 +473,9 @@ impl JpipClient {
         patience: &Patience<'_>,
         work: impl FnOnce(&mut Held, &Mutex<Seen>) -> Result<T, Fault> + Send + 'static,
     ) -> PyResult<T> {
+        if !self.is_ours() {
+            return Err(invalid("the client belongs to the process that made it"));
+        }
         let (held, seen) = (Arc::clone(&self.held), Arc::clone(&self.seen));
         let end = patience.end;
         let result = wait(py, patience, move |stop| {
@@ -518,6 +529,10 @@ impl JpipClient {
     }
 
     fn seen(&self) -> Seen {
+        if !self.is_ours() {
+            // Here too a lock may be one that no thread gives back.
+            return self.seen.try_lock().map(|seen| *seen).unwrap_or_default();
+        }
         *self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -548,6 +563,7 @@ impl JpipClient {
         Ok(Self {
             url,
             limits,
+            process: std::process::id(),
             held: Arc::new(Mutex::new(Some(held))),
             seen: Arc::default(),
         })
@@ -693,6 +709,10 @@ impl JpipClient {
     /// time. A client that is not closed tells the server nothing, which then ends
     /// its session after a time.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
+        if !self.is_ours() {
+            // The session is that of the first process.
+            return Ok(());
+        }
         let held = Arc::clone(&self.held);
         wait(py, &Patience::default(), move |stop| {
             // Other calls need not wait for this.
