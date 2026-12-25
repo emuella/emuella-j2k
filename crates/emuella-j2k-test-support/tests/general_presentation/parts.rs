@@ -482,6 +482,36 @@ fn refuses(input: &[u8], request: &PartialDecodeOptions, error: fn(&J2kError) ->
 }
 
 #[test]
+fn version_2_non_rgb_display_matrices_are_refused_whole_and_in_parts() {
+    let channels = [97, 98, 99].map(|seed| component(8, false, seed));
+    let refs = channels.each_ref();
+    let tags = matrix_tags([(); 3].map(|()| curv(&[])));
+    let profile = version_2(icc_profile(b"mntr", b"YCbr", &tags));
+    let colr = restricted_icc(&profile);
+    for (brand, coding) in [(*b"jp2 ", spec()), (*b"jph ", ht_spec())] {
+        let stream = encode(&coding, &channels);
+        let input = file(brand, &stream, &refs, Some(&colr), &[]);
+        let source = SourceFileDecoder::open(SliceSource::new(&input)).unwrap();
+        assert!(matches!(
+            source.metadata().support,
+            SupportStatus::Unsupported { .. }
+        ));
+        for options in [DecodeOptions::default(), with_intent(RELATIVE)] {
+            refused_with(&input, &options, UnsupportedFeature::ColorModel);
+            assert!(matches!(
+                source.decode_rendered(&options),
+                Err(J2kError::Unsupported { .. })
+            ));
+            let part = request(&options).with_region(Some(region(2, 1, 5, 4)));
+            refuses(&input, &part, |error| {
+                matches!(error, J2kError::Unsupported { .. })
+            });
+        }
+        decodes_components(&input, &refs);
+    }
+}
+
+#[test]
 fn requests_that_name_no_part_are_refused() {
     let input = picture(&off_origin(&[(1, 1), (2, 2), (2, 2)]), 3, 18);
     let all = PartialDecodeOptions::default();

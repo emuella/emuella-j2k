@@ -13,7 +13,7 @@
 //! docs/file-writing.md for what they leave unsaid.
 
 use super::Channels;
-use crate::restricted_icc::{Tags, read_u16, read_u32};
+use crate::restricted_icc::{Tags, data_channel_count, read_u16, read_u32};
 use crate::{J2kError, Result};
 
 /// The shortest profile: its header and an empty tag table (7.2 and 7.3).
@@ -75,12 +75,6 @@ const RGB_COLUMNS: [(&[u8; 4], &str); 3] = [
     ),
 ];
 
-/// Transforms to the profile connection space that take precedence over the
-/// curves and matrix (8.10.2, PDF page 47). The `D2B` tags are of version 4
-/// only.
-const OVERRIDING_TABLES: [&[u8; 4]; 3] = [b"A2B0", b"A2B1", b"A2B2"];
-const OVERRIDING_ELEMENTS: [&[u8; 4]; 4] = [b"D2B0", b"D2B1", b"D2B2", b"D2B3"];
-
 fn refuse<T>(message: &'static str) -> Result<T> {
     Err(J2kError::InvalidParameter {
         parameter: "color",
@@ -94,7 +88,6 @@ fn refuse<T>(message: &'static str) -> Result<T> {
 /// I.3.2 and Table I.9, PDF pages 162, 163 and 172).
 pub(crate) fn restricted(profile: &[u8]) -> Result<Channels> {
     let tags = structure(profile)?;
-    let version_2 = profile[8] == 2;
     match &profile[12..16] {
         b"scnr" | b"mntr" => {}
         b"prtr" => {
@@ -131,10 +124,7 @@ pub(crate) fn restricted(profile: &[u8]) -> Result<Channels> {
     require(&tags, &COMMON_TAGS)?;
     // Such a tag, where present, is the profile's transform, so the profile
     // does not limit that to curves and a matrix as I.3.2 asks.
-    let present = |signature: &&[u8; 4]| tags.contains(signature);
-    if OVERRIDING_TABLES.iter().any(present)
-        || (!version_2 && OVERRIDING_ELEMENTS.iter().any(present))
-    {
+    if tags.has_overriding_transform() {
         return refuse(
             "the restricted method admits no ICC profile with a transform tag (`A2B0` to `A2B2`, or `D2B0` to `D2B3` in version 4), which overrides its curves and matrix",
         );
@@ -272,19 +262,10 @@ fn is_curve(data: &[u8]) -> bool {
 /// The channels of a profile's data colour space (Table 19, PDF page 37).
 fn data_channels(profile: &[u8]) -> Result<Channels> {
     let space = &profile[16..20];
-    let count = match space {
-        b"GRAY" => 1,
-        b"XYZ " | b"Lab " | b"Luv " | b"YCbr" | b"Yxy " | b"RGB " | b"HSV " | b"HLS " | b"CMY " => {
-            3
-        }
-        b"CMYK" => 4,
-        [digit @ b'2'..=b'9', b'C', b'L', b'R'] => usize::from(digit - b'0'),
-        [digit @ b'A'..=b'F', b'C', b'L', b'R'] => usize::from(digit - b'A') + 10,
-        _ => {
-            return refuse(
-                "the ICC profile's data colour space is not one that ICC.1:2010 7.2.6 lists",
-            );
-        }
+    let Some(count) = data_channel_count(space) else {
+        return refuse(
+            "the ICC profile's data colour space is not one that ICC.1:2010 7.2.6 lists",
+        );
     };
     Ok(Channels {
         count,

@@ -811,7 +811,7 @@ fn unsound_profiles() -> Vec<Spoiled> {
 }
 
 /// The matrix model serves any three components, but for a display profile of
-/// major version 2. The reader renders such data when any profile may be used.
+/// major version 2. The reader needs the option only for METH 3.
 #[test]
 fn matrix_profiles_need_not_be_of_rgb_data() {
     let mut picture = Picture::new(2, 1, &[8, 8, 8]);
@@ -836,6 +836,18 @@ fn matrix_profiles_need_not_be_of_rgb_data() {
                 let encoding = encoding.with_component_transform(false);
                 let file = FileWriteOptions::new(format, color);
                 let written = picture.file(&encoding, &file).unwrap();
+                let default = DecodeOptions::default();
+                if matches!(color, FileColor::RestrictedIccProfile(_)) {
+                    assert_eq!(
+                        rendered(&written, &default),
+                        (ColorModel::Rgb, picture.samples())
+                    );
+                } else {
+                    assert!(matches!(
+                        decode(&written, &default),
+                        Err(J2kError::Unsupported { .. })
+                    ));
+                }
                 // The ends of the identity curves are black and white.
                 assert_eq!(
                     rendered(&written, &options),

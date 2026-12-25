@@ -184,36 +184,41 @@ on its own grid.
 
 ### Restricted ICC
 
-A file whose first `colr` holds a restricted ICC profile (`METH` 2, I.5.3.3,
-PDF pages 172 to 173) renders as sRGB when the profile is of a class that
-Part 1 admits: Monochrome or Three-Component Matrix-Based, input or display.
-The profile follows the box's `METH`, `PREC` and `APPROX` fields and is read
-by the crate-private `restricted_icc` module under ICC.1:2010 (retrieval
-revision `f5cfea6325d627acd80467b4193ebdde46bf055c`). Table I.11 cites the
-1998 edition, so profiles of major version 2, as the Annex G files carry, and
-of major version 4 are read; the header fields, tag table and tag types read
-here are common to both. Inspection reports `Supported` for a file this
-presentation renders.
+A JP2 file whose first `colr` specifies `METH` 2 uses the profile's curves
+and, for three components, its matrix. Part 1 admits Monochrome and
+Three-Component Matrix-Based profiles of the Input and Display classes
+(I.3.2, PDF pages 162–163 and I.5.3.3, Table I.9, pages 172–173). JPH
+inherits this method (Part 15 D.1 and D.4.1, PDF page 62). Inspection
+reports `Supported` for a file this presentation renders.
 
-A profile is rendered only when all of these hold:
+The crate-private `restricted_icc` reader takes both major versions.
+Part 1 refers to ISO 15076-1 and Table I.11 cites the 1998 ICC specification.
+For version 4 the authority here is ICC.1:2010 (retrieval
+`f5cfea6325d627acd80467b4193ebdde46bf055c`). For version 2 it is
+[ICC.1:2001-04](../crates/emuella-j2k-icc/README.md#version-2).
 
-- Its size field (7.2, PDF pages 35 to 40) equals the profile's length, which
-  covers at least the 128-byte header and the tag count; it carries the
-  profile file signature `acsp`; and its major version is 2 or 4.
-- Its device class is input (`scnr`) or display (`mntr`), its profile
-  connection space (PCS) is XYZ, and its data colour space is `GRAY` or
-  `RGB `. Output, device link, colour space, abstract and named colour
-  classes, a Lab PCS and other data colour spaces are refused.
+- The size field (7.2, PDF pages 35 to 40) equals the profile's length, which
+  covers at least the 128-byte header and the tag count. The profile carries
+  the file signature `acsp` and its major version is 2 or 4.
+- The device class must be input (`scnr`) or display (`mntr`) and the profile
+  connection space (PCS) must be XYZ. The device data may be `GRAY` or any
+  recognised three-channel space that the matrix model suits. A **version 2
+  display matrix requires `RGB `**. See ICC.1:2001-04 Table 13, 6.3.1.2 and
+  6.3.2.2 (PDF pages 23, 29–30 and 32–33), and ICC.1:2010 Table 19, 8.3.3,
+  8.4.3 and F.3 (PDF pages 37, 42–44 and 121–122).
+- The reader takes the device channels in their colour association order.
+  For example, `YCbr` gives its three values directly to the curves tagged
+  `rTRC`, `gTRC` and `bTRC`, respectively, with no sYCC conversion first.
+  The profile author is responsible for the suitability of the matrix.
 - Every tag table entry (7.3, PDF pages 40 to 41) lies within the profile,
   after the tag table, at an offset that is a multiple of four.
-- A `GRAY` profile has one `kTRC` tag, and an `RGB ` profile one each of
+- A `GRAY` profile has one `kTRC` tag, and a matrix profile one each of
   `rTRC`, `gTRC`, `bTRC`, `rXYZ`, `gXYZ` and `bXYZ` (8.3.3, 8.3.4, 8.4.3 and
   8.4.4, PDF pages 42 to 44). A missing or repeated tag is refused, so a
-  LUT-based profile without these tags is refused. Other tags are not read,
-  so a profile that lacks some of the other tags those clauses and 8.2 (PDF
-  pages 41 to 42) require, such as `desc`, `wtpt` and `cprt`, still renders.
-  They do not affect the conversion below. This is deliberate leniency: such a
-  profile does not conform to ICC.1:2010.
+  LUT-based profile without these tags is refused. For compatibility the
+  reader tolerates missing `desc`, `wtpt` and `cprt` tags, which do not affect
+  the conversion below. ICC.1:2010 8.2 (PDF pages 41 to 42) requires them
+  for conformance.
 - Each tone reproduction curve (TRC) is a `curveType` whose entries fit its
   tag (10.5, PDF pages 63 to 64), or a `parametricCurveType` of function type
   0 to 3 whose parameters fit its tag (10.16, PDF pages 85 to 86), with
@@ -229,6 +234,16 @@ A profile is rendered only when all of these hold:
   above it.
 - Each colourant tag is an `XYZType` holding one `XYZNumber`, whose values
   are non-negative (10.29, PDF page 94).
+
+For non-RGB matrices the reader also applies two
+[writer restrictions](file-writing.md#the-icc-profiles-that-a-jp2-file-may-hold).
+Version 2 requires `curveType` (ICC.1:2001-04 6.4.5, 6.4.21 and 6.4.41,
+PDF pages 39, 42 and 46). An `A2B0` to `A2B2` tag or, in version 4,
+a `D2B0` to `D2B3` tag can take precedence over the matrix (ICC.1:2010
+8.10.2, PDF page 47), so these profiles still need the
+[general ICC option](#any-icc-profile). For compatibility, the existing
+grey and RGB reader still ignores these extra tags and accepts the
+parametric curves above in either version.
 
 Each colour channel value of `B` bits is divided by `2^B - 1` and passed
 through its TRC: the identity for a `curveType` without entries, `x^γ` for one
@@ -274,9 +289,9 @@ The profile itself, as the file has it, comes from
 ### Any ICC profile
 
 `DecodeOptions::any_icc_profile` asks for rendering through ICC profiles that
-the previous section does not admit. Part 1 does not permit them in a JP2 file
-(I.5.3.3, PDF pages 171 to 173), so the option is off by default, and such a
-file is then `Unsupported` as described above. A JPH file may carry any input
+the previous section does not admit. They include profiles outside Part 1's
+restricted classes (I.5.3.3, PDF pages 171 to 173) and profiles outside the
+reader's own limits. The option is off by default. A JPH file may carry any input
 ICC profile with `METH` 3 (ISO/IEC 15444-15:2019 D.4, PDF pages 62 to 63), and
 follows the same option. Inspection has no such option, so it reports these
 files as `Unsupported` in every case.
@@ -295,6 +310,9 @@ negative columns. Profiles of other major versions stay `Unsupported`.
 - **Same results without need of the option.** The option applies to `METH` 3,
   and to a `METH` 2 profile that the previous section refuses. Every other file
   renders the same with the option as without it, whatever the intent.
+  This includes newly supported non-RGB matrices. A caller that previously
+  enabled the option for them now gets the widest colour channel's precision
+  even below eight bits, with no intent or black-point adjustment.
 - **Channel order.** Colour `n` of the file, after any palette, component
   mapping and channel definitions, is channel `n` of the profile's data colour
   space, in the order of ICC.1:2010 Table 38 (PDF page 67): C, M, Y, K for
@@ -598,7 +616,9 @@ every width class from 1 to 32 bits,
 columns above 32 bits, sYCC at 8 bits and at differing precisions with
 reordering channel definitions and opacity, signed sYCC, restricted ICC
 matrix profiles with identity, gamma, table and parametric (types 0 to 3)
-curves over channels of 5, 8, 12 and 16 bits in JP2 and JPH files, input and
+curves over channels of 5, 8, 12 and 16 bits in JP2 and JPH files, non-RGB
+matrices with reordered 5-, 6- and 7-bit channels through whole, partial
+and positioned reads, input and
 display monochrome profiles with and without opacity, each refused profile
 class, version, PCS and colour space, LUT-based, type 4 parametric,
 malformed and truncated profiles, signed, premultiplied and out-of-profile
