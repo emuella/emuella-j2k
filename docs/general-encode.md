@@ -913,10 +913,26 @@ scalable and long-term storage ones of cinema among them.
 
 ### Exponents and guard bits
 
-Without quantisation the exponents follow equation E-10 (page 131): the
-component's precision, one more for the two difference components of the
-reversible component transform, plus the sub-band's gain. With it they are the
-caller's.
+For reversible coding with Part 1 or HT blocks, the general encoder chooses
+the exponents suggested by equation E-10 (page 131). It starts with the
+component precision, adds one for either difference component of the
+reversible component transform, then adds the base-two logarithm of the
+sub-band gain (Table E.1, page 129). With quantisation the caller supplies
+the steps.
+
+E-10 is in the informative section E.2 (pages 130–131). It gives one method
+for calculating the exponent. The binding reconstruction rules in E.1
+and E.1.2 (pages 129–130) use the signalled exponent and guard bits to
+count magnitude bit-planes (E-2). With a reversible transform the
+step is one, and decoding all those planes recovers the signed coefficient
+exactly (E-7). A.6.4 and Tables A.28 and A.29 (pages 52–53) allow a
+shared guard count of one and a five-bit exponent per band. The reference
+to E-5 in Table A.29 does not prescribe E-10. E-5 derives irreversible steps
+from one signalled pair (E.1.1.1, page 130). Part 15 retains this Part 1
+syntax and inverse quantisation after HT block decoding (6.1–6.2 and A.1,
+pages 10–11 and 35). The
+[bounded one-level HT encoder](architecture.md#bounded-reversible-htj2k-encode-and-jph-output)
+can therefore fit its exponents to the coefficients it actually has.
 
 A sub-band has its exponent plus the guard bits less one magnitude bit-planes.
 Two guard bits hold any input. The 5-3 filters' worst-case gains tend to 1.72
@@ -935,9 +951,9 @@ than two, and the third is a choice for compatibility that the text allows: a
 component may have zero to seven (Table A.28, page 53). An HT code-block of a
 sub-band with two can fill every bit-plane that the sub-band declares, and
 FFmpeg takes some such blocks for damaged ones, as [Testing](#testing) records.
-The third guard bit adds one to the zero bit-planes of every HT code-block and
-to the magnitude bound in CAP; the bytes of a cleanup pass do not depend on it.
-The profile-scoped HT encoders keep the guard bits they had.
+The third guard bit adds one to the count of zero bit-planes for a given
+cleanup pass. CAP covers the extra plane where the current bound would be too
+small. The cleanup bytes themselves stay the same.
 
 A DC offset of Part 2 can [need more](part2-encoding.md#dc-offsets), which are
 added to these, and so can a [kernel](part2-encoding.md#weights-and-guard-bits).
@@ -1656,7 +1672,33 @@ level exactly, raw and as JPH. FFmpeg misread 2079 of the raw files, every one
 with a sub-band that fills its bit-planes, and none of the 44 without one. It
 did not open the JPH files by itself because it takes them for another
 container; told that they are JPEG 2000, it gave what it gave for the raw
-codestream. Its output is no evidence against either form.
+codestream.
+
+A separate comparison at `610e26c` used the same 14 images on each route,
+with one reversible level, cleanup passes alone and no component transform.
+At each of 8 and 16 bits it used 2 × 2 greyscale images of black, mid-grey,
+one above mid-grey and a full-range checkerboard, a 2 × 2 RGB image of
+alternating columns, rows and checks in separate channels, and 33 × 35
+textured greyscale and RGB images. The textured samples were the low 8
+or 16 bits of `39 * (173*x + 5917*y + 119*x*y + 977*c)` for zero-based
+column, row and channel. Emuella, OpenJPEG 2.5.4 and OpenJPH 0.32.0 each
+recovered the native samples exactly from all 42 raw streams and their 42
+JPH files.
+
+| Route | Exponents | Guard bits | FFmpeg n9.0.2 exact per format |
+| --- | --- | --- | --- |
+| `encode_htj2k` | Fitted to the image | 1 | 6 of 14 |
+| General, explicit guard count | E-10 | 1 | 10 of 14 |
+| General, default guard count | E-10 | 3 | 14 of 14 |
+
+FFmpeg automatically recognised all 42 raw streams and none of the 42 JPH
+files. Selecting `-f j2k_pipe` gave the same results on both formats as
+automatic detection on raw input. Every sample mismatch came with a decode
+diagnostic. The two textured images at both precisions failed even with E-10
+and one guard bit. FFmpeg read the black images correctly even when their
+LL coefficients used every available plane. For readers with this
+limitation, use the general encoder with its default guard bits. These
+observations concern the tested builds and images.
 
 ## Time and memory
 

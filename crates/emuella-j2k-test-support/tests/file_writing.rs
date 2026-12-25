@@ -14,6 +14,8 @@ use emuella_j2k::{
 
 #[path = "file_writing/channels.rs"]
 mod channels;
+#[path = "file_writing/ht_quantisation.rs"]
+mod ht_quantisation;
 #[path = "file_writing/icc_profiles.rs"]
 mod icc_profiles;
 #[path = "file_writing/metadata.rs"]
