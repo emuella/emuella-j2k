@@ -198,7 +198,6 @@ fn get(client: &mut Client, request: &Request) -> Result<RebuiltImage, String> {
 /// How much has come so far, as standard error has it.
 #[derive(Default)]
 struct Reported {
-    requests: u64,
     warned: bool,
 }
 
@@ -217,18 +216,19 @@ impl Reported {
             let len = left.min(step);
             query.len = Some(len);
             let fetched = match client.fetch(&query) {
-                Ok(fetched) => fetched,
+                Ok(fetched) => Some(fetched),
                 // What is left has no room for the next message.
-                Err(ClientError::Stalled(_)) if len < step => break,
+                Err(ClientError::Stalled(_)) if len < step => None,
                 Err(error) => return Err(failed(error)),
             };
-            left = left.saturating_sub(fetched.bytes);
-            self.requests += u64::from(fetched.attempts);
+            let sent = client.requests_sent();
             say(&format!(
                 "received {} bytes by request {}",
                 client.bytes_received(),
-                self.requests
+                sent
             ));
+            let Some(fetched) = fetched else { break };
+            left = left.saturating_sub(fetched.bytes);
             if differs(&fetched.reply, &query) && !self.warned {
                 self.warned = true;
                 say("the server gives another window than this, so parts may have a lower quality");
@@ -237,7 +237,7 @@ impl Reported {
                 return Ok(true);
             }
             let (requests, bytes) = LEAST;
-            if self.requests >= requests && client.cache().bytes() as u64 / self.requests < bytes {
+            if sent >= requests && client.cache().bytes() as u64 / sent < bytes {
                 return Err("cannot fetch: the server sends too little at a time".to_owned());
             }
         }

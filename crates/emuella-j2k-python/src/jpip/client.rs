@@ -243,8 +243,9 @@ struct Work<'a> {
     seen: &'a Mutex<Seen>,
     step: u64,
     left: u64,
-    bytes: u64,
-    requests: u64,
+    /// Counts at the start of the Python call, before headers or retries.
+    received_before: u64,
+    sent_before: u64,
 }
 
 impl Work<'_> {
@@ -262,15 +263,14 @@ impl Work<'_> {
         loop {
             let len = self.left.min(self.step);
             query.len = Some(len);
-            let before = self.client.bytes_received();
+            let previous = self.client.requests_sent() - self.sent_before;
             let fetched = self.client.fetch(&query);
             self.note();
-            self.bytes += self.client.bytes_received() - before;
             let fetched = match fetched {
                 Ok(fetched) => fetched,
                 // What is left has no room for the next message. If nothing came
                 // before that, no such call would ever bring anything.
-                Err(ClientError::Stalled(end)) if len < self.step && self.requests > 0 => {
+                Err(ClientError::Stalled(end)) if len < self.step && previous > 0 => {
                     return Ok(Fetched {
                         reply,
                         end,
@@ -280,7 +280,6 @@ impl Work<'_> {
                 Err(error) => return Err(error.into()),
             };
             self.left = self.left.saturating_sub(fetched.bytes);
-            self.requests += u64::from(fetched.attempts);
             let whole = fetched.is_complete();
             if whole || self.left == 0 {
                 return Ok(Fetched {
@@ -289,10 +288,9 @@ impl Work<'_> {
                     complete: whole,
                 });
             }
+            let sent = self.client.requests_sent() - self.sent_before;
             let (requests, bytes) = LEAST;
-            if self.requests >= requests
-                && self.client.cache().bytes() as u64 / self.requests < bytes
-            {
+            if sent >= requests && self.client.cache().bytes() as u64 / sent < bytes {
                 return Err(Fault::Little);
             }
             reply = Some(fetched.reply);
@@ -305,8 +303,8 @@ impl Work<'_> {
         Answer {
             complete: fetched.complete,
             end: fetched.end,
-            bytes: self.bytes,
-            requests: self.requests,
+            bytes: self.client.bytes_received() - self.received_before,
+            requests: self.client.requests_sent() - self.sent_before,
             window: asked
                 .zip(fetched.reply)
                 .map(|(asked, told)| Window::new(asked, told)),
@@ -323,12 +321,12 @@ impl Held {
         take: Take,
     ) -> Result<Answer, Fault> {
         let mut work = Work {
+            received_before: self.client.bytes_received(),
+            sent_before: self.client.requests_sent(),
             client: &mut self.client,
             seen,
             step: take.step,
             left: take.most,
-            bytes: 0,
-            requests: 0,
         };
         let result = Self::window(&mut work, &mut self.headers, part);
         if matches!(result, Err(Fault::Client(ClientError::Changed))) {
@@ -713,10 +711,15 @@ impl JpipClient {
             // The session is that of the first process.
             return Ok(());
         }
-        let held = Arc::clone(&self.held);
+        let (held, seen) = (Arc::clone(&self.held), Arc::clone(&self.seen));
         wait(py, &Patience::default(), move |stop| {
-            // Other calls need not wait for this.
-            let closed = locked(&held).take();
+            // Publish the empty cache before another close can return. Other
+            // calls need not wait for the server.
+            let closed = {
+                let mut held = locked(&held);
+                seen.lock().unwrap_or_else(PoisonError::into_inner).held = 0;
+                held.take()
+            };
             if let Some(Held { mut client, .. }) = closed {
                 client.stop_with(Some(Arc::clone(stop)));
                 client.finish_by(None);

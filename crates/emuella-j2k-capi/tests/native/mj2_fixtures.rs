@@ -566,6 +566,17 @@ fn mj2_reordered(plain: &[u8]) -> Vec<u8> {
     mj2_add(plain.to_vec(), &MJ2_TABLES, &mj2_box(b"ctts", &entries.concat()))
 }
 
+/// Three frames at 30 000 units a second. The last has a start but no end.
+fn mj2_no_end(plain: &[u8]) -> Vec<u8> {
+    let mut file = plain.to_vec();
+    let media = mj2_find(plain, &[&MJ2_TABLES[..3], &[(b"mdhd", 0)]].concat())[3];
+    let times = mj2_find(plain, &[&MJ2_TABLES[..], &[(b"stts", 0)]].concat())[5];
+    file[media + 20..media + 24].copy_from_slice(&30_000_u32.to_be_bytes());
+    file[times + 20..times + 24].copy_from_slice(&1001_u32.to_be_bytes());
+    file[times + 28..times + 32].copy_from_slice(&0_u32.to_be_bytes());
+    file
+}
+
 /// One frame whose sample leaves out the start of its codestream, which the
 /// sample entry has instead, with profiles and the place of chroma.
 fn mj2_prefixed() -> Vec<u8> {
@@ -655,6 +666,7 @@ pub fn mj2_fixtures(profile: &[u8]) -> Vec<Mj2Fixture> {
     });
     let mut files: Vec<_> = films.collect();
     let changed = [
+        ("no_end", mj2_no_end(&files[0].bytes)),
         ("other", mj2_other(&files[1].bytes)),
         ("prefixed", mj2_prefixed()),
         ("reordered", mj2_reordered(&files[0].bytes)),

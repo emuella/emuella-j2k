@@ -581,7 +581,9 @@ decodes to the samples of `image`.
 An array is any object with Python's buffer protocol, such as a numpy array or
 a `memoryview`, of integers of 8, 16, 32 or 64 bits, signed or unsigned, or
 booleans, in either byte order and with any strides. Its type tells whether the
-samples are signed.
+samples are signed. A Boolean buffer (format `?`) gives unsigned samples of
+0 for false and 1 for true. Any non-zero byte means true, even with an explicit
+precision such as `precision=8`.
 
 | Argument of each member with an `image` | Default | Meaning |
 | --- | --- | --- |
@@ -837,7 +839,9 @@ A call first checks the image's description and the encoder's parameters,
 global interpreter lock, and encodes the copy without that lock. `encode_file`
 checks its `FileOptions` against the image after the copy, before it encodes.
 Other threads run meanwhile, may change the arrays and may share the encoder. The
-copy is as large as the arrays and is not counted in `max_working_bytes`.
+copy is as large as the arrays. A Boolean sample array with a true value
+stored as a byte other than 1 also needs a temporary copy of that array while
+its samples are converted to 0 and 1. Neither copy counts towards `max_working_bytes`.
 
 `CancelFlag().cancel()`, from another thread, stops the encodes that were given
 the flag: each soon raises `CancelledError`. Python handles signals between
@@ -883,10 +887,10 @@ precincts. Nothing is sent before the first fetch.
 | `image(*, codestream=False)` | The JP2 or JPH file, or the raw codestream, of what has come, as `bytes`. `codestream=True` gives the codestream of a file too |
 | `decode(...)` | Decodes what has come, with the arguments and results of [`Decoder.decode`](#requests). It asks the server for nothing |
 | `image_size` | The width and height of the whole image, or `None` before the headers have come |
-| `bytes_received`, `bytes_held` | All bytes that came, and those of the image that are held |
+| `bytes_received`, `bytes_held` | All bytes read by fetches, including failed calls, and the image bytes currently in the cache |
 | `url`, `limits` | What the client was made with |
 | `forget()` | Drops what is held. The next fetch starts from nothing |
-| `close()` | Ends the session at the server, for which it waits no longer than for a connection. The client cannot be used again. A `with` block does this |
+| `close()` | Drops the cache and tells the server to end the session, waiting no longer than for a connection. `bytes_held` becomes zero. The last `image_size` and `bytes_received` remain available. A `with` block closes the client, which cannot be used again |
 
 `fetch` takes `region`, `reduce`, `components` and `max_quality_layers` as `decode`
 does, and refuses what the image has not with the same exception, before it asks for
@@ -910,8 +914,13 @@ The report is a dictionary:
 | --- | --- |
 | `complete` | whether all of the window has come |
 | `end` | why the server ended its last answer: `"window_done"`, `"image_done"`, `"window_change"`, `"byte_limit"`, `"quality_limit"`, `"session_limit"`, `"response_limit"`, `"unspecified"` or `"reserved"` |
-| `bytes`, `requests` | what came for this call, and how many requests were sent |
+| `bytes`, `requests` | response bytes read and complete HTTP requests written during this call, including retries |
 | `window` | what the server gives, or `None` if the headers left no bytes for it: the `frame_size` of the whole image at the resolution, the `offset` and `size` of the region in it, `components` as pairs of a first and a last one, `max_quality_layers`, and `as_asked`, which is false where the server chose otherwise |
+
+Both [counts](jpip.md#sessions-and-lost-connections) include header fetches,
+partial replies on lost connections and a final exchange where the remaining
+budget was too small for another message. The next call counts only its own
+traffic. Closing the session adds nothing to these counts.
 
 Where a component transform may join the first three components, a fetch of one
 brings them all.

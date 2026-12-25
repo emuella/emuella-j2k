@@ -315,6 +315,21 @@ fn a_response_has_a_limit() {
     assert!(matches!(error, ClientError::Header(_)), "{error}");
 }
 
+/// A zero connection timeout prevents every attempt from writing a request.
+#[test]
+fn failed_connections_send_nothing() {
+    let script = Script::start(vec![vec![respond("", &stream(&[]))]]);
+    let mut client = client(script.address(), |limits| {
+        limits.connect_time = Duration::ZERO
+    });
+    assert!(matches!(
+        client.fetch(&Query::default()),
+        Err(ClientError::Io(_))
+    ));
+    assert!(script.requests().is_empty());
+    assert_eq!((client.requests_sent(), client.bytes_received()), (0, 0));
+}
+
 /// A server that stops in the middle, or sends a byte now and then, has the
 /// time of the client's limits and no more.
 #[test]
@@ -353,6 +368,7 @@ fn a_slow_server_has_a_time_limit() {
         limits.attempts = 2;
     });
     assert!(timed_out(still.fetch(&Query::default()).map(|_| ())));
+    assert_eq!(still.requests_sent(), 2);
     assert_eq!(still.bytes_received(), 34);
 }
 
@@ -380,7 +396,9 @@ fn a_flag_ends_a_wait() {
     assert!(start.elapsed() < Duration::from_secs(20));
 
     // While the flag is set, nothing is sent.
+    let sent = client.requests_sent();
     assert!(stopped(client.fetch(&Query::default()).map(|_| ())));
+    assert_eq!(client.requests_sent(), sent);
     assert_eq!(client.bytes_received(), 0);
 
     // It ends the pause after an attempt that fails too.
@@ -615,7 +633,10 @@ fn a_channel_to_close_that_is_gone_is_no_attempt() {
         let script = Script::start(connections);
         let mut client = client(script.address(), |_| {});
         client.fetch(&Query::default()).unwrap();
-        (client.fetch(&Query::default()), script.requests().len())
+        let result = client.fetch(&Query::default());
+        let requests = script.requests().len();
+        assert_eq!(client.requests_sent(), requests as u64);
+        (result, requests)
     };
     let (fetched, _) = start(1);
     assert_eq!(fetched.unwrap().attempts, 4);

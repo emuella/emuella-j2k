@@ -224,6 +224,11 @@ affect:
 | A time after the start of a last sample without a duration | The sample lasts, or it does not. Its start alone is certain. |
 | A time at or after the start of a last edit without a duration | In a fragmented movie it is the rest of the media (Part 12 8.6.6). Elsewhere the text does not say. |
 
+For example, if the last sample starts at 2002 units of a 30 000 Hz media
+clock and has no duration, a request at 4004/60000 seconds without edits
+finds it. At 4005/60000 seconds even the extra half unit makes the result
+`Unsupported`. A dwell edit at 2002 holds the exact start throughout the edit.
+
 An edit without a duration that is not the last shows nothing.
 
 Part 3 names the edit list only in an informative annex (Annex E, page 30), and

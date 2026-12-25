@@ -174,6 +174,15 @@ class Requests(Fixtures):
         frame = movie.decode(1, shown["sample"]["index"])
         self.assertEqual((frame.width, frame.height), (9, 6))
 
+    def test_only_the_start_of_the_last_frame_is_certain(self):
+        movie = self.movie("no_end")
+        shown = movie.sample_at(1, 4004, 60_000)
+        self.assertEqual((shown["media_time"], shown["sample"]["index"]), (2002, 2))
+        for time in (4005, 4006):
+            with self.assertRaises(emuella_j2k.UnsupportedError) as raised:
+                movie.sample_at(1, time, 60_000)
+            self.assertEqual(raised.exception.feature, "input_format")
+
     def test_a_number_beyond_the_last_is_refused(self):
         movie = self.movie("described")
         frames = movie.track(1)["sample_count"]

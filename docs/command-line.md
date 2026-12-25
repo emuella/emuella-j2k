@@ -845,8 +845,9 @@ emuella-j2k fetch http://127.0.0.1:8080/harbour.jp2 mole.png \
   of one. With `--stream jpt` it sends one tile after another, so the later
   tiles are missing instead. The headers of the image come in any case.
 - `--step N` is the number of bytes that one request asks for, of 1,024 to
-  134,217,728, and 1,048,576 without it. Standard error tells how much has come
-  after each.
+  134,217,728, and 1,048,576 without it. Standard error reports cumulative
+  [response bytes and requests](jpip.md#sessions-and-lost-connections) after
+  each step, including retries and a final reply too small for another message.
 - `--stream jpt` asks for data by tiles instead of precincts. A server without
   such data refuses it. An image of very many precincts may come whole only in
   this way, since a server and a client keep account of only so many.

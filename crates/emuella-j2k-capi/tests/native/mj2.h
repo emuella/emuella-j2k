@@ -391,13 +391,32 @@ static void test_mj2_refusals(const char *directory) {
   emuella_j2k_mj2_movie_destroy(NULL);
 }
 
+static void test_mj2_final_instant(const char *directory) {
+  size_t length = 0;
+  uint8_t *bytes = general_read_file(directory, "mj2-no_end.mj2", &length);
+  EmuellaJ2kMj2Movie *movie = NULL;
+  JPX_OK(mj2_open(bytes, length, &movie, NULL));
+  free(bytes);
+  EmuellaJ2kMj2PresentedV0 shown;
+  JPX_OK(emuella_j2k_mj2_movie_sample_at(movie, 1, 4004, 60000, &shown, NULL));
+  assert(shown.is_shown && shown.sample.index == 2 && shown.media_time == 2002);
+  for (uint64_t time = 4005; time <= 4006; ++time) {
+    memset(&shown, 0, sizeof(shown));
+    assert(emuella_j2k_mj2_movie_sample_at(movie, 1, time, 60000, &shown, NULL) ==
+           EMUELLA_J2K_STATUS_UNSUPPORTED);
+    assert(shown.struct_size == 0);
+  }
+  emuella_j2k_mj2_movie_destroy(movie);
+}
+
 static void test_mj2(const char *directory) {
   static const char *const names[] = {
       "cut",          "described", "empty",    "encrypted", "fields",    "fragments",
-      "many_samples", "no_movie",  "other",    "palette",   "plain",     "prefixed",
-      "profile",      "reordered", "still_image",
+      "many_samples", "no_end",    "no_movie", "other",     "palette",   "plain",
+      "prefixed",     "profile",   "reordered", "still_image",
   };
   for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); ++index)
     test_mj2_answers(directory, names[index]);
+  test_mj2_final_instant(directory);
   test_mj2_refusals(directory);
 }

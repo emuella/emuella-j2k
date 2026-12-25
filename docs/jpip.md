@@ -581,9 +581,17 @@ that is read. The first is `ClientError::Status` and is not tried again without 
 channel. The second is like any lost connection, and ends as `ClientError::Io` when
 it goes on.
 
-One call of `fetch` sends its request a few times, and does not count one that is
-refused for the channel to close alone. It does not try again when the server
-refuses the request or breaks the rules, as the next answer would be the same.
+The retry limit counts failed connections. It allows an extra attempt if the server
+refuses a request because the channel to close has already gone. Other refusals or
+broken rules end the call when another request would get the same answer.
+
+`Fetched::attempts` counts complete HTTP requests written during the call, including
+that extra attempt. It excludes failures to connect or finish a write. A successful
+write cannot guarantee delivery. `Fetched::bytes` counts every
+response byte read, including HTTP headers, framing and partial replies on lost
+connections. `Client::requests_sent` and `Client::bytes_received` give totals across
+all fetches, including those that stalled or failed. Both survive `forget` and
+saturate at the maximum of `u64`.
 
 A server that gives no channel, or one that the client cannot use, is told with each
 request what the client holds. A query over 4 KiB goes in the body of a POST. One

@@ -302,7 +302,9 @@ impl<'a> SampleTables<'a> {
     /// Samples that are next to each other and have one duration and one
     /// offset cover a single stretch of time, so the work is linear in the
     /// lengths of the tables and not in the number of samples.
-    pub(super) fn index_at(self, time: u64) -> Result<Option<u32>> {
+    /// `time` counts whole media units and `fractional` means the instant
+    /// falls strictly between that count and the next.
+    pub(super) fn index_at(self, time: u64, fractional: bool) -> Result<Option<u32>> {
         let mut whole = [0; 8];
         whole[..4].copy_from_slice(&self.count.to_be_bytes());
         let mut offsets = RunLengths::new(
@@ -322,13 +324,14 @@ impl<'a> SampleTables<'a> {
             let length = durations.skip(samples);
             let start = decode_time + u64::from(offset);
             let end = start + length;
-            if duration == 0 && time > start {
+            let at_start = time == start && !fractional;
+            if duration == 0 && time >= start && !at_start {
                 return Err(refused_type(
                     DECODING_TIMES,
                     "when the last sample ends is not stated",
                 ));
             }
-            if time == start || (start..end).contains(&time) {
+            if at_start || (start..end).contains(&time) {
                 let passed = (time - start).checked_div(u64::from(duration)).unwrap_or(0);
                 // Less than `samples`, since `time` is before `end`.
                 if found.replace(index + passed as u32).is_some() {

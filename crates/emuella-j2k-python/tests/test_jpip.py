@@ -7,6 +7,7 @@ the system's choice on the loopback interface.
 """
 
 import _thread
+import concurrent.futures
 import contextlib
 import gc
 import os
@@ -168,6 +169,110 @@ class JpipTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         return pathlib.Path(folder.name)
+
+
+class Traffic(JpipTest):
+    """Count requests and response bytes independently of the client."""
+
+    def setUp(self):
+        self.image = j2k.Encoder().encode(numpy.arange(4096, dtype=numpy.uint8).reshape(64, 64))
+        # One response per connection makes its size unambiguous.
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        server = stack.enter_context(j2k.JpipServer({"image": self.image}, requests=1))
+        self.sizes = []
+        self.cut = None
+
+        def forward(connection, request):
+            if len(self.sizes) == self.cut:
+                # Lose a connection in the middle of the HTTP status line.
+                answer = b"HTTP/1.1 20"
+            else:
+                with socket.create_connection(server.address, timeout=SOON) as peer:
+                    peer.sendall(request)
+                    with peer.makefile("rb") as stream:
+                        answer = stream.read()
+            self.sizes.append(len(answer))
+            connection.sendall(answer)
+
+        self.proxy = stack.enter_context(Answers(forward))
+
+    def header_budget(self):
+        """One byte more than the measured response to a header request."""
+        with j2k.JpipClient(self.proxy.url) as client:
+            headers = client.fetch_headers()
+            self.assertEqual((headers["requests"], headers["bytes"]), (1, self.sizes[0]))
+        budget = self.sizes[0] + 1
+        self.sizes.clear()
+        self.proxy.requests.clear()
+        return budget
+
+    def test_one_byte_left_after_the_headers(self):
+        budget = self.header_budget()
+        for cut in (None, 1):
+            self.sizes.clear()
+            self.proxy.requests.clear()
+            self.cut = cut
+            with self.subTest(cut=cut), j2k.JpipClient(self.proxy.url, pause=0) as client:
+                part = client.fetch(max_bytes=budget)
+                self.assertFalse(part["complete"])
+                self.assertEqual(part["end"], "byte_limit")
+                self.assertEqual(len(self.proxy.requests), 2 if cut is None else 3)
+                self.assertRegex(self.proxy.requests[1], rb"[?&]len=1[& ]")
+                self.assertEqual(part["bytes"], sum(self.sizes))
+                self.assertEqual(part["requests"], len(self.proxy.requests))
+                rest = client.fetch()
+                self.assertTrue(rest["complete"])
+                self.assertEqual(part["requests"] + rest["requests"], len(self.proxy.requests))
+                self.assertEqual(part["bytes"] + rest["bytes"], sum(self.sizes))
+                self.assertEqual(client.bytes_received, sum(self.sizes))
+                self.assertSameImage(client.decode(), j2k.Decoder(self.image).decode())
+
+    def test_a_stall_without_prior_progress_is_still_an_error(self):
+        with j2k.JpipClient(self.proxy.url) as client:
+            with self.assertRaises(j2k.JpipStalledError):
+                client.fetch(max_bytes=1)
+            self.assertEqual(len(self.proxy.requests), 1)
+            self.assertEqual(client.bytes_received, self.sizes[0])
+            report = client.fetch()
+            self.assertEqual(report["requests"], len(self.proxy.requests) - 1)
+            self.assertEqual(report["bytes"], sum(self.sizes[1:]))
+            self.assertTrue(report["complete"])
+
+    def test_concurrent_calls_count_each_request_once(self):
+        self.cut = 0
+        with j2k.JpipClient(self.proxy.url, pause=0) as client:
+            with concurrent.futures.ThreadPoolExecutor(3) as pool:
+                calls = [pool.submit(client.fetch) for _ in range(3)]
+                reports = [call.result(timeout=SOON) for call in calls]
+            self.assertTrue(all(report["complete"] for report in reports))
+            self.assertEqual(sum(report["requests"] for report in reports), len(self.proxy.requests))
+            self.assertEqual(sum(report["bytes"] for report in reports), sum(self.sizes))
+            self.assertEqual(client.bytes_received, sum(self.sizes))
+
+    def test_close_releases_the_image_and_keeps_the_history(self):
+        with j2k.JpipClient(self.proxy.url) as client:
+            report = client.fetch()
+            self.assertGreater(client.bytes_held, 0)
+        client.close()
+        self.assertEqual(client.bytes_held, 0)
+        self.assertEqual(client.bytes_received, report["bytes"])
+        self.assertEqual(client.image_size, (64, 64))
+        with self.assertRaises(j2k.InvalidArgumentError):
+            client.fetch()
+
+    @unittest.skipUnless(PROGRAM, "EMUELLA_PYTHON_PROGRAM does not name the program")
+    def test_the_program_reports_the_last_request_too(self):
+        budget = self.header_budget()
+        run = subprocess.run(
+            [PROGRAM, "fetch", self.proxy.url, "--max-bytes", str(budget),
+             "--save", str(self.folder() / "partial.j2c")],
+            check=True, capture_output=True, text=True, timeout=SOON,
+        )
+        # The last request closes the channel after the fetch.
+        self.assertEqual(len(self.proxy.requests), 3)
+        self.assertIn(b"cclose=", self.proxy.requests[-1])
+        self.assertIn(f"received {sum(self.sizes[:-1])} bytes by request 2", run.stderr)
 
 
 class Windows(JpipTest):
@@ -723,6 +828,9 @@ class Endings(JpipTest):
                 flag.cancel()
                 fetching.join()
             self.assertEqual(len(errors), 1)
+            client.close()
+            self.assertEqual(len(server.requests), 1)
+            self.assertEqual((client.bytes_received, client.bytes_held), (0, 0))
 
     def test_threads_share_servers_and_clients(self):
         with j2k.JpipServer(IMAGES) as server:

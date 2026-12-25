@@ -184,7 +184,7 @@ fn frames_are_decoded_as_the_library_decodes_them() {
             }
         }
     }
-    assert_eq!((compared, refused), (4 * 5 * (14 + 18), 7));
+    assert_eq!((compared, refused), (4 * 5 * (14 + 21), 7));
 }
 
 /// Sample for sample, so that the library is not the only judge.
@@ -258,6 +258,29 @@ fn a_time_gives_the_frame_that_the_movie_shows() {
     let message = fail(&folder, "decode --track 2 --time 0 film.mj2 again.pgx");
     assert!(message.contains("cannot decode film.mj2"), "{message}");
     assert!(!names(&folder).contains(&"again_0.pgx".to_owned()));
+}
+
+#[test]
+fn only_the_start_of_the_last_frame_without_a_duration_is_certain() {
+    let folder = folder("mj2-no-end");
+    let fixtures = shared::mj2_fixtures(&grey_profile());
+    let file = fixtures.iter().find(|file| file.name == "no_end").unwrap();
+    fs::write(folder.join("film.mj2"), &file.bytes).unwrap();
+    let movie = Mj2Movie::read(&file.bytes).unwrap();
+    let track = &movie.tracks[0];
+    let shown = track.sample_at(4004, 60_000).unwrap().unwrap();
+    assert_eq!((shown.media_time, shown.sample.index), (2002, 2));
+    succeed(
+        &folder,
+        "decode --track 1 --time 4004/60000 film.mj2 last.pgm",
+    );
+    for time in [4005, 4006] {
+        let error = track.sample_at(time, 60_000).unwrap_err();
+        assert!(matches!(error, J2kError::Unsupported { .. }));
+        let line = format!("decode --track 1 --time {time}/60000 film.mj2 later.pgm");
+        assert!(fail(&folder, &line).contains(&error.to_string()));
+        assert!(!folder.join("later.pgm").exists());
+    }
 }
 
 #[test]
