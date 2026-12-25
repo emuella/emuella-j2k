@@ -72,12 +72,12 @@ against the facade's answers for the project-authored general-path and
 container fixtures, from memory and from paths and file objects, and its
 encodes against the facade's bytes. It runs the binding's JPIP client and server
 against those of the command-line program, which it builds too. The interpreter
-that runs them, `python3` or the one that `PYTHON` names, must have numpy 2.1.0 or
+that runs them, `python3` or the one that `PYTHON` names, must have numpy 1.21.2 or
 later. The check fails before it builds anything if numpy cannot be imported there. Hosted CI
 makes a virtual environment of Python 3.13 for these tests alone and installs
 there the version and hashes in
-`crates/emuella-j2k-python/tests/requirements.txt`, the oldest numpy that the
-package admits. See the [Python binding](python-binding.md#tests) for the test
+`crates/emuella-j2k-python/tests/requirements.txt`, the oldest numpy that has wheels
+for that Python. See the [Python binding](python-binding.md#tests) for the test
 design, and [below](#versions-of-python) for the other versions of Python.
 
 The gate also runs `sh scripts/check-wasm.sh`, which builds the
@@ -100,8 +100,9 @@ with one build, and every pull request runs all its tests on each:
 | `windows-adapters` | 3.13 and 3.10 |
 
 The [release dry run](releasing.md#binary-packages) installs and tests the wheel on
-all five, on Linux and Windows. The tests use numpy 2.1.0 up to Python 3.13, and
-2.3.2 on 3.14, for which it is the first with wheels.
+all five, on Linux and Windows. For each Python, the tests use the [oldest numpy that
+has wheels](python-binding.md#numpy) for it: on 3.10 to 3.12 a numpy 1, which on 3.10
+and Linux is the oldest that the package admits, and on 3.13 and 3.14 a numpy 2.
 
 To do the same, name interpreters that have numpy:
 

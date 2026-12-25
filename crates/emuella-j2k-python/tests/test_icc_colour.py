@@ -172,7 +172,9 @@ class Arrays(Colour):
             self.assertEqual(found.shape, shape + (3,))
             numpy.testing.assert_array_equal(found.reshape(6, 5, 3), self.expected)
         for shape in [(0, 4), (3, 0, 4), (0, 1 << 40, 4)]:
-            found = self.inks.convert(numpy.zeros(shape))
+            # Reshaped, since numpy before 1.23 has no storage for the zeros of
+            # such a shape as the last.
+            found = self.inks.convert(numpy.zeros(0).reshape(shape))
             self.assertEqual(found.shape, shape[:-1] + (3,))
             self.assertEqual(found.dtype, numpy.float64)
         grey = self.profile("grey-input-xyz.icc")
@@ -309,7 +311,7 @@ class Refusals(Colour):
         for name, image in (
             ("matrix-gamma.icc", numpy.broadcast_to(numpy.float64(0.5), (1 << 46, 3))),
             ("matrix-gamma.icc", numpy.broadcast_to(numpy.float16(0.5), (1 << 60, 3))),
-            ("grey-input-xyz.icc", numpy.zeros((0, 1 << 59, 1))),
+            ("grey-input-xyz.icc", numpy.zeros(0).reshape(0, 1 << 59, 1)),
         ):
             with self.subTest(shape=image.shape):
                 with self.assertRaises(emuella_j2k.AllocationFailedError):

@@ -19,9 +19,10 @@ license-files = [
 # The oldest version is also that of the stable ABI in Cargo.toml, and hosted CI
 # runs the binding's tests on each version of the classifiers.
 requires-python = ">=3.10"
-# Decoding returns numpy arrays. 2.1.0 is the first numpy release for Python
-# 3.13, has wheels for 3.10 to 3.12 too, and is what CI tests on those versions.
-dependencies = ["numpy>=2.1.0"]
+# Decoding returns numpy arrays. 1.21.2 is the first numpy release with a wheel for
+# the oldest Python, and CI tests it there. On each other Python CI tests the first
+# that has wheels for it.
+dependencies = ["numpy>=1.21.2"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",

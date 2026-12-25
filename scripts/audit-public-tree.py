@@ -303,19 +303,25 @@ def main() -> int:
         errors.append("Python distribution is not named emuella-j2k")
     if python.get("build-system", {}).get("requires") != ["maturin>=1.14.1,<2"]:
         errors.append("Python distribution does not pin the reviewed Maturin range")
-    if python.get("project", {}).get("dependencies") != ["numpy>=2.1.0"]:
+    if python.get("project", {}).get("dependencies") != ["numpy>=1.21.2"]:
         errors.append("Python distribution does not require exactly the reviewed numpy")
     binding_requirements = (
         ROOT / "crates/emuella-j2k-python/tests/requirements.txt"
     ).read_text(encoding="utf-8")
     if not re.fullmatch(
         r"(?:#.*\n)*"
-        r'numpy==2\.1\.0 ; python_version < "3\.14"(?: \\\n    --hash=sha256:[0-9a-f]{64}){8}\n'
+        r'numpy==1\.21\.2 ; python_version == "3\.10" and sys_platform != "win32"'
+        r" \\\n    --hash=sha256:[0-9a-f]{64}\n"
+        r'numpy==1\.21\.3 ; python_version == "3\.10" and sys_platform == "win32"'
+        r" \\\n    --hash=sha256:[0-9a-f]{64}\n"
+        r'numpy==1\.23\.2 ; python_version == "3\.11"(?: \\\n    --hash=sha256:[0-9a-f]{64}){2}\n'
+        r'numpy==1\.26\.0 ; python_version == "3\.12"(?: \\\n    --hash=sha256:[0-9a-f]{64}){2}\n'
+        r'numpy==2\.1\.0 ; python_version == "3\.13"(?: \\\n    --hash=sha256:[0-9a-f]{64}){2}\n'
         r'numpy==2\.3\.2 ; python_version >= "3\.14"(?: \\\n    --hash=sha256:[0-9a-f]{64}){2}\n',
         binding_requirements,
     ):
         errors.append(
-            "binding test requirements are not the reviewed numpy with two hashes for each Python"
+            "binding test requirements are not the reviewed numpy, by hash, for each Python and system"
         )
     versions = ["3.10", "3.11", "3.12", "3.13", "3.14"]
     prefix = "Programming Language :: Python :: 3."

@@ -1,15 +1,20 @@
 # numpy for the binding's tests in hosted CI and the release dry run, on CPython
-# for x86-64. Up to Python 3.13 it is the oldest version that pyproject.toml
-# admits, so that the declared bound stays tested, and for 3.14 the first that has
-# wheels. The hashes are those of the wheels for Linux and then Windows, for each
-# Python in turn. Elsewhere, any version that pyproject.toml admits serves.
-numpy==2.1.0 ; python_version < "3.14" \
-    --hash=sha256:398049e237d1aae53d82a416dade04defed1a47f87d18d5bd615b6e7d7e41d1f \
-    --hash=sha256:f505264735ee074250a9c78247ee8618292091d9d1fcc023290e9ac67e8f1afa \
-    --hash=sha256:f5ebbf9fbdabed208d4ecd2e1dfd2c0741af2f876e7ae522c2537d404ca895c3 \
-    --hash=sha256:0af3a5987f59d9c529c022c8c2a64805b339b7ef506509fba7d0556649b9714b \
-    --hash=sha256:24003ba8ff22ea29a8c306e61d316ac74111cebf942afbf692df65509a05f111 \
-    --hash=sha256:a0cdef204199278f5c461a0bed6ed2e052998276e6d8ab2963d5b5c39a0500bc \
+# for x86-64: for each Python the oldest version that has wheels for it. That of
+# Python 3.10 on Linux is the oldest that pyproject.toml admits, so that the
+# declared bound stays tested. Windows has wheels from the version after it. The
+# hashes are those of the wheels for Linux and then Windows. Elsewhere, any
+# version that pyproject.toml admits serves.
+numpy==1.21.2 ; python_version == "3.10" and sys_platform != "win32" \
+    --hash=sha256:51a7b9db0a2941434cd930dacaafe0fc9da8f3d6157f9d12f761bbde93f46218
+numpy==1.21.3 ; python_version == "3.10" and sys_platform == "win32" \
+    --hash=sha256:f8f4625536926a155b80ad2bbff44f8cc59e9f2ad14cdda7acf4c135b4dc8ff2
+numpy==1.23.2 ; python_version == "3.11" \
+    --hash=sha256:ac987b35df8c2a2eab495ee206658117e9ce867acf3ccb376a19e83070e69418 \
+    --hash=sha256:8ecb818231afe5f0f568c81f12ce50f2b828ff2b27487520d85eb44c71313b9e
+numpy==1.26.0 ; python_version == "3.12" \
+    --hash=sha256:7f6bad22a791226d0a5c7c27a80a20e11cfe09ad5ef9084d4d3fc4a299cca505 \
+    --hash=sha256:ee84ca3c58fe48b8ddafdeb1db87388dce2c3c3f701bf447b05e4cfcc3679112
+numpy==2.1.0 ; python_version == "3.13" \
     --hash=sha256:0ab32eb9170bf8ffcbb14f11613f4a0b108d3ffee0832457c5d4808233ba8977 \
     --hash=sha256:de844aaa4815b78f6023832590d77da0e3b6805c644c33ce94a1e449f16d6ab5
 numpy==2.3.2 ; python_version >= "3.14" \
