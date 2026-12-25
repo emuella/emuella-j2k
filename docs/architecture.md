@@ -110,7 +110,9 @@ Neither package depends on the other, but for a test.
 facade: it has a [server](jpip.md#the-server) and a [client](jpip.md#the-client)
 over HTTP/1.1 on the standard library alone, and is the only library here that
 opens sockets or starts threads that outlive a call. The CLI has both as commands,
-and adds only the choice of files, the window and the way to stop.
+and adds only the choice of files, the window and the way to stop. The Python binding
+has both as classes, and adds the window of a decode, the way to wait without the
+interpreter's lock and the end of a server with the interpreter.
 
 Classic block coding in `emuella-j2k-tier1` uses a project-authored Annex C MQ
 coder and Annex D coefficient-context model. Its standards basis, design

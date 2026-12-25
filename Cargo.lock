@@ -319,6 +319,8 @@ dependencies = [
  "bytemuck",
  "emuella-j2k-codestream",
  "emuella-j2k-core",
+ "emuella-jpip",
+ "emuella-jpip-http",
  "numpy",
  "pyo3",
 ]

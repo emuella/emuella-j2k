@@ -50,8 +50,8 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// A flag that another thread sets to stop encodes and decodes that were given
-/// it.
+/// A flag that another thread sets to stop encodes, decodes and fetches that
+/// were given it.
 #[pyclass(frozen, module = "emuella_j2k")]
 #[derive(Default)]
 pub(crate) struct CancelFlag {
@@ -74,6 +74,12 @@ impl CancelFlag {
     /// Whether `cancel` has been called.
     #[getter]
     fn cancelled(&self) -> bool {
+        self.is_set()
+    }
+}
+
+impl CancelFlag {
+    pub(crate) fn is_set(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
 }

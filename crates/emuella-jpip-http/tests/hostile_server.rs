@@ -10,6 +10,10 @@ use emuella_jpip_http::{Client, ClientError, ClientLimits, ClientOptions};
 use std::{
     io::{ErrorKind, Read, Write},
     net::{SocketAddr, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -350,6 +354,51 @@ fn a_slow_server_has_a_time_limit() {
     });
     assert!(timed_out(still.fetch(&Query::default()).map(|_| ())));
     assert_eq!(still.bytes_received(), 34);
+}
+
+#[test]
+fn a_flag_ends_a_wait() {
+    let stopped = |result: Result<_, ClientError>| matches!(result, Err(ClientError::Stopped));
+    let quiet =
+        Listener::start(
+            |_, mut stream| {
+                while matches!(stream.read(&mut [0; 4096]), Ok(count) if count > 0) {}
+            },
+        );
+    let mut client = client(quiet.address, |_| {});
+    let stop = Arc::new(AtomicBool::new(false));
+    client.stop_with(Some(Arc::clone(&stop)));
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            stop.store(true, Ordering::SeqCst);
+        });
+        assert!(stopped(client.fetch(&Query::default()).map(|_| ())));
+    });
+    // The limits alone would let it wait for 30 seconds, three times.
+    assert!(start.elapsed() < Duration::from_secs(20));
+
+    // While the flag is set, nothing is sent.
+    assert!(stopped(client.fetch(&Query::default()).map(|_| ())));
+    assert_eq!(client.bytes_received(), 0);
+
+    // It ends the pause after an attempt that fails too.
+    let gone = Listener::start(|_, stream| drop(stream));
+    let mut client = self::client(gone.address, |limits| {
+        limits.pause = Duration::from_secs(60);
+    });
+    stop.store(false, Ordering::SeqCst);
+    client.stop_with(Some(Arc::clone(&stop)));
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            stop.store(true, Ordering::SeqCst);
+        });
+        assert!(stopped(client.fetch(&Query::default()).map(|_| ())));
+    });
+    assert!(start.elapsed() < Duration::from_secs(30));
 }
 
 /// The client goes nowhere else for a channel, and to another path on the same

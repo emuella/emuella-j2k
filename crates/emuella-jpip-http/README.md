@@ -53,7 +53,8 @@ client.close();
   again by a server whose identifiers last, as this one's do, unless it is too
   much to list in a request.
 - **It trusts no server.** What one can make it keep, wait for and work on has a
-  limit, in `ClientLimits`, and `finish_by` limits several calls together.
+  limit, in `ClientLimits`. `finish_by` limits several calls together, and
+  `stop_with` takes a flag by which another thread ends them.
   It goes to no other host for a server.
 - **It blocks**, and sends one request at a time.
 

@@ -84,8 +84,8 @@ requests remain bounded while the project prepares its first release.
 - [Python binding](python-binding.md) covers the experimental
   inspection, decode to numpy arrays from memory or as needed from a path or
   file object, metadata reading, the layers and pictures of JPX files, encode
-  from arrays, reading and writing Motion JPEG 2000 files, and its typed
-  exceptions.
+  from arrays, reading and writing Motion JPEG 2000 files, a JPIP client and
+  server, and its typed exceptions.
 - [JPX, Motion JPEG 2000 and Part 2 in the adapters](adapters.md) names each
   operation of the facade on such files in C, Python, the command line and
   WebAssembly, says which are built, and what each adapter leaves out and why.

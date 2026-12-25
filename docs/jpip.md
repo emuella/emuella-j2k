@@ -24,6 +24,7 @@ JPIP program has been tried against it, and conformance to a profile of Annex J
 | Server over HTTP | `emuella-jpip-http`, on the standard library alone | [Exists](#the-server) |
 | Client over HTTP | `emuella-jpip-http`, on the standard library alone | [Exists](#the-client) |
 | [`serve`](command-line.md#serve) and [`fetch`](command-line.md#fetch), for the command line | `emuella-j2k-cli` | Exists |
+| [`JpipServer` and `JpipClient`](python-binding.md#jpip), for Python | `emuella-j2k-python` | Exists |
 
 Each part knows only what it must:
 
@@ -553,8 +554,9 @@ two and rounded up, and that is not always the size divided.
 
 `Client::picture` makes a file or codestream of what has come, as
 [reconstruction](#reconstruction) describes, or names the data-bin that must come
-first. Every call does all of that work again, so it is not done when data arrives
-but when the caller asks for it. The limits on it are lower than those of the
+first. `Client::codestream` makes the codestream alone, also of a file. Every call
+does all of that work again, so it is not done when data arrives but when the caller
+asks for it. The limits on it are lower than those of the
 codec.
 
 ### Sessions and lost connections
@@ -625,6 +627,10 @@ message, except where only the end of the connection would show them.
 `Client::finish_by` sets a time at which every call of `fetch` or `close` ends, so
 that several have one limit together. A server that sends a little at a time could
 otherwise make each of them take as long as it may.
+
+`Client::stop_with` gives the client a flag that another thread may set. A call that
+waits for a server's answer then ends within about a twentieth of a second, with
+`ClientError::Stopped`, and what had come is kept.
 
 Finding the address of a host is the system's work, and the client cannot limit its
 time. When the cache is full, `fetch` ends with an error and drops nothing.

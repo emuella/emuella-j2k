@@ -182,6 +182,16 @@ fn a_window_comes_in_either_form() {
         let image = picture(&client);
         assert!(image.is_complete());
         assert_eq!(decode(&image.bytes, None), decode(&file(), None));
+        // The codestream alone has the same samples, and none of the boxes.
+        let DataBinRebuild::Rebuilt(codestream) = client.codestream().unwrap() else {
+            panic!("the codestream has not come");
+        };
+        assert_eq!(codestream.bytes[..2], [0xff, 0x4f]);
+        assert!(image.bytes.ends_with(&codestream.bytes));
+        assert_eq!(
+            decode(&codestream.bytes, None).data,
+            decode(&file(), None).data
+        );
         // There is no more, and the server knows it.
         let nothing = client.fetch(&whole()).unwrap();
         assert!(nothing.is_complete() && nothing.bytes < 300);
