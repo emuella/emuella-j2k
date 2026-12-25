@@ -184,7 +184,7 @@ fn frames_are_decoded_as_the_library_decodes_them() {
             }
         }
     }
-    assert_eq!((compared, refused), (4 * 5 * (14 + 18), 7));
+    assert_eq!((compared, refused), (4 * 5 * (14 + 21), 7));
 }
 
 /// Sample for sample, so that the library is not the only judge.
