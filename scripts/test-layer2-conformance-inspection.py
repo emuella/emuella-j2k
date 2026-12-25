@@ -235,65 +235,157 @@ class ProcessIsolationTests(unittest.TestCase):
 
 
 class CodecIdentityTests(unittest.TestCase):
-    def test_bound_and_unbound_codec_identity(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            checkout = root / "checkout"
-            codec = checkout / "target/debug/emuella-j2k"
-            codec.parent.mkdir(parents=True)
-            original = b"#!/bin/sh\nexit 0\n"
-            codec.write_bytes(original)
-            codec.chmod(0o755)
-            subprocess.run(["git", "init", "-q", str(checkout)], check=True)
-            subprocess.run(
-                ["git", "-C", str(checkout), "config", "user.name", "Test"], check=True
+    def make_checkout(self) -> Path:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        checkout = root / "checkout"
+        checkout.mkdir()
+        env = mock.patch.dict(
+            runner.os.environ,
+            CARGO_HOME=str(root / "cargo-home"),
+            CARGO_TARGET_DIR=str(root / "target"),
+            CARGO_BUILD_BUILD_DIR=str(root / "target"),
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        patch = mock.patch.object(runner, "ROOT", checkout)
+        patch.start()
+        self.addCleanup(patch.stop)
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        self.git(checkout, "config", "user.name", "Test")
+        self.git(checkout, "config", "user.email", "test@example.invalid")
+        (checkout / "scripts").mkdir()
+        (checkout / "scripts/check.sh").touch()
+        (checkout / "testdata.lock.toml").write_text("# fixture\n")
+        (checkout / "rust-toolchain.toml").write_bytes(
+            (SCRIPT.parent.parent / "rust-toolchain.toml").read_bytes()
+        )
+        (checkout / "Cargo.toml").write_text(
+            '[package]\nname="emuella-j2k-cli"\nversion="0.1.0"\nedition="2024"\n'
+            '[[bin]]\nname="emuella-j2k"\npath="main.rs"\n'
+        )
+        (checkout / "Cargo.lock").write_text(
+            'version = 4\n[[package]]\nname="emuella-j2k-cli"\nversion="0.1.0"\n'
+        )
+        (checkout / "main.rs").write_text('fn main() { eprintln!("old"); }')
+        self.git(checkout, "add", "-f", ".")
+        self.git(checkout, "commit", "-qm", "fixture")
+        return checkout
+
+    def git(self, checkout: Path, *args: str) -> str:
+        return subprocess.check_output(["git", "-C", checkout, *args], text=True).strip()
+
+    def test_stale_canonical_binary_never_runs_and_verified_build_is_shared(self) -> None:
+        checkout = self.make_checkout()
+        codec = runner.canonical_codec_path(checkout)
+        subprocess.run(["cargo", "build", "--locked", "--offline", "-q"], cwd=checkout, check=True)
+        old_sha = runner.sha256_file(codec)
+        (checkout / "main.rs").write_text('fn main() { eprintln!("current"); }')
+        self.git(checkout, "commit", "-qam", "new revision")
+        identity = runner.inspect_codec_identity(codec, False)
+        with runner.snapshot_codec(identity) as snapshot:
+            results = runner.run_candidates(
+                snapshot.path, checkout, [make_candidate("input.j2k")], AMPLE_SECONDS
             )
-            subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(checkout),
-                    "config",
-                    "user.email",
-                    "test@example.invalid",
-                ],
-                check=True,
-            )
-            subprocess.run(["git", "-C", str(checkout), "add", "-f", "."], check=True)
-            subprocess.run(
-                ["git", "-C", str(checkout), "commit", "-qm", "fixture"], check=True
+        self.assertEqual(results[0].diagnostic, "current")
+        self.assertEqual(identity.commit, self.git(checkout, "rev-parse", "HEAD"))
+        self.assertEqual(runner.sha256_file(codec), old_sha)
+        runner.verify_codec_identity_unchanged(identity)
+        with mock.patch.object(runner.build, "compile_codec", side_effect=AssertionError):
+            self.assertEqual(runner.inspect_codec_identity(codec, False), identity)
+        identity.path.chmod(0o700)
+        identity.path.write_bytes(codec.read_bytes())
+        with self.assertRaisesRegex(runner.RunnerError, "cache"):
+            runner.inspect_codec_identity(codec, False)
+        with self.assertRaisesRegex(runner.RunnerError, "changed during"):
+            runner.verify_codec_identity_unchanged(identity)
+
+    def test_only_bound_builds_may_claim_a_commit(self) -> None:
+        checkout = self.make_checkout()
+        outside = checkout.parent / "outside-codec"
+        outside.write_text("#!/bin/sh\nexit 0\n")
+        outside.chmod(0o755)
+        with self.assertRaisesRegex(runner.RunnerError, "canonical executable"):
+            runner.inspect_codec_identity(outside, False)
+        with mock.patch.object(runner.build, "prepare", side_effect=AssertionError):
+            identity = runner.inspect_codec_identity(outside, True)
+            self.assertIsNone(identity.commit)
+            with runner.snapshot_codec(identity) as snapshot:
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    runner.print_codec_identity(identity, snapshot)
+            self.assertIn("diagnostic evidence only", output.getvalue())
+        with self.assertRaisesRegex(runner.RunnerError, "unbound-codec"):
+            runner.inspect_runner_codec(
+                argparse.Namespace(codec=outside, unbound_codec=True, codec_source=checkout)
             )
 
-            with (
-                mock.patch.dict(runner.os.environ, {}, clear=True),
-                mock.patch.object(runner, "ROOT", checkout),
-            ):
-                identity = runner.inspect_codec_identity(codec, False)
-                self.assertEqual(identity.sha256, digest(original))
-                self.assertIsNotNone(identity.commit)
-                runner.verify_codec_identity_unchanged(identity)
+    def test_clean_source_and_matching_committed_lock_required(self) -> None:
+        checkout = self.make_checkout()
+        codec = runner.canonical_codec_path(checkout)
+        with self.assertRaisesRegex(runner.RunnerError, "committed testdata lock"):
+            runner.inspect_codec_identity(codec, False, lock=checkout / "another.lock")
+        self.git(checkout, "update-index", "--assume-unchanged", "main.rs")
+        (checkout / "main.rs").write_text('fn main() {}')
+        with self.assertRaisesRegex(runner.RunnerError, "differs from Git tree"):
+            runner.inspect_codec_identity(codec, False)
 
-            outside = root / "outside-codec"
-            outside.write_bytes(original)
-            outside.chmod(0o755)
-            with (
-                mock.patch.dict(runner.os.environ, {}, clear=True),
-                mock.patch.object(runner, "ROOT", checkout),
-                self.assertRaisesRegex(runner.RunnerError, "canonical executable"),
-            ):
-                runner.inspect_codec_identity(outside, False)
-            unbound = runner.inspect_codec_identity(outside, True)
-            self.assertIsNone(unbound.commit)
+    def test_independent_source_and_runner_are_both_verified(self) -> None:
+        checkout = self.make_checkout()
+        codec = runner.canonical_codec_path(checkout)
+        baseline = checkout.parent / "baseline"
+        self.git(checkout, "worktree", "add", "-q", "--detach", str(baseline))
+        (checkout / "main.rs").write_text('fn main() { eprintln!("new"); }')
+        self.git(checkout, "commit", "-qam", "new revision")
+        args = argparse.Namespace(
+            codec=codec, codec_source=baseline, lock=checkout / "testdata.lock.toml"
+        )
+        identity = runner.inspect_runner_codec(args)
+        self.assertEqual(identity.commit, self.git(baseline, "rev-parse", "HEAD"))
+        self.assertEqual(
+            identity.verified_build.recipe["runner"], self.git(checkout, "rev-parse", "HEAD")
+        )
+        with runner.snapshot_codec(identity) as snapshot:
+            results = runner.run_candidates(
+                snapshot.path, checkout, [make_candidate("input.j2k")], AMPLE_SECONDS
+            )
+        self.assertEqual(results[0].diagnostic, "old")
+        current = runner.inspect_codec_identity(codec, False)
+        self.assertNotEqual(current.path, identity.path)
+        (baseline / "testdata.lock.toml").write_text("# different lock\n")
+        with self.assertRaisesRegex(runner.RunnerError, "changed during"):
+            runner.verify_codec_identity_unchanged(identity)
+        self.git(baseline, "commit", "-qam", "change the lock")
+        with self.assertRaisesRegex(runner.RunnerError, "identical committed"):
+            runner.inspect_runner_codec(args)
+        (checkout / "main.rs").write_text('fn main() {}')
+        with self.assertRaisesRegex(runner.RunnerError, "changed during"):
+            runner.verify_codec_identity_unchanged(current)
 
-            codec.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-            with (
-                mock.patch.dict(runner.os.environ, {}, clear=True),
-                mock.patch.object(runner, "ROOT", checkout),
-                self.assertRaisesRegex(runner.RunnerError, "tracked modifications"),
-            ):
-                runner.inspect_codec_identity(codec, False)
-            with self.assertRaisesRegex(runner.RunnerError, "changed during"):
-                runner.verify_codec_identity_unchanged(identity)
+    def test_isolates_build_and_refuses_ambient_cargo_config_or_changed_recipe(self) -> None:
+        checkout = self.make_checkout()
+        codec = runner.canonical_codec_path(checkout)
+        with mock.patch.dict(
+            runner.os.environ,
+            RUSTFLAGS="--invalid",
+            RUSTC_WRAPPER="missing",
+            CARGO_BUILD_BUILD_DIR=str(checkout / "should-not-exist"),
+            CARGO_PROFILE_DEV_OPT_LEVEL="invalid",
+        ):
+            identity = runner.inspect_codec_identity(codec, False)
+        record = identity.path.with_name("build.json")
+        original = record.read_bytes()
+        record.write_bytes(original.replace(b'"dev"', b'"release"'))
+        with self.assertRaisesRegex(runner.RunnerError, "cache"):
+            runner.inspect_codec_identity(codec, False)
+        record.write_bytes(original)
+        for path in (checkout.parent / ".cargo/config", checkout.parent / "cargo-home/config.toml"):
+            with self.subTest(path=path):
+                path.parent.mkdir(exist_ok=True)
+                path.write_text('[build]\nrustflags=["--invalid"]\n')
+                with self.assertRaisesRegex(runner.RunnerError, "Cargo configuration"):
+                    runner.inspect_codec_identity(codec, False)
+                path.unlink()
 
     def test_snapshot_is_the_executable_used_if_source_changes_and_is_restored(
         self,

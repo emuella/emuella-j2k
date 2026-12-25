@@ -168,12 +168,7 @@ def parse_args(what: str = "extended codestreams") -> argparse.Namespace:
         help="emuella-testdata checkout (or set EMUELLA_TESTDATA_ROOT)",
     )
     parser.add_argument("--pack-root", type=Path, help="explicit materialised pack root")
-    parser.add_argument(
-        "--codec",
-        type=Path,
-        default=common.canonical_codec_path(),
-        help="emuella-j2k executable built from this checkout",
-    )
+    common.add_codec_arguments(parser)
     parser.add_argument(
         "--case",
         action="append",
@@ -444,7 +439,7 @@ def execute(arguments: argparse.Namespace, journey: Journey | None = None) -> in
     cases = select_cases(journey.load(suite, inventory, lock), arguments.case)
     pack_root = (arguments.pack_root or default_root).resolve()
     asset_count, byte_count = common.verify_materialisation(pack_root, pack, inventory, lock)
-    codec_identity = common.inspect_codec_identity(arguments.codec, False)
+    codec_identity = common.inspect_runner_codec(arguments)
     print(
         f"verified catalogue {lock.catalogue_commit}; suite {lock.suite_id} "
         f"r{lock.suite_revision}; pack {lock.pack_id}@{lock.pack_version}"
