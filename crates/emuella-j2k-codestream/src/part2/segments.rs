@@ -1,4 +1,4 @@
-//! The marker segments of ISO/IEC 15444-2:2021 Annex A, one at a time.
+//! The marker segments of ISO/IEC 15444-2:2023 Annex A, one at a time.
 //!
 //! Each parser reads a segment whose length is already known, so everything
 //! it allocates is a small multiple of the input it has read. The one
@@ -1001,13 +1001,18 @@ fn two_bit_string(fields: &mut Fields<'_>, count: u8) -> Result<Vec<u8>> {
 }
 
 fn downsampling_style(fields: &mut Fields<'_>) -> Result<Part2SegmentContent> {
-    // Equation A-2 leaves Sdfs one byte, which is also all that COD can name.
-    // Table A.25 gives it 16 bits and at most 15, so its first byte is zero,
-    // which is no index in the first reading.
-    if let [0, _, count, string @ ..] = fields.bytes
+    // A.3.3 gives Sdfs one byte by Equation A-2 and two by Table A.25.
+    // Only consume a high zero when the segment fits the wide layout alone.
+    if let [0, index, count, string @ ..] = fields.bytes
         && string.len() == usize::from(*count).div_ceil(4)
     {
-        return Err(fields.refuse(Part2Extension::ArbitraryDecomposition));
+        fields.require(*index <= 15, RESERVED)?;
+        // The same bytes may fit compact index zero with `index` splits.
+        // COD and COC cannot select zero, but an unused DFS need not be named.
+        if *index == 0 || string.len() + 1 == usize::from(*index).div_ceil(4) {
+            return Err(fields.refuse(Part2Extension::ArbitraryDecomposition));
+        }
+        fields.u8()?;
     }
     let index = fields.u8()?;
     fields.require((1..=127).contains(&index), RESERVED)?;

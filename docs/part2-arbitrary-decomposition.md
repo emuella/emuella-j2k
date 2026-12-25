@@ -4,7 +4,7 @@ Status: decoded, from raw J2K and HTJ2K codestreams. Self-checked only: no
 independent decoder or reference image has confirmed these samples.
 
 Part 1 splits a tile-component into four at each decomposition level and
-splits the low part again. With ISO/IEC 15444-2:2021 Annex F a level can split
+splits the low part again. With ISO/IEC 15444-2:2023 Annex F a level can split
 one direction alone, and can go on to split its high parts into as many as
 three sub-levels. A DFS marker segment gives the first split of each level,
 and an ADS marker segment gives the sub-levels. COD and COC name either one by
@@ -16,8 +16,10 @@ packets, dequantises and synthesises from that list. The encoder
 
 ## What is decoded
 
-- DFS marker segments of the main header, and ADS marker segments of the main
-  header and of first tile-part headers.
+- DFS marker segments of the main header with 8-bit indices 1 to 127 or
+  16-bit indices 1 to 15 where the segment length rules out the compact form.
+  The widths may differ between segments. ADS marker segments may appear in
+  the main header and in first tile-part headers.
 - One to 32 levels, each with one to three sub-levels, in any structure that
   the strings can describe.
 - The 5-3 and 9-7 transforms and [symmetric
@@ -52,6 +54,7 @@ each of them whole.
 | A reduction past a level that splits one direction | The request has one number for both directions |
 | Derived quantisation (Equation E-5) where a sub-band is not a whole number of levels deep, or the lowest one is less deep than the number of levels | The equation gives no exponent, or one that the text does not settle |
 | A code-block at least as large as its precinct in a direction that a level leaves whole | Two readings give different code-blocks; see below |
+| A wide DFS index of zero or a segment that fits both widths | Zero cannot be selected and an unused definition can leave the [width ambiguous](part2-signalling.md#dfs-index-width) |
 | An ADS level depth of zero | No structure is defined for it |
 | Headers that count more than 32 Mi sub-bands | A bound of this decoder |
 | JP2 and JPH files that hold such a codestream | They declare Part 1 or Part 15 codestreams |
@@ -70,7 +73,7 @@ These are invalid input:
 
 ## Readings of the text
 
-Page numbers are PDF pages of ISO/IEC 15444-2:2021.
+Page numbers are PDF pages of ISO/IEC 15444-2:2023.
 
 | Subject | Text | Reading in use | Reason, and the other readings |
 |---|---|---|---|
@@ -149,6 +152,8 @@ progressions, precincts, tiles, subsampled components and images one sample
 wide or high. They also cover regions, reductions, quality layers, thread
 counts, each level of precedence, derived and expounded steps, the other
 decoded extensions, each rejection, and altered headers and packets.
+Mixed-width streams check exact samples when either COD or COC selects a
+wide index. Another combines a wide index with an ADS in a tile-part header.
 
 The C ABI and the Python binding decode one such codestream and must match the
 Rust facade.
@@ -158,7 +163,7 @@ optional corpus codestream uses this extension.
 
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision
+ISO/IEC 15444-2:2023, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: A.2.3 (PDF pages 28–30), A.3.3 and
 A.3.4 (pages 36–38) and Annex F (pages 72–96). ISO/IEC 15444-1:2024, retrieval
 revision `34e5d1639b9f121807e620c001893ca9d2c8f977`: B.5 to B.7, B.12, E.1 and
