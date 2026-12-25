@@ -9070,7 +9070,7 @@ fn encode_ht_decomp_subband_with_block_size(
                 .ok_or(CodestreamError::SizeOverflow)?;
             // The block coder takes no fewer than two magnitude bit-planes,
             // which changes none of its bytes.
-            let encoded = ht::encode_ht_cleanup_block(
+            let encoded = ht::try_encode_ht_cleanup_block(
                 source,
                 width,
                 height,
@@ -9288,7 +9288,7 @@ fn encode_ht_no_decomp_component_blocks(
                 .coefficients
                 .get(source_offset..)
                 .ok_or(CodestreamError::SizeOverflow)?;
-            let encoded = ht::encode_ht_cleanup_block(
+            let encoded = ht::try_encode_ht_cleanup_block(
                 source,
                 width,
                 height,
@@ -29807,7 +29807,10 @@ fn map_tier1_error(error: tier1::Tier1Error) -> CodestreamError {
     )
 }
 
-fn map_ht_cleanup_encode_error(_error: ht::HtCleanupEncodeError) -> CodestreamError {
+fn map_ht_cleanup_encode_error(error: ht::HtCleanupBlockError) -> CodestreamError {
+    if matches!(error, ht::HtCleanupBlockError::AllocationFailed { .. }) {
+        return CodestreamError::allocation_failed();
+    }
     unsupported(
         None,
         None,

@@ -66,8 +66,8 @@ use core::ops::{Range, RangeInclusive};
 
 use crate::ProgressionOrder;
 use crate::ht::{
-    HtCleanupEncodeError, HtRefinementEncodeError, HtRefinementEncodeRequest,
-    encode_ht_cleanup_block, encode_ht_refinement_segment,
+    HtCleanupBlockError, HtCleanupEncodeError, HtRefinementEncodeError, HtRefinementEncodeRequest,
+    encode_ht_refinement_segment, try_encode_ht_cleanup_block,
 };
 use crate::tier1::{
     CodeBlockDimensions, CodeBlockDistortionScratch, CodeBlockEncodeCut, CodeBlockEncodeDetail,
@@ -1001,6 +1001,18 @@ impl From<Tier1Error> for GeneralEncodeError {
         }
         Self::Internal {
             message: "Tier-1 refused an admitted code-block",
+        }
+    }
+}
+
+impl From<HtCleanupBlockError> for GeneralEncodeError {
+    fn from(error: HtCleanupBlockError) -> Self {
+        match error {
+            HtCleanupBlockError::AllocationFailed { bytes } => Self::AllocationFailed { bytes },
+            HtCleanupBlockError::Coding(error) => error.into(),
+            _ => Self::Internal {
+                message: "unexpected HT cleanup refusal",
+            },
         }
     }
 }
@@ -3320,7 +3332,7 @@ impl BlockToCode {
         // its bytes.
         let cleanup = |coefficients: &[i32], stride, bitplanes: u8| {
             let block =
-                encode_ht_cleanup_block(coefficients, width, height, stride, bitplanes.max(2))?;
+                try_encode_ht_cleanup_block(coefficients, width, height, stride, bitplanes.max(2))?;
             Ok::<_, GeneralEncodeError>(block.map(|block| block.segment))
         };
 

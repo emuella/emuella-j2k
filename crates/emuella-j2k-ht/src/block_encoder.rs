@@ -41,6 +41,8 @@ pub enum HtCleanupEncodeError {
     InvalidMagnitudeBitDepth,
     CoefficientMagnitudeTooLarge,
     MissingVlcCodeword,
+    /// A U-VLC residual exceeds the supported bound. The legacy
+    /// [`encode_ht_cleanup_block`] also uses this for refused storage.
     UvlcValueTooLarge,
     CleanupSuffixTooLarge,
 }
@@ -58,7 +60,9 @@ impl fmt::Display for HtCleanupEncodeError {
                 "HT cleanup coefficient exceeds the declared magnitude bit depth"
             }
             Self::MissingVlcCodeword => "no Annex C VLC codeword exists for the cleanup tuple",
-            Self::UvlcValueTooLarge => "HT cleanup U-VLC residual exceeds the supported bound",
+            Self::UvlcValueTooLarge => {
+                "could not allocate HT cleanup storage or encode a U-VLC residual"
+            }
             Self::CleanupSuffixTooLarge => "HT cleanup MEL/VLC suffix exceeds 12-bit Scup",
         };
         f.write_str(message)
@@ -68,11 +72,46 @@ impl fmt::Display for HtCleanupEncodeError {
 #[cfg(feature = "std")]
 impl std::error::Error for HtCleanupEncodeError {}
 
+/// Failure of [`try_encode_ht_cleanup_block`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HtCleanupBlockError {
+    /// The block or its coding parameters were refused.
+    Coding(HtCleanupEncodeError),
+    /// The system refused storage for this number of bytes.
+    AllocationFailed { bytes: usize },
+}
+
+impl From<HtCleanupEncodeError> for HtCleanupBlockError {
+    fn from(error: HtCleanupEncodeError) -> Self {
+        Self::Coding(error)
+    }
+}
+
+impl fmt::Display for HtCleanupBlockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Coding(error) => error.fmt(f),
+            Self::AllocationFailed { bytes } => {
+                write!(f, "could not allocate {bytes} bytes for HT cleanup")
+            }
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for HtCleanupBlockError {}
+
 /// Encode one arbitrary cleanup-only HT code-block.
 ///
 /// `magnitude_bit_depth` is the subband `Kmax` value used by packet-header
 /// zero-bit-plane signalling. An all-zero block returns `Ok(None)` and should
 /// be represented as an unincluded code-block in the packet header.
+///
+/// The original exhaustive error type has no allocation variant. A
+/// storage refusal returns [`HtCleanupEncodeError::UvlcValueTooLarge`],
+/// which no admitted coefficient can otherwise produce. Use
+/// [`try_encode_ht_cleanup_block`] for a distinct storage error.
 pub fn encode_ht_cleanup_block(
     coefficients: &[i32],
     width: u16,
@@ -80,23 +119,56 @@ pub fn encode_ht_cleanup_block(
     stride: usize,
     magnitude_bit_depth: u8,
 ) -> Result<Option<HtCleanupEncodedBlock>, HtCleanupEncodeError> {
+    try_encode_ht_cleanup_block(coefficients, width, height, stride, magnitude_bit_depth).map_err(
+        |error| match error {
+            HtCleanupBlockError::Coding(error) => error,
+            // A quad exponent is at most 32, so even before subtracting
+            // kappa it fits the U-VLC writer's bound of 74.
+            HtCleanupBlockError::AllocationFailed { .. } => HtCleanupEncodeError::UvlcValueTooLarge,
+        },
+    )
+}
+
+// Block dimensions bound both the context buffers and each byte stream.
+fn reserve(bytes: &mut Vec<u8>, additional: usize) -> Result<(), HtCleanupBlockError> {
+    bytes
+        .try_reserve(additional)
+        .map_err(|_| HtCleanupBlockError::AllocationFailed {
+            bytes: bytes.len() + additional,
+        })
+}
+
+fn push(bytes: &mut Vec<u8>, byte: u8) -> Result<(), HtCleanupBlockError> {
+    reserve(bytes, 1)?;
+    bytes.push(byte);
+    Ok(())
+}
+
+/// Encode as [`encode_ht_cleanup_block`] with a distinct error for refused storage.
+pub fn try_encode_ht_cleanup_block(
+    coefficients: &[i32],
+    width: u16,
+    height: u16,
+    stride: usize,
+    magnitude_bit_depth: u8,
+) -> Result<Option<HtCleanupEncodedBlock>, HtCleanupBlockError> {
     let width = usize::from(width);
     let height = usize::from(height);
     if width == 0 || height == 0 || width > MAX_BLOCK_DIMENSION || height > MAX_BLOCK_DIMENSION {
-        return Err(HtCleanupEncodeError::InvalidDimensions);
+        return Err(HtCleanupEncodeError::InvalidDimensions.into());
     }
     if stride < width {
-        return Err(HtCleanupEncodeError::InvalidStride);
+        return Err(HtCleanupEncodeError::InvalidStride.into());
     }
     let required = (height - 1)
         .checked_mul(stride)
         .and_then(|offset| offset.checked_add(width))
         .ok_or(HtCleanupEncodeError::CoefficientBufferTooSmall)?;
     if coefficients.len() < required {
-        return Err(HtCleanupEncodeError::CoefficientBufferTooSmall);
+        return Err(HtCleanupEncodeError::CoefficientBufferTooSmall.into());
     }
     if !(2..=31).contains(&magnitude_bit_depth) {
-        return Err(HtCleanupEncodeError::InvalidMagnitudeBitDepth);
+        return Err(HtCleanupEncodeError::InvalidMagnitudeBitDepth.into());
     }
     let magnitude_limit = 1_u64 << magnitude_bit_depth;
     let mut nonzero = false;
@@ -104,7 +176,7 @@ pub fn encode_ht_cleanup_block(
         for &coefficient in &coefficients[y * stride..y * stride + width] {
             let magnitude = u64::from(coefficient.unsigned_abs());
             if magnitude >= magnitude_limit {
-                return Err(HtCleanupEncodeError::CoefficientMagnitudeTooLarge);
+                return Err(HtCleanupEncodeError::CoefficientMagnitudeTooLarge.into());
             }
             nonzero |= magnitude != 0;
         }
@@ -113,7 +185,7 @@ pub fn encode_ht_cleanup_block(
         return Ok(None);
     }
 
-    let mut encoder = CleanupEncoder::new(coefficients, width, height, stride);
+    let mut encoder = CleanupEncoder::new(coefficients, width, height, stride)?;
     encoder.encode()?;
     let segment = encoder.finish()?;
     Ok(Some(HtCleanupEncodedBlock {
@@ -144,24 +216,35 @@ struct CleanupEncoder<'a> {
 }
 
 impl<'a> CleanupEncoder<'a> {
-    fn new(coefficients: &'a [i32], width: usize, height: usize, stride: usize) -> Self {
+    fn new(
+        coefficients: &'a [i32],
+        width: usize,
+        height: usize,
+        stride: usize,
+    ) -> Result<Self, HtCleanupBlockError> {
         // Two sentinels cover the right-neighbour context read after a
         // cropped final quad.
         let boundary_count = width.div_ceil(2) + 2;
-        Self {
+        let boundary = || -> Result<Vec<u8>, HtCleanupBlockError> {
+            let mut values = Vec::new();
+            reserve(&mut values, boundary_count)?;
+            values.resize(boundary_count, 0);
+            Ok(values)
+        };
+        Ok(Self {
             coefficients,
             width,
             height,
             stride,
-            lower_exponents: alloc::vec![0; boundary_count],
-            lower_contexts: alloc::vec![0; boundary_count],
+            lower_exponents: boundary()?,
+            lower_contexts: boundary()?,
             mel: MelWriter::default(),
-            vlc: VlcWriter::new(),
+            vlc: VlcWriter::new()?,
             magsgn: MagSgnWriter::default(),
-        }
+        })
     }
 
-    fn encode(&mut self) -> Result<(), HtCleanupEncodeError> {
+    fn encode(&mut self) -> Result<(), HtCleanupBlockError> {
         self.encode_initial_line()?;
         for y in (2..self.height).step_by(2) {
             self.encode_noninitial_line(y)?;
@@ -169,7 +252,7 @@ impl<'a> CleanupEncoder<'a> {
         Ok(())
     }
 
-    fn encode_initial_line(&mut self) -> Result<(), HtCleanupEncodeError> {
+    fn encode_initial_line(&mut self) -> Result<(), HtCleanupBlockError> {
         let mut context0 = 0_u8;
         for x in (0..self.width).step_by(4) {
             let first = self.quad(x, 0);
@@ -205,7 +288,7 @@ impl<'a> CleanupEncoder<'a> {
         Ok(())
     }
 
-    fn encode_noninitial_line(&mut self, y: usize) -> Result<(), HtCleanupEncodeError> {
+    fn encode_noninitial_line(&mut self, y: usize) -> Result<(), HtCleanupBlockError> {
         let mut boundary = 0_usize;
         let mut max_e = self.lower_exponents[0].max(self.lower_exponents[1]) as i16 - 1;
         self.lower_exponents[0] = 0;
@@ -292,7 +375,7 @@ impl<'a> CleanupEncoder<'a> {
         quad: Quad,
         kappa: u8,
         residual: u8,
-    ) -> Result<u16, HtCleanupEncodeError> {
+    ) -> Result<u16, HtCleanupBlockError> {
         let mut embedded = 0_u8;
         if residual > 0 {
             for slot in 0..4 {
@@ -301,12 +384,12 @@ impl<'a> CleanupEncoder<'a> {
         }
         let word = ht_vlc_encoder_word(table, context, quad.rho, embedded);
         if word == 0 && (quad.rho != 0 || context != 0) {
-            return Err(HtCleanupEncodeError::MissingVlcCodeword);
+            return Err(HtCleanupEncodeError::MissingVlcCodeword.into());
         }
         self.vlc
-            .write(u32::from(word >> 8), ((word >> 4) & 7) as u8);
+            .write(u32::from(word >> 8), ((word >> 4) & 7) as u8)?;
         if context == 0 {
-            self.mel.encode(quad.rho != 0);
+            self.mel.encode(quad.rho != 0)?;
         }
         let upper = quad.max_exponent.max(kappa);
         for slot in 0..4 {
@@ -315,7 +398,7 @@ impl<'a> CleanupEncoder<'a> {
             }
             let reduction = ((word & 0x0f) >> slot) & 1;
             let bit_count = upper - reduction as u8;
-            self.magsgn.write(quad.magnitude_sign[slot], bit_count);
+            self.magsgn.write(quad.magnitude_sign[slot], bit_count)?;
         }
         Ok(word)
     }
@@ -344,9 +427,9 @@ impl<'a> CleanupEncoder<'a> {
         &mut self,
         first: u8,
         second: u8,
-    ) -> Result<(), HtCleanupEncodeError> {
+    ) -> Result<(), HtCleanupBlockError> {
         if first > 0 && second > 0 {
-            self.mel.encode(first.min(second) > 2);
+            self.mel.encode(first.min(second) > 2)?;
         }
         if first > 2 && second > 2 {
             self.encode_uvlc_prefix(first - 2)?;
@@ -355,7 +438,7 @@ impl<'a> CleanupEncoder<'a> {
             self.encode_uvlc_suffix(second - 2)?;
         } else if first > 2 && second > 0 {
             self.encode_uvlc_prefix(first)?;
-            self.vlc.write(u32::from(second - 1), 1);
+            self.vlc.write(u32::from(second - 1), 1)?;
             self.encode_uvlc_suffix(first)?;
         } else {
             self.encode_uvlc_prefix(first)?;
@@ -366,36 +449,37 @@ impl<'a> CleanupEncoder<'a> {
         Ok(())
     }
 
-    fn encode_uvlc_prefix(&mut self, value: u8) -> Result<(), HtCleanupEncodeError> {
+    fn encode_uvlc_prefix(&mut self, value: u8) -> Result<(), HtCleanupBlockError> {
         let code = UvlcCode::new(value)?;
-        self.vlc.write(u32::from(code.prefix), code.prefix_len);
+        self.vlc.write(u32::from(code.prefix), code.prefix_len)?;
         Ok(())
     }
 
-    fn encode_uvlc_suffix(&mut self, value: u8) -> Result<(), HtCleanupEncodeError> {
+    fn encode_uvlc_suffix(&mut self, value: u8) -> Result<(), HtCleanupBlockError> {
         let code = UvlcCode::new(value)?;
-        self.vlc.write(u32::from(code.suffix), code.suffix_len);
+        self.vlc.write(u32::from(code.suffix), code.suffix_len)?;
         self.vlc
-            .write(u32::from(code.extension), code.extension_len);
+            .write(u32::from(code.extension), code.extension_len)?;
         Ok(())
     }
 
-    fn finish(mut self) -> Result<Vec<u8>, HtCleanupEncodeError> {
-        self.mel.terminate_run();
-        self.vlc.terminate_with_mel(&mut self.mel);
-        self.magsgn.terminate();
+    fn finish(mut self) -> Result<Vec<u8>, HtCleanupBlockError> {
+        self.mel.terminate_run()?;
+        self.vlc.terminate_with_mel(&mut self.mel)?;
+        self.magsgn.terminate()?;
 
         let vlc = self.vlc.into_forward_bytes();
         let scup = self.mel.bytes.len() + vlc.len();
         if scup > MAX_SCUP {
-            return Err(HtCleanupEncodeError::CleanupSuffixTooLarge);
+            return Err(HtCleanupEncodeError::CleanupSuffixTooLarge.into());
         }
         let mut segment = self.magsgn.bytes;
+        reserve(&mut segment, scup)?;
         segment.extend_from_slice(&self.mel.bytes);
         segment.extend_from_slice(&vlc);
         let len = segment.len();
         if len < 2 {
-            return Err(HtCleanupEncodeError::CleanupSuffixTooLarge);
+            return Err(HtCleanupEncodeError::CleanupSuffixTooLarge.into());
         }
         segment[len - 1] = (scup >> 4) as u8;
         segment[len - 2] = (segment[len - 2] & 0xf0) | (scup as u8 & 0x0f);
@@ -413,7 +497,7 @@ struct MelWriter {
 }
 
 impl MelWriter {
-    fn encode(&mut self, event: bool) {
+    fn encode(&mut self, event: bool) -> Result<(), HtCleanupBlockError> {
         const EXPONENTS: [u8; 13] = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5];
         if self.remaining_bits == 0 {
             self.remaining_bits = 8;
@@ -422,37 +506,40 @@ impl MelWriter {
         if !event {
             self.run += 1;
             if self.run >= threshold {
-                self.emit_bit(true);
+                self.emit_bit(true)?;
                 self.run = 0;
                 self.state = (self.state + 1).min(12);
             }
         } else {
-            self.emit_bit(false);
+            self.emit_bit(false)?;
             for shift in (0..EXPONENTS[self.state]).rev() {
-                self.emit_bit(((self.run >> shift) & 1) != 0);
+                self.emit_bit(((self.run >> shift) & 1) != 0)?;
             }
             self.run = 0;
             self.state = self.state.saturating_sub(1);
         }
+        Ok(())
     }
 
-    fn emit_bit(&mut self, bit: bool) {
+    fn emit_bit(&mut self, bit: bool) -> Result<(), HtCleanupBlockError> {
         if self.remaining_bits == 0 {
             self.remaining_bits = 8;
         }
         self.current = (self.current << 1) | u8::from(bit);
         self.remaining_bits -= 1;
         if self.remaining_bits == 0 {
-            self.bytes.push(self.current);
+            push(&mut self.bytes, self.current)?;
             self.remaining_bits = if self.current == 0xff { 7 } else { 8 };
             self.current = 0;
         }
+        Ok(())
     }
 
-    fn terminate_run(&mut self) {
+    fn terminate_run(&mut self) -> Result<(), HtCleanupBlockError> {
         if self.run > 0 {
-            self.emit_bit(true);
+            self.emit_bit(true)?;
         }
+        Ok(())
     }
 }
 
@@ -464,16 +551,18 @@ struct VlcWriter {
 }
 
 impl VlcWriter {
-    fn new() -> Self {
-        Self {
-            reverse_bytes: alloc::vec![0xff],
+    fn new() -> Result<Self, HtCleanupBlockError> {
+        let mut reverse_bytes = Vec::new();
+        push(&mut reverse_bytes, 0xff)?;
+        Ok(Self {
+            reverse_bytes,
             used_bits: 4,
             current: 0x0f,
             previous_greater_than_8f: true,
-        }
+        })
     }
 
-    fn write(&mut self, mut codeword: u32, mut bit_count: u8) {
+    fn write(&mut self, mut codeword: u32, mut bit_count: u8) -> Result<(), HtCleanupBlockError> {
         while bit_count > 0 {
             let available = 8 - u8::from(self.previous_greater_than_8f) - self.used_bits;
             let take = available.min(bit_count);
@@ -487,15 +576,16 @@ impl VlcWriter {
                     self.previous_greater_than_8f = false;
                     continue;
                 }
-                self.reverse_bytes.push(self.current);
+                push(&mut self.reverse_bytes, self.current)?;
                 self.previous_greater_than_8f = self.current > 0x8f;
                 self.current = 0;
                 self.used_bits = 0;
             }
         }
+        Ok(())
     }
 
-    fn terminate_with_mel(&mut self, mel: &mut MelWriter) {
+    fn terminate_with_mel(&mut self, mel: &mut MelWriter) -> Result<(), HtCleanupBlockError> {
         if mel.remaining_bits == 0 {
             mel.remaining_bits = 8;
         }
@@ -515,17 +605,18 @@ impl VlcWriter {
             0xff >> (8 - self.used_bits)
         };
         if mel_mask | vlc_mask == 0 {
-            return;
+            return Ok(());
         }
         let fused = mel_current | self.current;
         let compatible =
             (((fused ^ mel_current) & mel_mask) | ((fused ^ self.current) & vlc_mask)) == 0;
         if compatible && fused != 0xff && self.reverse_bytes.len() > 1 {
-            mel.bytes.push(fused);
+            push(&mut mel.bytes, fused)?;
         } else {
-            mel.bytes.push(mel_current);
-            self.reverse_bytes.push(self.current);
+            push(&mut mel.bytes, mel_current)?;
+            push(&mut self.reverse_bytes, self.current)?;
         }
+        Ok(())
     }
 
     fn into_forward_bytes(mut self) -> Vec<u8> {
@@ -543,7 +634,7 @@ struct MagSgnWriter {
 }
 
 impl MagSgnWriter {
-    fn write(&mut self, mut value: u32, mut bit_count: u8) {
+    fn write(&mut self, mut value: u32, mut bit_count: u8) -> Result<(), HtCleanupBlockError> {
         if self.max_bits == 0 {
             self.max_bits = 8;
         }
@@ -555,15 +646,16 @@ impl MagSgnWriter {
             value >>= take;
             bit_count -= take;
             if self.used_bits == self.max_bits {
-                self.bytes.push(self.current);
+                push(&mut self.bytes, self.current)?;
                 self.max_bits = if self.current == 0xff { 7 } else { 8 };
                 self.current = 0;
                 self.used_bits = 0;
             }
         }
+        Ok(())
     }
 
-    fn terminate(&mut self) {
+    fn terminate(&mut self) -> Result<(), HtCleanupBlockError> {
         if self.max_bits == 0 {
             self.max_bits = 8;
         }
@@ -571,11 +663,12 @@ impl MagSgnWriter {
             let unused = self.max_bits - self.used_bits;
             self.current |= (((1_u16 << unused) - 1) as u8) << self.used_bits;
             if self.current != 0xff {
-                self.bytes.push(self.current);
+                push(&mut self.bytes, self.current)?;
             }
         } else if self.max_bits == 7 {
             self.bytes.pop();
         }
+        Ok(())
     }
 }
 

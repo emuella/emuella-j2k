@@ -375,14 +375,13 @@ fn decode_ht_set_with(
                 output,
                 &mut scratch.native,
                 form,
-            ) {
+            )? {
                 return Ok((CleanupRoute::Native, peak));
             }
             CleanupDecoder::ProjectAuthored
         }
         decoder => decoder,
     };
-    output.fill(0);
     scratch.magnitudes.resize(samples, 0);
     scratch.flags.resize(samples, 0);
     let state = &mut SampleState {
@@ -401,11 +400,12 @@ fn decode_ht_set_with(
                 output,
                 &mut scratch.native,
                 state,
-            ) =>
+            )? =>
         {
             CleanupRoute::Native
         }
         _ => {
+            output.fill(0);
             decode_cleanup(
                 request.cleanup,
                 prefix_len,
@@ -1463,7 +1463,9 @@ fn decode_magref(bytes: &[u8], state: &mut SampleState<'_>) {
 /// finds, and that no codeword gives a significant sample no MagSgn bits.
 #[cfg(feature = "std")]
 mod native {
-    use super::{HtSetDecodeRequest, HtSetForm, NEGATIVE, SIGNIFICANT, SampleState};
+    use super::{
+        HtSetDecodeError, HtSetDecodeRequest, HtSetForm, NEGATIVE, SIGNIFICANT, SampleState,
+    };
     use crate::fast_cleanup::{PreparedHtCleanupBlock, PreparedMagSgnStorage};
     use crate::{HtBlockLayout, HtCleanupPassSegmentViews, HtCodeBlockDimensions};
     use alloc::vec::Vec;
@@ -1499,6 +1501,7 @@ mod native {
     /// bytes, with the native kernel into `state`, and return whether its
     /// result was accepted. `state` is unchanged where it was not, and
     /// `output`, the kernel's own output, is left zero either way.
+    /// Storage refusal precedes the kernel and leaves `output` untouched.
     pub(super) fn try_decode_cleanup(
         request: &HtSetDecodeRequest<'_>,
         prefix_len: usize,
@@ -1506,11 +1509,11 @@ mod native {
         output: &mut [i32],
         scratch: &mut NativeCleanupScratch,
         state: &mut SampleState<'_>,
-    ) -> bool {
-        let accepted = decode(request, prefix_len, dispatch, output, scratch).is_some()
+    ) -> Result<bool, HtSetDecodeError> {
+        let accepted = decode(request, prefix_len, dispatch, output, scratch)?.is_some()
             && store(output, request.skipped_bitplanes, state);
         output.fill(0);
-        accepted
+        Ok(accepted)
     }
 
     /// Decode a set of `request`'s cleanup pass alone with the native
@@ -1527,9 +1530,9 @@ mod native {
         output: &mut [i32],
         scratch: &mut NativeCleanupScratch,
         form: HtSetForm,
-    ) -> Option<u32> {
+    ) -> Result<Option<u32>, HtSetDecodeError> {
         let samples = usize::from(request.width) * usize::from(request.height);
-        let converted = decode(request, prefix_len, dispatch, output, scratch).and_then(|()| {
+        let converted = decode(request, prefix_len, dispatch, output, scratch)?.and_then(|()| {
             let output = &mut output[..samples];
             if form.peak {
                 convert::<true>(request, output, form.halved)
@@ -1540,7 +1543,7 @@ mod native {
         if converted.is_none() {
             output.fill(0);
         }
-        converted
+        Ok(converted)
     }
 
     /// Convert the native kernel's `output` to the doubled form, halved
@@ -1631,10 +1634,10 @@ mod native {
         dispatch: Option<HtCleanupDispatch>,
         output: &mut [i32],
         scratch: &mut NativeCleanupScratch,
-    ) -> Option<()> {
+    ) -> Result<Option<()>, HtSetDecodeError> {
         let (prefix, mel_vlc) = request.cleanup.split_at(prefix_len);
         if stuffing_bit_after_ff(prefix) {
-            return None;
+            return Ok(None);
         }
         scratch.magnitude_sign.extend_from_slice(prefix);
         scratch.magnitude_sign.push(0xff);
@@ -1642,35 +1645,44 @@ mod native {
             magnitude_sign: &scratch.magnitude_sign,
             mel_vlc,
         };
-        let dimensions = HtCodeBlockDimensions::new(request.width, request.height).ok()?;
+        let Ok(dimensions) = HtCodeBlockDimensions::new(request.width, request.height) else {
+            return Ok(None);
+        };
         let layout = HtBlockLayout::new(dimensions);
         let required = dimensions.coefficient_count();
-        let decoded = if let Some(dispatch) = dispatch {
+        let prepared = if let Some(dispatch) = dispatch {
             // Fresh prepared MagSgn storage for this set alone, filled only by
             // a de-stuffing backend; it is dropped with `prepared` and never
             // handed back for the next set.
-            let mut prepared = PreparedHtCleanupBlock::new_for_block_with_magsgn_storage(
+            PreparedHtCleanupBlock::new_for_block_with_magsgn_storage(
                 views,
                 required,
                 PreparedMagSgnStorage::default(),
                 dispatch,
             )
-            .ok()?;
-            layout.try_decode_vlc_cleanup_segment_groups_direct_scalar_checked(
-                &mut prepared,
-                request.skipped_bitplanes,
-                output,
-            )
+            .map_err(|(error, _)| error)
         } else {
-            let mut prepared = PreparedHtCleanupBlock::new_for_block(views, required).ok()?;
-            layout.try_decode_vlc_cleanup_segment_groups_direct_scalar_checked(
-                &mut prepared,
-                request.skipped_bitplanes,
-                output,
-            )
+            PreparedHtCleanupBlock::new_for_block(views, required)
         };
-        let (progress, _) = decoded.ok()??;
-        (progress.consumed_bits.magnitude_sign < scratch.magnitude_sign.len() * 8).then_some(())
+        let mut prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) if error.is_allocation_failure() => {
+                return Err(HtSetDecodeError::allocation_failed());
+            }
+            Err(_) => return Ok(None),
+        };
+        let decoded = layout.try_decode_vlc_cleanup_segment_groups_direct_scalar_checked(
+            &mut prepared,
+            request.skipped_bitplanes,
+            output,
+        );
+        let Ok(Some((progress, _))) = decoded else {
+            return Ok(None);
+        };
+        Ok(
+            (progress.consumed_bits.magnitude_sign < scratch.magnitude_sign.len() * 8)
+                .then_some(()),
+        )
     }
 
     /// Move the kernel's coefficients, `±(2 mu + 1) << (29 - S_blk)`, into

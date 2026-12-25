@@ -282,19 +282,26 @@ fn facade() {
         let markers = GeneralEncodeMarkers::default()
             .with_quality_layers(GeneralEncodeLayers::Passes(&[7, 255]));
         let codestream = encode_general_with(&image, &encode, &markers, &control).unwrap();
-        // The encoder's padded signs or HT significance flags.
-        COUNTED_MAX.store(PADDED, SeqCst);
-        sweep(
-            |_: &mut ()| {
-                let mut output = Vec::new();
-                let result = encode_general_into(&image, &mut output, &encode, &markers, &control);
-                if result.is_err() {
-                    assert!(output.is_empty());
-                }
-                result.map(|_| output)
-            },
-            storage,
-        );
+        // The encoder's padded signs or HT significance flags, and the
+        // HT cleanup encoder's two rows of contexts.
+        for size in [Some(PADDED), (!split).then_some(WIDTH.div_ceil(2) + 2)]
+            .into_iter()
+            .flatten()
+        {
+            COUNTED_MAX.store(size, SeqCst);
+            sweep(
+                |_: &mut ()| {
+                    let mut output = Vec::new();
+                    let result =
+                        encode_general_into(&image, &mut output, &encode, &markers, &control);
+                    if result.is_err() {
+                        assert!(output.is_empty());
+                    }
+                    result.map(|_| output)
+                },
+                storage,
+            );
+        }
         let info = decode(&codestream, &options).unwrap().info;
         let decode = |workspace: &mut Part1DecodeWorkspace| {
             let mut output = [0xa5; AREA];
@@ -337,6 +344,13 @@ fn profile() {
         samples: &PLANE,
         stride_bytes: width as usize,
     };
+    // The encoder's two rows of cleanup contexts.
+    COUNTED_MAX.store(29_usize.div_ceil(2) + 2, SeqCst);
+    sweep(
+        |_: &mut ()| stream::encode_htj2k_grayscale_u8_no_decomp(input),
+        |error| error.is_allocation_failure(),
+    );
+    COUNTED_MAX.store(usize::MAX, SeqCst);
     let file = stream::encode_htj2k_grayscale_u8_no_decomp(input).unwrap();
     // Samples, magnitudes, flags and the rows of predictors, octets and
     // quads. The tuples have the fields of the per-octet and per-quad
@@ -361,6 +375,162 @@ fn profile() {
 pub(super) fn check() {
     tier1();
     high_throughput();
+    cleanup();
+    words();
+    // Backend selection is process-wide. Exercise the backends that
+    // actually prepare a MagSgn byte stream on the available hardware.
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("bmi2") {
+        prepared("avx2-bmi2");
+    }
+    #[cfg(target_arch = "aarch64")]
+    prepared("neon");
     facade();
     profile();
+}
+
+const DENSE: [i32; 4096] = {
+    let mut values = [0; 4096];
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = ((i as u32).wrapping_mul(2_654_435_761) >> 17) as i32 - 16384;
+        i += 1;
+    }
+    values
+};
+
+pub(super) const CHILD: &str = "EMUELLA_TEST_HT_PREPARED_STORAGE";
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn prepared(backend: &str) {
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "storage_that_is_refused_is_told_from_damage",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("EMUELLA_J2K_HT_BACKEND", backend)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&result.stdout);
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        result.status.success() && out.contains("1 passed"),
+        "{backend} {out}{error}"
+    );
+}
+
+pub(super) fn check_prepared() {
+    let cleanup = ht::encode_ht_cleanup_block(&DENSE, 64, 64, 64, 16)
+        .unwrap()
+        .unwrap();
+    let refinement = [1];
+    for refinement in [&[][..], refinement.as_slice()] {
+        let request = ht::HtSetDecodeRequest {
+            width: 64,
+            height: 64,
+            cleanup: &cleanup.segment,
+            refinement,
+            coding_passes: if refinement.is_empty() { 1 } else { 2 },
+            skipped_bitplanes: 14,
+            magnitude_bitplanes: 16,
+            vertically_causal: false,
+        };
+        let decode = |scratch: &mut ht::HtSetScratch| {
+            let mut output = [777; 4096];
+            let result = ht::decode_ht_set(&request, &mut output, scratch);
+            if result.is_err() {
+                assert_eq!(output, [777; 4096]);
+            }
+            result.map(|_| output)
+        };
+        decode(&mut ht::HtSetScratch::default()).unwrap();
+        let (count, _) = observe(usize::MAX, || decode(&mut ht::HtSetScratch::default()));
+        assert!(
+            count >= 5,
+            "expected prepared bytes and stuffing offsets, got {count} allocations"
+        );
+        sweep(decode, |error| error.is_allocation_failure());
+    }
+    sweep(
+        |_: &mut ()| ht::fast_magsgn_reader_workload_for_bench(&[0xff, 12, 0xff, 3], &[4, 8]),
+        layout_refusal,
+    );
+}
+
+fn cleanup() {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for (coefficients, width, height) in [
+        (&DENSE[..], 64, 64),
+        (&DENSE[..], 53, 37),
+        (&[1; 23][..], 23, 1),
+    ] {
+        let block =
+            ht::encode_ht_cleanup_block(coefficients, width, height, usize::from(width), 16)
+                .unwrap()
+                .unwrap();
+        let checked =
+            ht::try_encode_ht_cleanup_block(coefficients, width, height, usize::from(width), 16)
+                .unwrap()
+                .unwrap();
+        assert_eq!(checked, block);
+        hash.update(&block.segment);
+    }
+    // Cleanup segments from the encoder before storage refusal was handled.
+    assert_eq!(
+        hash.finalize().as_slice(),
+        &[
+            7, 148, 125, 18, 42, 47, 11, 225, 110, 242, 163, 59, 10, 27, 137, 32, 171, 178, 132,
+            82, 128, 196, 85, 131, 131, 238, 221, 83, 188, 99, 252, 165
+        ]
+    );
+    assert_eq!(ht::try_encode_ht_cleanup_block(&[0], 1, 1, 1, 2), Ok(None));
+    assert_eq!(
+        ht::try_encode_ht_cleanup_block(&[], 1, 1, 1, 2),
+        Err(ht::HtCleanupBlockError::Coding(
+            ht::HtCleanupEncodeError::CoefficientBufferTooSmall
+        ))
+    );
+    // A dense block grows its streams many times. A short one can
+    // first need storage when terminating the streams and joining them.
+    for (coefficients, side) in [(&DENSE[..], 64), (&[1][..], 1)] {
+        sweep(
+            |_: &mut ()| {
+                ht::try_encode_ht_cleanup_block(coefficients, side, side, usize::from(side), 16)
+            },
+            |error| {
+                assert!(error.to_string().contains("allocate"));
+                matches!(GeneralEncodeError::from(error), GeneralEncodeError::AllocationFailed {bytes} if bytes > 0)
+            },
+        );
+    }
+    sweep(
+        |_: &mut ()| ht::encode_ht_cleanup_block(&DENSE, 64, 64, 64, 16),
+        |error| {
+            assert!(error.to_string().contains("allocate"));
+            error == ht::HtCleanupEncodeError::UvlcValueTooLarge
+        },
+    );
+}
+
+fn layout_refusal(error: ht::HtLayoutError) -> bool {
+    assert!(error.to_string().contains("allocate"));
+    error.is_allocation_failure()
+}
+
+fn words() {
+    let short = ht::HtCleanupPassSegmentLayout::from_cleanup_pass_bytes(&[]).unwrap_err();
+    assert!(!short.is_allocation_failure());
+    sweep(
+        |scratch| {
+            ht::predestuffed_magsgn_reader_workload_for_bench(scratch, &[0xff, 1, 2], &[3, 7])
+        },
+        layout_refusal,
+    );
+    sweep(
+        |scratch| ht::predestuffed_vlc_reader_workload_for_bench(scratch, &[1, 2, 3, 4], &[3, 7]),
+        layout_refusal,
+    );
 }

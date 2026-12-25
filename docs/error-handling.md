@@ -117,9 +117,16 @@ resolve header overrides. The
 and output, and the writers of JPX files and movies check those for the file.
 For each code-block, the codec checks the storage of assembled codewords,
 coefficients, classic Tier 1 coding state, pass lengths and distortion
-estimates. It also checks HT sample state, the copy of the MagSgn prefix
-and the HT refinement encoder's storage. A refusal reaches the application
+estimates. It also checks HT sample state, the copy of the MagSgn prefix,
+the native decoder's prepared MagSgn bytes and stuffing offsets, and the
+HT cleanup and refinement encoders' storage. A refusal reaches the application
 as `AllocationFailed`. The working buffers can be reused after a refusal.
+
+In the low-level `emuella-j2k-ht` crate, use `try_encode_ht_cleanup_block`
+to distinguish `HtCleanupBlockError::AllocationFailed` from a coding error.
+The original `encode_ht_cleanup_block` keeps its exhaustive error type and
+returns `HtCleanupEncodeError::UvlcValueTooLarge` for refused storage.
+No admitted coefficient can produce a U-VLC residual that large.
 
 Encoders and decoders check the working storage for wavelet transform lines,
 including each worker's scratch. If the decoder cannot reserve a window plan
@@ -129,8 +136,6 @@ when that storage is refused.
 
 The main allocations that are not checked are:
 
-- internal buffers of the HT cleanup encoder and the native decoder's
-  prepared MagSgn backends;
 - copies made with `Clone` and lists returned by convenience methods such as
   `Codestream::effective_coding_styles`;
 - the lists that describe the boxes of a file, which grow with the number of

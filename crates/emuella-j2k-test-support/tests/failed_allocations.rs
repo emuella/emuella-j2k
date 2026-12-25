@@ -433,6 +433,9 @@ fn check_header() {
 // One test, because the allocator serves the whole process.
 #[test]
 fn storage_that_is_refused_is_told_from_damage() {
+    if std::env::var_os(blocks::CHILD).is_some() {
+        return blocks::check_prepared();
+    }
     #[cfg(unix)]
     if let Ok(turn) = std::env::var(in_turn::VARIABLE) {
         return in_turn::child(&turn);

@@ -17,7 +17,7 @@ use super::rate::{Cut, NO_LAYER, RatedPass, Slopes, Weight, find_slopes, own_pas
 use super::trellis::Block;
 use super::{
     CodedTile, Detail, Execution, GeneralEncodeError, HtRefinementEncodeRequest, Result,
-    encode_ht_cleanup_block, encode_ht_refinement_segment, reserve,
+    encode_ht_refinement_segment, reserve, try_encode_ht_cleanup_block,
 };
 use crate::tier1::coefficient_squared_error_with_region;
 
@@ -152,7 +152,7 @@ fn code_by(
     let top = block.bitplanes - planes as u8;
     for (plane, zero_planes) in (0..planes).rev().zip(top..) {
         block.shift(plane, shifted)?;
-        let cleanup = encode_ht_cleanup_block(
+        let cleanup = try_encode_ht_cleanup_block(
             shifted,
             block.width,
             block.height,

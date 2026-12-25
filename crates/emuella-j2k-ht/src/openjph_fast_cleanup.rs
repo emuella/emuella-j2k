@@ -83,7 +83,7 @@ impl<'a> PreparedHtCleanupBlock<'a> {
             magnitude_sign: FastMagSgnReader::new_with_coefficient_count(
                 views.magnitude_sign,
                 coefficient_count,
-            ),
+            )?,
             mel: FastMelReader::new_cleanup_segment(views.mel_vlc),
             vlc: FastVlcReader::new(views.mel_vlc)?,
         })
@@ -115,7 +115,7 @@ impl<'a> PreparedHtCleanupBlock<'a> {
                 coefficient_count,
                 storage,
                 dispatch,
-            ),
+            )?,
             mel: FastMelReader::new_cleanup_segment(views.mel_vlc),
             vlc,
         })
@@ -208,12 +208,6 @@ pub(super) struct PreparedMagSgnStorage {
 }
 
 #[cfg(feature = "std")]
-struct PreparedMagSgnBytes {
-    storage: PreparedMagSgnStorage,
-    source_data_bits: usize,
-}
-
-#[cfg(feature = "std")]
 pub(super) fn prepared_acceleration_dispatch()
 -> Result<Option<HtCleanupDispatch>, HtCleanupBackendError> {
     emuella_j2k_accel::ht_cleanup_dispatch()
@@ -228,43 +222,25 @@ pub(super) fn prepared_acceleration_dispatch()
 }
 
 impl<'a> FastMagSgnReader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
+    fn new(bytes: &'a [u8]) -> Result<Self, HtLayoutError> {
         Self::new_with_coefficient_count(bytes, None)
     }
 
-    fn new_with_coefficient_count(bytes: &'a [u8], coefficient_count: Option<usize>) -> Self {
+    fn new_with_coefficient_count(
+        bytes: &'a [u8],
+        coefficient_count: Option<usize>,
+    ) -> Result<Self, HtLayoutError> {
         #[cfg(feature = "std")]
-        let prepared_acceleration = emuella_j2k_accel::ht_cleanup_dispatch()
-            .ok()
-            .filter(|dispatch| {
-                matches!(
-                    dispatch.backend(),
-                    HtCleanupBackend::Avx2 | HtCleanupBackend::Avx2Bmi2 | HtCleanupBackend::Neon
-                )
-            })
-            .map(|dispatch| {
-                if dispatch.backend() == HtCleanupBackend::Avx2 {
-                    return PreparedMagSgnAcceleration {
-                        storage: PreparedMagSgnStorage::default(),
-                        bit_offset: 0,
-                        source_data_bits: DIRECT_MAGSGN_SOURCE_BITS,
-                        dense: false,
-                        dispatch: *dispatch,
-                    };
-                }
-                let prepared = prepare_magsgn_bytes(bytes, PreparedMagSgnStorage::default());
-                let dense = coefficient_count.is_some_and(|coefficient_count| {
-                    is_dense_magsgn(prepared.source_data_bits, coefficient_count)
-                });
-                PreparedMagSgnAcceleration {
-                    storage: prepared.storage,
-                    bit_offset: 0,
-                    source_data_bits: prepared.source_data_bits,
-                    dense,
-                    dispatch: *dispatch,
-                }
-            });
-        Self {
+        if let Ok(Some(dispatch)) = prepared_acceleration_dispatch() {
+            return Self::new_with_coefficient_count_and_storage(
+                bytes,
+                coefficient_count.unwrap_or(0),
+                PreparedMagSgnStorage::default(),
+                dispatch,
+            )
+            .map_err(|(error, _)| error);
+        }
+        Ok(Self {
             bytes,
             next: 0,
             reservoir: 0,
@@ -272,37 +248,27 @@ impl<'a> FastMagSgnReader<'a> {
             physical_available: 0,
             previous_was_ff: false,
             #[cfg(feature = "std")]
-            prepared_acceleration,
-        }
+            prepared_acceleration: None,
+        })
     }
 
     #[cfg(feature = "std")]
     fn new_with_coefficient_count_and_storage(
         bytes: &'a [u8],
         coefficient_count: usize,
-        storage: PreparedMagSgnStorage,
+        mut storage: PreparedMagSgnStorage,
         dispatch: HtCleanupDispatch,
-    ) -> Self {
-        if dispatch.backend() == HtCleanupBackend::Avx2 {
-            return Self {
-                bytes,
-                next: 0,
-                reservoir: 0,
-                available: 0,
-                physical_available: 0,
-                previous_was_ff: false,
-                prepared_acceleration: Some(PreparedMagSgnAcceleration {
-                    storage,
-                    bit_offset: 0,
-                    source_data_bits: DIRECT_MAGSGN_SOURCE_BITS,
-                    dense: false,
-                    dispatch,
-                }),
+    ) -> Result<Self, (HtLayoutError, PreparedMagSgnStorage)> {
+        let (source_data_bits, dense) = if dispatch.backend() == HtCleanupBackend::Avx2 {
+            (DIRECT_MAGSGN_SOURCE_BITS, false)
+        } else {
+            let bits = match prepare_magsgn_bytes(bytes, &mut storage) {
+                Ok(bits) => bits,
+                Err(error) => return Err((error, storage)),
             };
-        }
-        let prepared = prepare_magsgn_bytes(bytes, storage);
-        let dense = is_dense_magsgn(prepared.source_data_bits, coefficient_count);
-        Self {
+            (bits, is_dense_magsgn(bits, coefficient_count))
+        };
+        Ok(Self {
             bytes,
             next: 0,
             reservoir: 0,
@@ -310,13 +276,13 @@ impl<'a> FastMagSgnReader<'a> {
             physical_available: 0,
             previous_was_ff: false,
             prepared_acceleration: Some(PreparedMagSgnAcceleration {
-                storage: prepared.storage,
+                storage,
                 bit_offset: 0,
-                source_data_bits: prepared.source_data_bits,
+                source_data_bits,
                 dense,
                 dispatch,
             }),
-        }
+        })
     }
 
     #[cfg(feature = "std")]
@@ -1952,9 +1918,15 @@ impl<'a> PredestuffedBitReader<'a> {
     }
 }
 
-fn prepare_word_storage(words: &mut Vec<u64>, maximum_bits: usize) {
+fn prepare_word_storage(words: &mut Vec<u64>, bytes: usize) -> Result<(), HtLayoutError> {
+    let maximum_bits = bytes.checked_mul(8).ok_or(HtLayoutError::SizeOverflow)?;
+    let count = maximum_bits.div_ceil(64) + 1;
     words.clear();
-    words.resize(maximum_bits.div_ceil(64) + 1, 0);
+    words
+        .try_reserve(count)
+        .map_err(|_| HtLayoutError::allocation_failed())?;
+    words.resize(count, 0);
+    Ok(())
 }
 
 #[inline(always)]
@@ -1975,7 +1947,7 @@ fn prepare_vlc_words(words: &mut Vec<u64>, mel_vlc: &[u8]) -> Result<usize, HtLa
         });
     }
     let bytes = &mel_vlc[..mel_vlc.len() - 1];
-    prepare_word_storage(words, bytes.len() * 8);
+    prepare_word_storage(words, bytes.len())?;
     let mut bit_offset = 0;
     let mut previous = None;
     for (reverse_index, &byte) in bytes.iter().rev().enumerate() {
@@ -2002,8 +1974,8 @@ fn prepare_vlc_words(words: &mut Vec<u64>, mel_vlc: &[u8]) -> Result<usize, HtLa
     Ok(bit_offset)
 }
 
-fn prepare_magsgn_words(words: &mut Vec<u64>, bytes: &[u8]) -> usize {
-    prepare_word_storage(words, bytes.len() * 8);
+fn prepare_magsgn_words(words: &mut Vec<u64>, bytes: &[u8]) -> Result<usize, HtLayoutError> {
+    prepare_word_storage(words, bytes.len())?;
     let mut bit_offset = 0;
     let mut previous_was_ff = false;
     for &byte in bytes {
@@ -2013,16 +1985,26 @@ fn prepare_magsgn_words(words: &mut Vec<u64>, bytes: &[u8]) -> usize {
         bit_offset += count as usize;
         previous_was_ff = byte == 0xff;
     }
-    bit_offset
+    Ok(bit_offset)
 }
 
 #[cfg(feature = "std")]
-fn prepare_magsgn_bytes(bytes: &[u8], mut storage: PreparedMagSgnStorage) -> PreparedMagSgnBytes {
+fn prepare_magsgn_bytes(
+    bytes: &[u8],
+    storage: &mut PreparedMagSgnStorage,
+) -> Result<usize, HtLayoutError> {
     const VIRTUAL_PADDING_BYTES: usize = 16;
+    let length = bytes
+        .len()
+        .checked_add(VIRTUAL_PADDING_BYTES + 8)
+        .filter(|&len| len <= usize::MAX / 8)
+        .ok_or(HtLayoutError::SizeOverflow)?;
     storage.bytes.clear();
     storage
         .bytes
-        .resize(bytes.len() + VIRTUAL_PADDING_BYTES + 8, 0);
+        .try_reserve(length)
+        .map_err(|_| HtLayoutError::allocation_failed())?;
+    storage.bytes.resize(length, 0);
     storage.stuffed_bit_offsets.clear();
     let mut stuffed_bit_count = 0;
     let mut bit_offset = 0;
@@ -2036,6 +2018,10 @@ fn prepare_magsgn_bytes(bytes: &[u8], mut storage: PreparedMagSgnStorage) -> Pre
         let count = if previous_was_ff { 7 } else { 8 };
         if index < bytes.len() && count == 7 {
             stuffed_bit_count += 1;
+            storage
+                .stuffed_bit_offsets
+                .try_reserve(1)
+                .map_err(|_| HtLayoutError::allocation_failed())?;
             storage.stuffed_bit_offsets.push(bit_offset);
         }
         let payload = if count == 7 { byte & 0x7f } else { byte };
@@ -2048,10 +2034,7 @@ fn prepare_magsgn_bytes(bytes: &[u8], mut storage: PreparedMagSgnStorage) -> Pre
         bit_offset += count;
         previous_was_ff = byte == 0xff;
     }
-    PreparedMagSgnBytes {
-        storage,
-        source_data_bits: bytes.len() * 8 - stuffed_bit_count,
-    }
+    Ok(bytes.len() * 8 - stuffed_bit_count)
 }
 
 pub(super) fn benchmark_predestuffed_vlc_reads(
@@ -2070,7 +2053,7 @@ pub(super) fn benchmark_predestuffed_magsgn_reads(
     bytes: &[u8],
     widths: &[u8],
 ) -> Result<crate::HtCleanupReaderBenchResult, HtLayoutError> {
-    let bit_len = prepare_magsgn_words(&mut scratch.magnitude_sign_words, bytes);
+    let bit_len = prepare_magsgn_words(&mut scratch.magnitude_sign_words, bytes)?;
     let mut reader = PredestuffedBitReader::new(
         &scratch.magnitude_sign_words,
         bit_len,
@@ -2099,7 +2082,7 @@ pub(super) fn benchmark_magsgn_reads(
     bytes: &[u8],
     widths: &[u8],
 ) -> Result<crate::HtCleanupReaderBenchResult, HtLayoutError> {
-    let mut reader = FastMagSgnReader::new(bytes);
+    let mut reader = FastMagSgnReader::new(bytes)?;
     let mut checksum = 0_u64;
     for (index, &width) in widths.iter().enumerate() {
         let value = reader.take(u32::from(width))?;
