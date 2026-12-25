@@ -341,8 +341,9 @@ the original. These differ:
   pages 51 and 52), since what they say would be false. They are the only marker
   segments of Part 2 with the lengths of packets.
 - Rsiz no longer declares Part 2 where RLT was all that the headers use of it, or
-  where only the headers that are absent may use it (Table A.2, page 27). No other
-  field tells of RLT.
+  where only the headers that are absent may use it (Table A.2, page 27). CAP then
+  loses its entry for Part 2, and is left out when it has no other (ISO/IEC
+  15444-1:2024 A.5.2, PDF pages 44 and 45). No other field tells of RLT.
 - A tile's POC marker segments are joined in its one header.
 
 The encoded blocks are the same bytes, so a full cache gives the original

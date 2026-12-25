@@ -214,7 +214,106 @@ fn streams() -> Vec<Encoded> {
             used,
         });
     }
+    // CAP declares Part 2 as well, alone and beside Part 15.
+    for high_throughput in [false, true] {
+        let mut spec = spread(ProgressionOrder::Rpcl);
+        (spec.tile_parts, spec.packet_lengths) = (1, Lengths::Plt);
+        if high_throughput {
+            (spec.irreversible, spec.code_block_style) = (true, 0x40);
+        }
+        let bytes = codestream::part2_fixture::with_precinct_lengths_in_tile_parts(
+            &super::super::stream(&spec, 3),
+            2,
+        );
+        streams.push(Encoded {
+            name: format!("Part 2, precinct lengths and CAP, {high_throughput}"),
+            bytes: with_part2_capability(&bytes),
+            used: vec![Part2Extension::PrecinctLengths],
+        });
+    }
+    streams.push(Encoded {
+        name: "Part 2, bypass start of one tile".into(),
+        bytes: bypass_start_of_one_tile(),
+        used: vec![Part2Extension::BlockCoderExtensions],
+    });
     streams
+}
+
+/// The marker segment of `code` in the main header of `bytes`, or where it
+/// would follow SIZ.
+fn main_segment(bytes: &[u8], code: u16) -> core::ops::Range<usize> {
+    let word = |at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let after = |at: usize| at + 2 + usize::from(word(at + 2));
+    let mut at = 2;
+    while word(at) != 0xff90 {
+        if word(at) == code {
+            return at..after(at);
+        }
+        at = after(at);
+    }
+    after(2)..after(2)
+}
+
+/// A codestream whose CAP, new or not, has bit 15 of Ccap^2 too: code-blocks
+/// may be coded by the extensions of Annex P, though none is.
+fn with_part2_capability(bytes: &[u8]) -> Vec<u8> {
+    let cap = main_segment(bytes, 0xff50);
+    let (mut pcap, mut values) = (1_u32 << 30, vec![0x80, 0x00]);
+    if !cap.is_empty() {
+        let old = &bytes[cap.clone()];
+        pcap |= u32::from_be_bytes(old[4..8].try_into().unwrap());
+        values.extend(&old[8..]);
+    }
+    let mut segment = vec![0xff, 0x50];
+    segment.extend((values.len() as u16 + 6).to_be_bytes());
+    segment.extend(pcap.to_be_bytes());
+    segment.extend(values);
+    let mut bytes = bytes.to_vec();
+    bytes.splice(cap, segment);
+    bytes[6] |= 0xc0;
+    bytes
+}
+
+/// Four tiles, of which COD of the last alone has raw bits from the third
+/// bit-plane.
+fn bypass_start_of_one_tile() -> Vec<u8> {
+    let quantization = [GeneralEncodeQuantization::Reversible; 3];
+    let [plain, early] = [
+        GeneralEncodePart2::default(),
+        GeneralEncodePart2::default().with_bypass_start(GeneralEncodeBypassStart::ThirdBitplane),
+    ]
+    .map(|part2| encoded("", BYPASS, quantization, part2, &[]).bytes);
+    let mut parts = [&plain, &early].map(|bytes| {
+        let number = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        let mut parts = Vec::new();
+        let mut at = main_segment(bytes, 0xff90).start;
+        while bytes[at..at + 2] != [0xff, 0x90] {
+            at += 2 + usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+        }
+        while bytes[at..at + 2] == [0xff, 0x90] {
+            let end = at + number(at + 6) as usize;
+            parts.push(bytes[at..end].to_vec());
+            at = end;
+        }
+        parts
+    });
+    let [plain_parts, early_parts] = &mut parts;
+    let mut output = plain[..plain.len() - 2 - plain_parts.concat().len()].to_vec();
+    for (part, early_part) in plain_parts.iter().zip(early_parts) {
+        if part[4..6] != [0, 3] {
+            output.extend(part);
+            continue;
+        }
+        if part[10] == 0 {
+            let cod = main_segment(&early, 0xff52);
+            early_part.splice(12..12, early[cod].iter().copied());
+            let length = early_part.len() as u32;
+            early_part[6..10].copy_from_slice(&length.to_be_bytes());
+        }
+        output.extend(&*early_part);
+    }
+    output.extend([0xff, 0xd9]);
+    with_part2_capability(&output)
 }
 
 /// Each codestream with its name and its number of components.
@@ -272,6 +371,55 @@ fn rsiz_declares_what_the_held_headers_use() {
         main[6..8].copy_from_slice(&0x8001_u16.to_be_bytes());
         client.set(DataBin::MainHeader, &main, true);
         assert_eq!(client.rebuild(form).unwrap_err(), refusal);
+    }
+}
+
+/// CAP goes with the bits of Rsiz: without its entry for Part 2, and only where
+/// it has another.
+#[test]
+fn cap_declares_what_the_held_headers_use() {
+    let streams = streams();
+    let find = |name: &str| {
+        let found = streams.iter().find(|own| own.name.ends_with(name));
+        &found.unwrap().bytes
+    };
+    let declared = |bytes: &[u8]| {
+        let cap = bytes[main_segment(bytes, 0xff50)].to_vec();
+        (u16::from_be_bytes([bytes[6], bytes[7]]), cap)
+    };
+    let classic = find("CAP, false");
+    let high_throughput = find("CAP, true");
+    let one_tile = find("bypass start of one tile");
+    let part2 = [0xff, 0x50, 0, 8, 0x40, 0, 0, 0, 0x80, 0];
+    assert_eq!(declared(classic), (0xc000, part2.to_vec()));
+    let (rsiz, both) = declared(high_throughput);
+    assert_eq!(
+        (rsiz, &both[..8]),
+        (0xc000, &[0xff, 0x50, 0, 10, 0x40, 2, 0, 0][..])
+    );
+    let mut part15 = vec![0xff, 0x50, 0, 8, 0, 2, 0, 0];
+    part15.extend(&both[10..]);
+    assert_eq!(declared(one_tile), (0xc000, part2.to_vec()));
+
+    for form in FORMS {
+        let whole = |bytes: &[u8]| {
+            Client::whole(&DataBinIndex::open(SliceSource::new(bytes)).unwrap(), form)
+        };
+        let rebuild = |client: &Client| rebuilt(client.rebuild(form)).bytes;
+        assert_eq!(declared(&rebuild(&whole(classic))), (0, vec![]));
+        assert_eq!(
+            declared(&rebuild(&whole(high_throughput))),
+            (0x4000, part15.clone())
+        );
+        // The extension comes with the header of the last tile.
+        let mut client = whole(one_tile);
+        assert_eq!(declared(&rebuild(&client)), (0xc000, part2.to_vec()));
+        for bins in client.0.range_mut(1..=2).map(|(_, bins)| bins) {
+            bins.remove(&3);
+        }
+        let image = rebuild(&client);
+        assert_eq!(declared(&image), (0, vec![]));
+        decode(&image, &planar());
     }
 }
 
