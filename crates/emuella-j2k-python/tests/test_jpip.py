@@ -25,6 +25,7 @@ import numpy
 import emuella_j2k as j2k
 
 PROGRAM = os.environ.get("EMUELLA_PYTHON_PROGRAM")
+FIXTURES = os.environ.get("EMUELLA_PYTHON_FIXTURES")
 WIDTH, HEIGHT = 230, 170
 ROWS, COLUMNS = numpy.mgrid[0:HEIGHT, 0:WIDTH]
 PICTURE = numpy.stack(
@@ -47,6 +48,15 @@ WINDOWS = (
     {"components": [1]},
     {"max_quality_layers": 1},
     {"region": (63, 5, 66, 90), "reduce": 1, "components": [2, 0], "max_quality_layers": 1},
+)
+# Codestreams with the precinct lengths of Part 2, which the encoder does not
+# write, and windows of theirs.
+MEASURED = ("offset-and-deadzone.j2k", "precinct-lengths.j2k")
+MEASURED_WINDOWS = (
+    {},
+    {"region": (5, 7, 21, 15)},
+    {"region": (18, 13, 3, 4), "reduce": 1},
+    {"components": [1], "max_quality_layers": 1},
 )
 # What an answer without data ends with. The number is the reason, and that of a
 # whole window here.
@@ -192,6 +202,22 @@ class Windows(JpipTest):
                             opened = j2k.Decoder(client.image())
                             self.assertSameImage(opened.decode(**window), wanted)
 
+    @unittest.skipUnless(FIXTURES, "EMUELLA_PYTHON_FIXTURES is not set")
+    def test_precinct_lengths_are_of_the_file_alone(self):
+        for name in MEASURED:
+            image = pathlib.Path(FIXTURES, name).read_bytes()
+            local = j2k.Decoder(image)
+            with j2k.JpipServer({name: image}) as server:
+                for stream in ("jpp", "jpt"):
+                    for window in MEASURED_WINDOWS:
+                        with self.subTest(name=name, stream=stream, window=window):
+                            with j2k.JpipClient(server.url(name), stream=stream) as client:
+                                self.assertTrue(client.fetch(**window)["complete"])
+                                wanted = local.decode(**window)
+                                self.assertSameImage(client.decode(**window), wanted)
+                                opened = j2k.Decoder(client.image())
+                                self.assertSameImage(opened.decode(**window), wanted)
+
     def test_a_rendered_window_and_the_two_forms_of_the_image(self):
         image = IMAGES["a file.jp2"]
         window = {"region": (10, 20, 60, 50), "reduce": 1}
@@ -331,6 +357,28 @@ class RustPeers(JpipTest):
                         )
                         self.assertSameImage(j2k.Decoder(saved.read_bytes()).decode(**wanted),
                                              j2k.Decoder(image).decode(**wanted))
+
+    @unittest.skipUnless(FIXTURES, "EMUELLA_PYTHON_FIXTURES is not set")
+    def test_the_program_fetches_what_has_precinct_lengths(self):
+        folder = self.folder()
+        images = {name: pathlib.Path(FIXTURES, name).read_bytes() for name in MEASURED}
+        with j2k.JpipServer(images) as server:
+            for name, image in images.items():
+                for stream in ("jpp", "jpt"):
+                    for window in MEASURED_WINDOWS[:2]:
+                        with self.subTest(name=name, stream=stream, window=window):
+                            region = window.get("region")
+                            options = ["--region", ",".join(map(str, region))] if region else []
+                            saved = folder / "saved.j2c"
+                            subprocess.run(
+                                [PROGRAM, "fetch", server.url(name), "--stream", stream,
+                                 "--save", str(saved), "--force", *options],
+                                check=True, capture_output=True, timeout=120,
+                            )
+                            self.assertSameImage(
+                                j2k.Decoder(saved.read_bytes()).decode(**window),
+                                j2k.Decoder(image).decode(**window),
+                            )
 
     def test_the_client_fetches_from_the_program(self):
         folder = self.folder()

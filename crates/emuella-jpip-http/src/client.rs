@@ -366,7 +366,8 @@ impl Client {
     ///
     /// The look-up of a host and the wait for a connection to it are not cut
     /// short. They have the limits of the system and of
-    /// [`ClientLimits::connect_time`].
+    /// [`ClientLimits::connect_time`]. On Windows the sending of a request is not
+    /// either, and ends when the time of the call is up.
     pub fn stop_with(&mut self, stop: Option<Arc<AtomicBool>>) {
         self.stop = stop;
     }

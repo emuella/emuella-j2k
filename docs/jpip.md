@@ -336,8 +336,13 @@ It has the main header and the marker segments of each tile, and so the coding o
 the original. These differ:
 
 - Each tile has one tile-part, in the order of the tiles.
-- Packet headers are in the packets. TLM, PLM, PLT, PPM and PPT are left out,
-  since what they say would be false.
+- Packet headers are in the packets. TLM, PLM, PLT, PPM and PPT are left out, and
+  so are the precinct lengths of Part 2, RLT (ISO/IEC 15444-2:2021 A.3.14, PDF
+  pages 51 and 52), since what they say would be false. They are the only marker
+  segments of Part 2 with the lengths of packets.
+- Rsiz no longer declares Part 2 where RLT was all that the headers use of it, or
+  where only the headers that are absent may use it (Table A.2, page 27). No other
+  field tells of RLT.
 - A tile's POC marker segments are joined in its one header.
 
 The encoded blocks are the same bytes, so a full cache gives the original
@@ -630,7 +635,8 @@ otherwise make each of them take as long as it may.
 
 `Client::stop_with` gives the client a flag that another thread may set. A call that
 waits for a server's answer then ends within about a twentieth of a second, with
-`ClientError::Stopped`, and what had come is kept.
+`ClientError::Stopped`, and what had come is kept. On Windows the sending of a
+request goes on until it is done or the time of the call is up.
 
 Finding the address of a host is the system's work, and the client cannot limit its
 time. When the cache is full, `fetch` ends with an error and drops nothing.

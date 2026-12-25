@@ -245,6 +245,34 @@ pub fn offset_and_deadzone_fixture() -> GeneralFixture {
     }
 }
 
+/// A codestream whose only extension of Part 2 is precinct lengths, in the two
+/// tile-parts of every tile. It serves the cases that
+/// [`component_transform_fixture`] does.
+#[allow(dead_code)]
+pub fn precinct_length_fixture() -> GeneralFixture {
+    use emuella_j2k_codestream::ProgressionOrder;
+    use emuella_j2k_codestream::general_part1_fixture::{
+        SyntheticPacketLengths, SyntheticSpec, encode, synthetic_component,
+    };
+    use emuella_j2k_codestream::part2_fixture::with_precinct_lengths_in_tile_parts;
+    let mut spec = SyntheticSpec::new(37, 29);
+    spec.tile_size = Some((16, 12));
+    spec.precincts = Some(vec![(2, 2), (2, 2), (3, 3)]);
+    spec.code_block_exponents = (2, 2);
+    spec.layers = 2;
+    spec.progression = ProgressionOrder::Pcrl;
+    spec.packet_lengths = SyntheticPacketLengths::Plt;
+    let components = [(8, false), (12, true), (9, true)]
+        .into_iter()
+        .zip(61..)
+        .map(|((bits, signed), seed)| synthetic_component(bits, signed, 37, 29, seed))
+        .collect::<Vec<_>>();
+    GeneralFixture {
+        name: "precinct-lengths",
+        bytes: with_precinct_lengths_in_tile_parts(&encode(&spec, &components), 2),
+    }
+}
+
 /// A Part 2 codestream with trellis coded quantisation. It serves the cases
 /// that [`component_transform_fixture`] does, whose quality-layer limits leave
 /// approximate reconstructions.

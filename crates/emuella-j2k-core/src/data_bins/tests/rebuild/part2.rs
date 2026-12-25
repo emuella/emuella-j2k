@@ -1,7 +1,16 @@
-//! The general encoder's codestreams with extensions of ISO/IEC 15444-2.
+//! The general encoder's codestreams with extensions of ISO/IEC 15444-2, and
+//! others with the precinct lengths that it does not write.
 
 use super::*;
 use alloc::collections::BTreeSet;
+
+#[allow(dead_code)]
+mod capi {
+    use crate as emuella_j2k;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    include!("../../../../../emuella-j2k-capi/tests/native/general_fixtures.rs");
+}
 
 const SIZE: [u32; 2] = [45, 38];
 
@@ -185,6 +194,26 @@ fn streams() -> Vec<Encoded> {
         GeneralEncodePart2::default().with_bypass_start(GeneralEncodeBypassStart::ThirdBitplane),
         &[Part2Extension::BlockCoderExtensions],
     ));
+    for (fixture, used) in [
+        (
+            capi::offset_and_deadzone_fixture(),
+            vec![
+                Part2Extension::VariableDcOffset,
+                Part2Extension::VariableScalarQuantisation,
+                Part2Extension::PrecinctLengths,
+            ],
+        ),
+        (
+            capi::precinct_length_fixture(),
+            vec![Part2Extension::PrecinctLengths],
+        ),
+    ] {
+        streams.push(Encoded {
+            name: format!("Part 2, {}", fixture.name),
+            bytes: fixture.bytes,
+            used,
+        });
+    }
     streams
 }
 
@@ -192,6 +221,58 @@ fn streams() -> Vec<Encoded> {
 pub(in crate::data_bins::tests) fn encoded_streams() -> Vec<(String, Vec<u8>, u16)> {
     let streams = streams().into_iter();
     streams.map(|own| (own.name, own.bytes, 3)).collect()
+}
+
+/// The codestream of a client that holds only some headers uses no more of
+/// Part 2 than those do, and Rsiz says so. Held whole, it is as the original.
+#[test]
+fn rsiz_declares_what_the_held_headers_use() {
+    let fixture = capi::precinct_length_fixture().bytes;
+    let rsiz = |bytes: &[u8]| u16::from_be_bytes([bytes[6], bytes[7]]);
+    let mut unused = stream(&spread(ProgressionOrder::Lrcp), 3);
+    unused[6..8].copy_from_slice(&0x8001_u16.to_be_bytes());
+    let refusal = SourceDecoder::open(SliceSource::new(&unused)).err();
+    let refusal = refusal.expect("a codestream without what it declares");
+
+    for form in FORMS {
+        let bin = |tile| match form {
+            DataBinForm::Tiles => DataBin::Tile(tile),
+            _ => DataBin::TileHeader(tile),
+        };
+        let index = DataBinIndex::open(SliceSource::new(&fixture)).unwrap();
+        let whole = Client::whole(&index, form);
+        assert_eq!(rsiz(&fixture), 0x8000);
+        assert_eq!(rsiz(&rebuilt(whole.rebuild(form)).bytes), 0);
+        // Only the main header, and then the first tile without its lengths.
+        let mut client = Client::default();
+        let main = whole.get(DataBin::MainHeader).unwrap();
+        client.set(DataBin::MainHeader, main.bytes, true);
+        let image = rebuilt(client.rebuild(form));
+        assert_eq!((rsiz(&image.bytes), image.packets), (0, 0));
+        decode(&image.bytes, &planar());
+        if form == DataBinForm::Precincts {
+            client.set(bin(0), &[], true);
+            let image = rebuilt(client.rebuild(form));
+            assert_eq!(rsiz(&image.bytes), 0);
+            decode(&image.bytes, &planar());
+        }
+
+        // What is there of an extension keeps what declares it.
+        let bytes = capi::offset_and_deadzone_fixture().bytes;
+        let index = DataBinIndex::open(SliceSource::new(&bytes)).unwrap();
+        let image = rebuilt(Client::whole(&index, form).rebuild(form));
+        assert_eq!(rsiz(&image.bytes), rsiz(&bytes));
+
+        // A codestream that declares what it does not use is refused.
+        let mut index = unused.clone();
+        index[6..8].fill(0);
+        let index = DataBinIndex::open(SliceSource::new(&index)).unwrap();
+        let mut client = Client::whole(&index, form);
+        let mut main = client.get(DataBin::MainHeader).unwrap().bytes.to_vec();
+        main[6..8].copy_from_slice(&0x8001_u16.to_be_bytes());
+        client.set(DataBin::MainHeader, &main, true);
+        assert_eq!(client.rebuild(form).unwrap_err(), refusal);
+    }
 }
 
 /// The extensions change samples and coefficients, never what a packet is. So

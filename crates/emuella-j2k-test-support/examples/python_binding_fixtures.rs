@@ -374,6 +374,7 @@ fn main() {
         capi::component_transform_fixture(),
         capi::point_transform_fixture(),
         capi::offset_and_deadzone_fixture(),
+        capi::precinct_length_fixture(),
         capi::trellis_fixture(),
         capi::decomposition_fixture(),
         capi::kernel_fixture(),

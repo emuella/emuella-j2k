@@ -28,7 +28,7 @@ pub(super) const CBD: Marker = Marker::Unknown(0xff78);
 pub(super) const ATK: Marker = Marker::Unknown(0xff79);
 pub(super) const QPD: Marker = Marker::Unknown(0xff5a);
 pub(super) const QPC: Marker = Marker::Unknown(0xff5b);
-pub(super) const RLT: Marker = Marker::Unknown(0xff95);
+pub(crate) const RLT: Marker = Marker::Unknown(0xff95);
 
 const SHORT: &str = "the marker segment is shorter than its fields";
 const LONG: &str = "the marker segment is longer than its fields";

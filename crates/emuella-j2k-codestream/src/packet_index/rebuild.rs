@@ -16,7 +16,11 @@
 //! tile-part lengths.
 
 use super::*;
+use crate::part2::{PART2_RSIZ_BIT, admit_decoded, segments::RLT};
 use core::cell::Cell;
+
+/// Rsiz bit 14, which tells of a CAP marker segment.
+const PART15_RSIZ_BIT: u16 = 0x4000;
 
 /// What a client holds of one data-bin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,6 +440,8 @@ struct HeldTile<'a> {
     has_header: bool,
     /// Every tile-part is held whole.
     complete: bool,
+    /// It has precinct lengths, which are not written.
+    measured: bool,
 }
 
 impl<'a> HeldTile<'a> {
@@ -450,6 +456,7 @@ impl<'a> HeldTile<'a> {
             parts: Vec::new(),
             has_header: false,
             complete: false,
+            measured: false,
         };
         let Some(bin) = bin else {
             return Ok(held);
@@ -505,8 +512,10 @@ impl<'a> HeldTile<'a> {
     fn keep(&mut self, segment: Segment<'a>, packed: &mut Vec<Segment<'a>>) {
         match segment.marker {
             Marker::Ppt => packed.push(segment),
-            // The packets that these measure are written anew.
+            // The packets that these measure are written anew, and those that
+            // are absent take other lengths.
             Marker::Plt => {}
+            RLT => self.measured = true,
             _ => self.header.push(segment),
         }
     }
@@ -1006,6 +1015,25 @@ pub fn rebuild_codestream<'a>(
         headers.bytes[ends[0] + 6..ends[0] + 10].copy_from_slice(&length.to_be_bytes());
     }
     headers.put(&Marker::Eoc.code().to_be_bytes())?;
+    // Precinct lengths and the headers that are absent may hold all that a
+    // codestream uses of Part 2, and no other bit of Rsiz tells of the lengths
+    // (ISO/IEC 15444-2:2021 Table A.2). What is written then is a codestream of
+    // Part 1, or of Part 15. One that is held whole and uses nothing of what it
+    // declares is left for the decoder to refuse, as it does the original.
+    if main.siz.capabilities & PART2_RSIZ_BIT != 0
+        && tiles.iter().any(|tile| tile.measured || !tile.complete)
+        && matches!(
+            admit_decoded(
+                &source::SliceSource::new(&headers.bytes),
+                Some(limits.index)
+            ),
+            Ok(None)
+        )
+    {
+        // Rsiz is the first field of SIZ, which follows SOC.
+        let rsiz = main.siz.capabilities & PART15_RSIZ_BIT;
+        headers.bytes[6..8].copy_from_slice(&rsiz.to_be_bytes());
+    }
     let opened = GeneralPart1Source::open(source::SliceSource::new(&headers.bytes), limits.index);
     let opened = match opened {
         Ok(opened) => opened,
