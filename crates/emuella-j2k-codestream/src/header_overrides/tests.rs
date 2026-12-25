@@ -308,7 +308,8 @@ fn declare(
     let code = if component.is_some() { QCC } else { QCD };
     let offset = segment(bytes, code, &payload);
     Steps {
-        count: if derived { 97 } else { subbands + more },
+        // Two guard bits and LL exponent nine serve ten detail levels.
+        count: if derived { 1 + 3 * 10 } else { subbands + more },
         derived,
         serves: more > 0 && !derived,
         offset,

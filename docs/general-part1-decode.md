@@ -250,10 +250,13 @@ for deeper levels that the declaration does not serve.
 The decoder requires at least one magnitude bit-plane in each effective
 sub-band before Maxshift. With an LL exponent of zero and two decompositions,
 the finest exponent is −1. Three guard bits then leave one plane and two
-leave none. Emuella rejects the latter as invalid input. A packet cannot
-code a pass after skipping all available planes (B.10.5, page 92). Clamping
-the exponent to zero would add a plane and halve the step, which can also
-move a background coefficient across the Maxshift threshold (H.1, page 156).
+leave none. For Part 1 decompositions the effective header check reports
+the latter as invalid input at the QCD or QCC marker, even for a reduced
+decode. This can precede an HT cleanup error that used to appear only
+when reading the packet. A packet cannot code a pass after skipping all
+available planes (B.10.5, page 92). Clamping the exponent to zero would
+add a plane and halve the step, which can also move a background
+coefficient across the Maxshift threshold (H.1, page 156).
 
 The low-level `parse_component_quantization` and profile-specific packet
 interfaces expose unsigned exponents. They return `Unsupported` for a

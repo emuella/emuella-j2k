@@ -223,17 +223,18 @@ impl ResolvedStep {
         })
     }
 
-    fn magnitude_planes(self, guards: u8) -> Result<u8> {
+    const NO_MAGNITUDE_PLANES: &'static str =
+        "quantization exponent and guard bits produce no decodable magnitude bitplanes";
+
+    fn positive_magnitude_planes(self, guards: u8) -> Option<u8> {
         u8::try_from(self.exponent + i16::from(guards) - 1)
             .ok()
             .filter(|value| *value != 0)
-            .ok_or_else(|| {
-                invalid(
-                    None,
-                    Some(Marker::Qcd),
-                    "quantization exponent and guard bits produce no decodable magnitude bitplanes",
-                )
-            })
+    }
+
+    fn magnitude_planes(self, guards: u8) -> Result<u8> {
+        self.positive_magnitude_planes(guards)
+            .ok_or_else(|| invalid(None, Some(Marker::Qcd), Self::NO_MAGNITUDE_PLANES))
     }
 }
 
@@ -832,15 +833,22 @@ struct QuantizationDeclaration {
 }
 
 impl QuantizationDeclaration {
-    /// The Part 1 sub-bands that it has a step for. One that is derived gives
-    /// a step to every sub-band of the most decomposition levels, so that it
-    /// also serves a tile with more of them than its own header names.
+    /// The number of Part 1 sub-bands that can use this declaration.
     fn subband_count(&self) -> usize {
-        const MOST_SUBBANDS: usize = 1 + 3 * 32;
-        match self.quantization.style {
-            transform::QuantizationStyle::ScalarDerived => MOST_SUBBANDS,
-            _ => self.quantization.steps.len(),
+        if self.quantization.style != transform::QuantizationStyle::ScalarDerived {
+            return self.quantization.steps.len();
         }
+        // LL and the first detail level have the same magnitude count. Each
+        // finer level loses one plane (E-2 and E-5), so the LL count is also
+        // the number of usable detail levels. Compare this limit only with
+        // effective tile-component styles, after all overrides are known.
+        self.quantization
+            .steps
+            .first()
+            .and_then(|&base| {
+                ResolvedStep::from(base).positive_magnitude_planes(self.quantization.guard_bits)
+            })
+            .map_or(0, |levels| 1 + 3 * usize::from(levels.min(32)))
     }
 }
 

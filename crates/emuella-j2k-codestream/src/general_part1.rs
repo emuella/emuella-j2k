@@ -9169,6 +9169,16 @@ mod tests {
             if admitted {
                 assert_eq!(result.unwrap().components[0].samples, [128]);
             } else {
+                // An impossible magnitude count is a header error even when
+                // the request would otherwise fall back to another route.
+                assert!(matches!(
+                    parse(&input),
+                    Err(CodestreamError::InvalidMarker {
+                        offset: Some(_),
+                        marker: Some(Marker::Qcd | Marker::Qcc),
+                        ..
+                    })
+                ));
                 assert!(
                     matches!(result, Err(CodestreamError::InvalidMarker { .. })),
                     "{result:?}"
@@ -9178,6 +9188,8 @@ mod tests {
         // At two levels the finest exponent is -1. At six it is -5,
         // the lowest that leaves one magnitude bit-plane with seven guards.
         for (levels, guards, admitted) in [
+            (0, 1, false),
+            (0, 2, true),
             (1, 2, true),
             (2, 3, true),
             (2, 2, false),
@@ -9210,6 +9222,7 @@ mod tests {
         assert_eq!(components[0].steps[6].exponent, 0);
 
         check(2, &main, &qcd(2), 2, false);
+        check(2, &main, &qcc(2), 2, false);
         check(2, &main, &[qcd(2).as_slice(), &qcc(3)].concat(), 2, true);
     }
 
