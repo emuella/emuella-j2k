@@ -178,8 +178,8 @@ pub(crate) struct GeneralPart1Tile {
 /// tile-header RGN overrides it for its component in that tile.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Maxshifts {
-    main: BTreeMap<u16, u8>,
-    tiles: BTreeMap<(u16, u16), u8>,
+    main: HeaderMap<u16, u8>,
+    tiles: HeaderMap<(u16, u16), u8>,
 }
 
 impl Maxshifts {
@@ -212,7 +212,7 @@ impl Maxshifts {
                     }
                     let component = declaration.component_index;
                     let repeated = if main_header {
-                        shifts.main.insert(component, declaration.shift).is_some()
+                        !shifts.main.insert_once(component, declaration.shift)?
                     } else {
                         let Some(tile_part) = tile_part.as_ref() else {
                             return Err(invalid(
@@ -228,10 +228,9 @@ impl Maxshifts {
                                 "a tile-header RGN belongs in the first tile-part header of its tile",
                             ));
                         }
-                        shifts
+                        !shifts
                             .tiles
-                            .insert((tile_part.tile_index, component), declaration.shift)
-                            .is_some()
+                            .insert_once((tile_part.tile_index, component), declaration.shift)?
                     };
                     if repeated {
                         return Err(invalid(
@@ -396,14 +395,15 @@ pub(crate) fn plan_with_part2(
     codestream: &Codestream,
     part2: Option<&Part2Signalling>,
 ) -> Result<GeneralPart1Admission> {
-    admit_with_part2(Some(input), codestream, part2).map(|admitted| GeneralPart1Admission {
+    let admitted = admit_with_part2(Some(input), codestream, part2)?;
+    Ok(GeneralPart1Admission {
         tiles: admitted.tiles,
         transforms: admitted.transforms.map(Arc::new),
         points: admitted.points.map(Arc::new),
         offsets: admitted.offsets.map(Arc::new),
         quantisers: admitted.quantisers.map(Arc::new),
         masks: admitted.masks.map(Arc::new),
-        siz: codestream.siz.clone(),
+        siz: codestream.siz.try_copy()?,
         input_len: input.len(),
         marker_segments: codestream.markers.len(),
         header_digest: header_digest(input, codestream),
@@ -799,7 +799,7 @@ pub(crate) enum TilePayloads<'a> {
     Source {
         source: &'a dyn source::CodestreamSource,
         /// Each tile's tile-part payloads in codestream order.
-        spans: &'a BTreeMap<u16, Vec<SourcePayloadSpan>>,
+        spans: &'a HeaderMap<u16, Vec<SourcePayloadSpan>>,
     },
 }
 
@@ -1421,7 +1421,7 @@ fn admit_with_part2(
     let main_styles = match resolved {
         Some(_) => Vec::new(),
         None => {
-            let styles = codestream.effective_coding_styles().ok_or_else(|| {
+            let styles = codestream.try_effective_coding_styles()?.ok_or_else(|| {
                 invalid(
                     None,
                     Some(Marker::Cod),
@@ -1437,12 +1437,13 @@ fn admit_with_part2(
     let mut unplaced = resolved
         .as_ref()
         .and_then(|(headers, _)| headers.state.precinct_quantisers.as_ref())
-        .map(PrecinctQuantisers::unplaced);
+        .map(PrecinctQuantisers::unplaced)
+        .transpose()?;
     let mut transforms = part2
         .filter(|part2| part2.uses_component_transforms())
         .map(component_transform::Resolver::new)
         .transpose()?;
-    let masks = part2.and_then(VisualMasks::resolve);
+    let masks = part2.map(VisualMasks::resolve).transpose()?.flatten();
     let mut tiles = Vec::new();
     tiles
         .try_reserve_exact(rects.len())
@@ -1497,7 +1498,7 @@ fn admit_with_part2(
                 let irreversible = styles
                     .iter()
                     .map(|style| style.transform == WaveletTransform::Irreversible97)
-                    .collect::<Vec<_>>();
+                    .collect_header()?;
                 resolver.tile(rect.tile_index, &irreversible)?
             }
             None => None,
@@ -1530,7 +1531,7 @@ fn admit_with_part2(
         transforms,
         points,
         offsets: part2.map(DcOffsets::resolve).transpose()?.flatten(),
-        quantisers: part2.and_then(Quantisers::resolve),
+        quantisers: part2.map(Quantisers::resolve).transpose()?.flatten(),
         masks,
     })
 }
@@ -1928,7 +1929,7 @@ fn validate_tile_parts(codestream: &Codestream, rects: &[TileRect]) -> Result<()
             ));
         }
     }
-    let groups = RetainedTilePartGroups::new(&codestream.tiles);
+    let groups = RetainedTilePartGroups::new(&codestream.tiles)?;
     for rect in rects {
         let mut count = 0_usize;
         for (position, tile_part) in groups
@@ -2134,9 +2135,11 @@ fn derived_quantization(
     let steps = decomposition
         .bands()
         .iter()
-        .map(|band| transform::IrreversibleQuantizationStep::new(exponent(band), base.mantissa))
-        .collect::<core::result::Result<Vec<_>, _>>()
-        .map_err(|_| refusal("derived quantisation gives a sub-band an exponent above 31"))?;
+        .map(|band| {
+            transform::IrreversibleQuantizationStep::new(exponent(band), base.mantissa)
+                .map_err(|_| refusal("derived quantisation gives a sub-band an exponent above 31"))
+        })
+        .try_collect_header()?;
     let quantization = ComponentQuantization {
         steps,
         ..declaration.quantization
@@ -3505,13 +3508,13 @@ impl SourceTilePayload {
     pub(crate) fn read(
         scope: &CodestreamPacketScope<'_>,
         source: &dyn source::CodestreamSource,
-        spans: &BTreeMap<u16, Vec<SourcePayloadSpan>>,
+        spans: &HeaderMap<u16, Vec<SourcePayloadSpan>>,
         tile_index: u16,
     ) -> Result<Self> {
         let spans = spans
             .get(&tile_index)
             .ok_or(CodestreamError::SizeOverflow)?;
-        let mut retained = scope.retained_tile_parts(tile_index);
+        let mut retained = scope.retained_tile_parts(tile_index)?;
         for span in spans {
             if retained.next().map(|tile_part| tile_part.payload_len) != Some(Some(span.len)) {
                 return Err(CodestreamError::SizeOverflow);
@@ -3542,7 +3545,7 @@ impl SourceTilePayload {
         Ok(Self { bytes, ends })
     }
 
-    pub(crate) fn payload(&self) -> TilePartPayload<'_> {
+    pub(crate) fn payload(&self) -> Result<TilePartPayload<'_>> {
         let mut start = 0;
         let spans = self
             .ends
@@ -3555,11 +3558,11 @@ impl SourceTilePayload {
                 start = *end;
                 span
             })
-            .collect();
-        TilePartPayload {
+            .collect_header()?;
+        Ok(TilePartPayload {
             spans,
             len: self.bytes.len(),
-        }
+        })
     }
 }
 
@@ -3769,7 +3772,7 @@ fn decode_tile(
         TilePayloads::Input => scope.tile_payload_spans(tile.rect)?,
         TilePayloads::Source { source, spans } => {
             source_payload = SourceTilePayload::read(scope, source, spans, tile.rect.tile_index)?;
-            source_payload.payload()
+            source_payload.payload()?
         }
     };
     let plan = match kept {

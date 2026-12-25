@@ -17,7 +17,7 @@
 //! readings chosen where Annex A misprints a field are recorded in
 //! `docs/part2-signalling.md`.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use super::{HeaderList, HeaderMap, filled};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -668,7 +668,7 @@ impl HeaderReader<'_> {
                     remaining: position(remaining)?,
                 });
             }
-            payload.resize(data_len, 0);
+            payload = filled(data_len, 0)?;
             self.read(next, &mut payload)?;
             next += data_len as u64;
         } else {
@@ -702,36 +702,37 @@ fn position(offset: u64) -> Result<usize> {
 /// The arrays, kernels and styles that one header defines, by index.
 #[derive(Default)]
 struct Definitions {
-    kernels: BTreeSet<u8>,
-    decompositions: BTreeSet<u8>,
-    downsamplings: BTreeSet<u8>,
-    collections: BTreeSet<u8>,
+    kernels: HeaderMap<u8, ()>,
+    decompositions: HeaderMap<u8, ()>,
+    downsamplings: HeaderMap<u8, ()>,
+    collections: HeaderMap<u8, ()>,
     /// The low ten bits of Imct: the array type above its index.
-    arrays: BTreeSet<u16>,
+    arrays: HeaderMap<u16, ()>,
 }
 
 impl Definitions {
-    fn extend(&mut self, header: &Part2Header) {
+    fn extend(&mut self, header: &Part2Header) -> Result<()> {
         for segment in &header.segments {
             match &segment.content {
                 Part2SegmentContent::Kernel(kernel) => {
-                    self.kernels.insert(kernel.index);
+                    self.kernels.insert_once(kernel.index, ())?;
                 }
                 Part2SegmentContent::DecompositionStyle { index, .. } => {
-                    self.decompositions.insert(*index);
+                    self.decompositions.insert_once(*index, ())?;
                 }
                 Part2SegmentContent::DownsamplingStyle { index, .. } => {
-                    self.downsamplings.insert(*index);
+                    self.downsamplings.insert_once(*index, ())?;
                 }
                 Part2SegmentContent::ComponentCollections { index, .. } => {
-                    self.collections.insert(*index);
+                    self.collections.insert_once(*index, ())?;
                 }
                 Part2SegmentContent::TransformArray { index, kind, .. } => {
-                    self.arrays.insert(array_key(*index, *kind));
+                    self.arrays.insert_once(array_key(*index, *kind), ())?;
                 }
                 _ => {}
             }
         }
+        Ok(())
     }
 }
 
@@ -757,9 +758,9 @@ struct HeaderBuilder<'a> {
     context: &'a segments::Context<'a>,
     header: Part2Header,
     uses: &'a mut Vec<Part2Use>,
-    seen: BTreeSet<(u16, u64)>,
-    arrays: BTreeMap<u16, segments::Series>,
-    collections: BTreeMap<u8, segments::Series>,
+    seen: HeaderMap<(u16, u64), ()>,
+    arrays: HeaderMap<u16, segments::Series>,
+    collections: HeaderMap<u8, segments::Series>,
     lengths: Option<segments::LengthRun>,
 }
 
@@ -777,9 +778,9 @@ impl<'a> HeaderBuilder<'a> {
                 segments: Vec::new(),
             },
             uses,
-            seen: BTreeSet::new(),
-            arrays: BTreeMap::new(),
-            collections: BTreeMap::new(),
+            seen: HeaderMap::default(),
+            arrays: HeaderMap::default(),
+            collections: HeaderMap::default(),
             lengths: None,
         }
     }
@@ -822,7 +823,7 @@ impl<'a> HeaderBuilder<'a> {
             return Ok(());
         };
         if let Some(key) = segments::uniqueness_key(&content)
-            && !self.seen.insert((raw.marker.code(), key))
+            && !self.seen.insert_once((raw.marker.code(), key), ())?
         {
             return Err(invalid(
                 Some(raw.offset),
@@ -830,26 +831,37 @@ impl<'a> HeaderBuilder<'a> {
                 "a header repeats a marker segment that it may hold once",
             ));
         }
+        let mut noted = Ok(());
         segments::extensions(&content, &mut |extension| {
-            note_use(self.uses, extension, raw.marker, raw.offset);
+            if noted.is_ok() {
+                noted = note_use(self.uses, extension, raw.marker, raw.offset);
+            }
         });
-        self.header.segments.push(Part2Segment {
+        noted?;
+        self.header.segments.try_append_one(Part2Segment {
             marker: raw.marker,
             offset: raw.offset,
             content,
-        });
-        Ok(())
+        })
     }
 
     fn finish(self) -> Result<Part2Header> {
         for (marker, unfinished) in [
             (
                 segments::MCT,
-                self.arrays.values().find(|series| !series.complete()),
+                self.arrays
+                    .entries()
+                    .filter(|(_, series)| !series.complete())
+                    .min_by_key(|(key, _)| **key)
+                    .map(|(_, series)| series),
             ),
             (
                 segments::MCC,
-                self.collections.values().find(|series| !series.complete()),
+                self.collections
+                    .entries()
+                    .filter(|(_, series)| !series.complete())
+                    .min_by_key(|(key, _)| **key)
+                    .map(|(_, series)| series),
             ),
         ] {
             if let Some(series) = unfinished {
@@ -882,8 +894,15 @@ impl<'a> HeaderBuilder<'a> {
     }
 }
 
-fn note_use(uses: &mut Vec<Part2Use>, extension: Part2Extension, marker: Marker, offset: usize) {
+fn note_use(
+    uses: &mut Vec<Part2Use>,
+    extension: Part2Extension,
+    marker: Marker,
+    offset: usize,
+) -> Result<()> {
     if let Err(index) = uses.binary_search_by_key(&extension, |used| used.extension) {
+        uses.try_reserve(1)
+            .map_err(|_| CodestreamError::allocation_failed())?;
         uses.insert(
             index,
             Part2Use {
@@ -893,6 +912,7 @@ fn note_use(uses: &mut Vec<Part2Use>, extension: Part2Extension, marker: Marker,
             },
         );
     }
+    Ok(())
 }
 
 /// Walk every header, parse what Annex A of Part 2 defines or extends, and
@@ -993,7 +1013,7 @@ fn read_main_header(
             Part2Extension::ReservedCapability,
             Marker::Siz,
             first.offset,
-        );
+        )?;
     }
     if siz.capabilities & 0x0101 == 0x0101 {
         return Err(invalid(
@@ -1005,7 +1025,7 @@ fn read_main_header(
 
     let mut segments = Vec::new();
     let mut offset = first.next;
-    let mut markers = alloc::vec![main_marker(&first)];
+    let mut markers = filled(1, main_marker(&first))?;
     let mut capability = None;
     let mut profile = None;
     let mut corresponding = None;
@@ -1022,7 +1042,7 @@ fn read_main_header(
                 "main header ended before SOT",
             ));
         }
-        markers.push(main_marker(&raw));
+        markers.try_append_one(main_marker(&raw))?;
         match raw.marker {
             Marker::Cap => set_once(
                 &mut capability,
@@ -1045,7 +1065,7 @@ fn read_main_header(
                 Marker::Cpf,
                 REPEATED,
             )?,
-            _ if segments::placement(raw.marker).is_some() => segments.push(raw),
+            _ if segments::placement(raw.marker).is_some() => segments.try_append_one(raw)?,
             _ => {}
         }
     }
@@ -1092,10 +1112,10 @@ fn walk_tile_parts(
     uses: &mut Vec<Part2Use>,
 ) -> Result<Vec<Part2Header>> {
     let extended_sot = context.rsiz & 0x0800 != 0;
-    let main_progressions = Progressions::of(main);
+    let main_progressions = Progressions::of(main)?;
     let tile_count =
         u64::from(context.siz.tile_count_x()?) * u64::from(context.siz.tile_count_y()?);
-    let mut tiles = BTreeMap::<u16, TileState>::new();
+    let mut tiles = HeaderMap::<u16, TileState>::default();
     let mut tile_parts = Vec::new();
     let mut parts = 0_usize;
     while offset != reader.len {
@@ -1131,12 +1151,12 @@ fn walk_tile_parts(
                 Part2Extension::PrecinctDependentQuantisation,
                 Marker::Sot,
                 start_marker.offset,
-            );
+            )?;
         }
         if u64::from(sot.tile_index) >= tile_count {
             return sot_error("SOT tile index is outside the SIZ tile grid");
         }
-        let tile = tiles.entry(sot.tile_index).or_default();
+        let tile = tiles.get_or_default(sot.tile_index)?;
         if u32::from(sot.part) != tile.observed {
             return sot_error("SOT tile parts require dense TPsot values per tile");
         }
@@ -1180,7 +1200,7 @@ fn walk_tile_parts(
         let header = builder.finish()?;
         check_precinct_lengths(&header, tile, packed, &main_progressions)?;
         if !header.segments.is_empty() {
-            tile_parts.push(header);
+            tile_parts.try_append_one(header)?;
         }
 
         // Without a length, the tile-part runs to EOC and is the last one.
@@ -1210,7 +1230,7 @@ fn check_precinct_lengths(
     packed_headers: bool,
     main: &Progressions,
 ) -> Result<()> {
-    let own = Progressions::of(header);
+    let own = Progressions::of(header)?;
     tile.progressions.changes = own.changes.or(tile.progressions.changes.take());
     tile.progressions.default = own.default.or(tile.progressions.default);
     let here = header
@@ -1264,21 +1284,24 @@ struct Progressions {
 }
 
 impl Progressions {
-    fn of(header: &Part2Header) -> Self {
+    fn of(header: &Part2Header) -> Result<Self> {
         let mut progressions = Self::default();
         for segment in &header.segments {
             match &segment.content {
                 Part2SegmentContent::CodingStyle(style) if style.component.is_none() => {
                     progressions.default = style.progression;
                 }
-                Part2SegmentContent::ProgressionChanges(entries) => progressions
-                    .changes
-                    .get_or_insert_default()
-                    .extend(entries.iter().map(|entry| entry.progression)),
+                Part2SegmentContent::ProgressionChanges(entries) => {
+                    let changes = progressions.changes.get_or_insert_default();
+                    changes
+                        .try_reserve(entries.len())
+                        .map_err(|_| CodestreamError::allocation_failed())?;
+                    changes.extend(entries.iter().map(|entry| entry.progression));
+                }
                 _ => {}
             }
         }
-        progressions
+        Ok(progressions)
     }
 
     /// The progressions in force for a tile that sets `self`. Any POC takes
@@ -1298,11 +1321,11 @@ impl Progressions {
 /// header, since a tile can define what only it uses.
 fn check_references(siz: &SizMarker, main: &Part2Header, tile_parts: &[Part2Header]) -> Result<()> {
     let mut defined = Definitions::default();
-    defined.extend(main);
+    defined.extend(main)?;
     let mut anywhere = Definitions::default();
-    anywhere.extend(main);
+    anywhere.extend(main)?;
     for header in tile_parts {
-        anywhere.extend(header);
+        anywhere.extend(header)?;
     }
     let depths = main
         .segments
@@ -1325,7 +1348,7 @@ fn check_references(siz: &SizMarker, main: &Part2Header, tile_parts: &[Part2Head
     check(main, [&anywhere, &anywhere])?;
     for header in tile_parts {
         let mut own = Definitions::default();
-        own.extend(header);
+        own.extend(header)?;
         check(header, [&own, &defined])?;
     }
     Ok(())

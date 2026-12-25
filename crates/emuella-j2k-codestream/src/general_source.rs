@@ -46,7 +46,7 @@ pub struct GeneralPart1Source<S> {
     codestream: Codestream,
     uses_part2: bool,
     admission: GeneralPart1Admission,
-    payload_spans: BTreeMap<u16, Vec<SourcePayloadSpan>>,
+    payload_spans: HeaderMap<u16, Vec<SourcePayloadSpan>>,
     reuse: SourceReuse,
 }
 
@@ -159,7 +159,7 @@ impl<S: source::CodestreamSource> GeneralPart1Source<S> {
             .saturating_add(2)
     }
 
-    pub(crate) fn payload_spans(&self) -> &BTreeMap<u16, Vec<SourcePayloadSpan>> {
+    pub(crate) fn payload_spans(&self) -> &HeaderMap<u16, Vec<SourcePayloadSpan>> {
         &self.payload_spans
     }
 

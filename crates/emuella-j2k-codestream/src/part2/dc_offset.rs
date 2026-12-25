@@ -9,7 +9,7 @@
 //! The readings chosen where Annex B is silent are recorded in
 //! `docs/part2-offsets-and-deadzones.md`.
 
-use alloc::collections::BTreeMap;
+use crate::{HeaderItems, HeaderMap};
 use alloc::vec::Vec;
 
 use super::segments::{DCO, Part2Elements, Part2SegmentContent};
@@ -20,7 +20,7 @@ use crate::{CodestreamError, Result, invalid};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DcOffsets {
     main: Option<Offsets>,
-    tiles: BTreeMap<u16, Offsets>,
+    tiles: HeaderMap<u16, Offsets>,
 }
 
 /// One DCO marker segment, with an offset for each codestream component.
@@ -59,15 +59,25 @@ impl Offsets {
             }
         };
         Ok(Some(match elements {
-            Part2Elements::U8(values) => Self::U8(values.clone()),
-            Part2Elements::I16(values) => Self::I16(values.clone()),
+            Part2Elements::U8(values) => Self::U8(values.iter().copied().collect_header()?),
+            Part2Elements::I16(values) => Self::I16(values.iter().copied().collect_header()?),
             Part2Elements::F32(values) => {
                 finite(values.iter().all(|value| value.is_finite()))?;
-                Self::F32(values.iter().map(|value| value.to_bits()).collect())
+                Self::F32(
+                    values
+                        .iter()
+                        .map(|value| value.to_bits())
+                        .collect_header()?,
+                )
             }
             Part2Elements::F64(values) => {
                 finite(values.iter().all(|value| value.is_finite()))?;
-                Self::F64(values.iter().map(|value| value.to_bits()).collect())
+                Self::F64(
+                    values
+                        .iter()
+                        .map(|value| value.to_bits())
+                        .collect_header()?,
+                )
             }
             // Table A.21 has no other type.
             _ => return Err(CodestreamError::SizeOverflow),
@@ -90,12 +100,12 @@ impl DcOffsets {
     /// The offsets of `signalling`, or `None` when it has no DCO segment.
     pub(crate) fn resolve(signalling: &Part2Signalling) -> Result<Option<Self>> {
         let main = Offsets::new(&signalling.main)?;
-        let mut tiles = BTreeMap::new();
+        let mut tiles = HeaderMap::default();
         for header in &signalling.tile_parts {
             if let Some(tile) = header.tile_index
                 && let Some(offsets) = Offsets::new(header)?
             {
-                tiles.insert(tile, offsets);
+                tiles.set(tile, offsets)?;
             }
         }
         Ok((main.is_some() || !tiles.is_empty()).then_some(Self { main, tiles }))

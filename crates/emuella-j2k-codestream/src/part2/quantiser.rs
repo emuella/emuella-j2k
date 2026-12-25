@@ -11,7 +11,7 @@
 //! The reading chosen where Equation C-3 contradicts the quantiser that it
 //! inverts is recorded in `docs/part2-offsets-and-deadzones.md`.
 
-use alloc::collections::BTreeMap;
+use crate::{HeaderItems, HeaderMap, Result, header_vec};
 use alloc::vec::Vec;
 
 use super::segments::{Part2QuantisationStyle, Part2SegmentContent};
@@ -26,8 +26,10 @@ const TRELLIS_RSIZ_BIT: u16 = 0x0004;
 /// when its style is one that Table A.12 adds and `rsiz` declares the
 /// extension that uses it. Otherwise `payload` stands as it is. A payload with
 /// a wrong length keeps one.
-pub(crate) fn part1_payload(rsiz: u16, payload: &[u8]) -> Option<Vec<u8>> {
-    let (&style, values) = payload.split_first()?;
+pub(crate) fn part1_payload(rsiz: u16, payload: &[u8]) -> Result<Option<Vec<u8>>> {
+    let Some((&style, values)) = payload.split_first() else {
+        return Ok(None);
+    };
     // Styles 3 and 5 pair each step with a 16-bit adjustment that precedes
     // it; style 4 has one adjustment before all the steps. Styles 9 and 10
     // hold steps alone.
@@ -37,13 +39,13 @@ pub(crate) fn part1_payload(rsiz: u16, payload: &[u8]) -> Option<Vec<u8>> {
         5 => (DEADZONE_RSIZ_BIT, 2, 0, true),
         9 => (TRELLIS_RSIZ_BIT, 1, 0, false),
         10 => (TRELLIS_RSIZ_BIT, 2, 0, false),
-        _ => return None,
+        _ => return Ok(None),
     };
     let declared = PART2_RSIZ_BIT | extension;
     if rsiz & declared != declared {
-        return None;
+        return Ok(None);
     }
-    let mut output = Vec::with_capacity(payload.len());
+    let mut output = header_vec(payload.len())?;
     output.push(style & 0xe0 | part1);
     if paired {
         for pair in values.chunks(4) {
@@ -52,7 +54,7 @@ pub(crate) fn part1_payload(rsiz: u16, payload: &[u8]) -> Option<Vec<u8>> {
     } else {
         output.extend_from_slice(values.get(skipped..).unwrap_or(values));
     }
-    Some(output)
+    Ok(Some(output))
 }
 
 /// How the indices of a sub-band are dequantised.
@@ -69,7 +71,7 @@ pub(crate) enum Quantiser {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Quantisers {
     main: Declarations,
-    tiles: BTreeMap<u16, Declarations>,
+    tiles: HeaderMap<u16, Declarations>,
 }
 
 /// What one QCD or QCC segment gives beside the step sizes.
@@ -85,28 +87,28 @@ enum Declaration {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Declarations {
     default: Option<Declaration>,
-    components: BTreeMap<u16, Declaration>,
+    components: HeaderMap<u16, Declaration>,
 }
 
 impl Declarations {
-    fn new(header: &Part2Header) -> Self {
+    fn new(header: &Part2Header) -> Result<Self> {
         let mut declarations = Self::default();
         for segment in &header.segments {
             if let Part2SegmentContent::Quantisation { component, values } = &segment.content {
                 let declaration = match values.style {
                     Part2QuantisationStyle::TrellisDerived
                     | Part2QuantisationStyle::TrellisExpounded => Declaration::Trellis,
-                    _ => Declaration::Scalar(values.deadzones.clone()),
+                    _ => Declaration::Scalar(values.deadzones.iter().copied().collect_header()?),
                 };
                 match component {
                     Some(index) => {
-                        declarations.components.insert(*index, declaration);
+                        declarations.components.set(*index, declaration)?;
                     }
                     None => declarations.default = Some(declaration),
                 }
             }
         }
-        declarations
+        Ok(declarations)
     }
 
     fn get(&self, component: u16) -> Option<&Declaration> {
@@ -132,16 +134,21 @@ impl Declarations {
 impl Quantisers {
     /// The quantisers of `signalling`, or `None` when all of them are that of
     /// Part 1, which an adjustment of zero leaves (C.1).
-    pub(crate) fn resolve(signalling: &Part2Signalling) -> Option<Self> {
-        let main = Declarations::new(&signalling.main);
-        let tiles = signalling
-            .tile_parts
-            .iter()
-            .filter_map(|header| Some((header.tile_index?, Declarations::new(header))))
-            .filter(|(_, declarations)| !declarations.is_empty())
-            .collect::<BTreeMap<_, _>>();
-        (main.extends() || tiles.values().any(Declarations::extends))
-            .then_some(Self { main, tiles })
+    pub(crate) fn resolve(signalling: &Part2Signalling) -> Result<Option<Self>> {
+        let main = Declarations::new(&signalling.main)?;
+        let mut tiles = HeaderMap::default();
+        for header in &signalling.tile_parts {
+            if let Some(tile) = header.tile_index {
+                let declarations = Declarations::new(header)?;
+                if !declarations.is_empty() {
+                    tiles.set(tile, declarations)?;
+                }
+            }
+        }
+        Ok(
+            (main.extends() || tiles.values().any(Declarations::extends))
+                .then_some(Self { main, tiles }),
+        )
     }
 
     /// The quantiser of sub-band `band`, in the order of QCD, for codestream

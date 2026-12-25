@@ -10,8 +10,7 @@
 //! The readings chosen where Annex K misprints an equation or is silent are
 //! recorded in `docs/part2-point-transforms.md`.
 
-use alloc::collections::BTreeMap;
-use alloc::vec;
+use crate::{HeaderItems, HeaderMap, filled};
 
 use super::segments::{NLT, Part2ComponentDepth, Part2NonLinearity, Part2SegmentContent};
 use super::{Part2Header, Part2Signalling};
@@ -43,7 +42,7 @@ pub(crate) struct PointTransforms {
     /// (K.1.3).
     image_siz: SizMarker,
     main: Definitions,
-    tiles: BTreeMap<u16, Definitions>,
+    tiles: HeaderMap<u16, Definitions>,
 }
 
 /// One NLT marker segment.
@@ -58,11 +57,11 @@ struct Definition {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Definitions {
     all: Option<Definition>,
-    components: BTreeMap<u16, Definition>,
+    components: HeaderMap<u16, Definition>,
 }
 
 impl Definitions {
-    fn new(header: &Part2Header) -> Self {
+    fn new(header: &Part2Header) -> Result<Self> {
         let mut definitions = Self::default();
         for segment in &header.segments {
             let Part2SegmentContent::NonLinearity {
@@ -76,16 +75,29 @@ impl Definitions {
             let definition = Definition {
                 offset: segment.offset,
                 depth: *depth,
-                transform: transform.clone(),
+                transform: match transform {
+                    Part2NonLinearity::LookUpTable {
+                        minimum,
+                        maximum,
+                        precision,
+                        values,
+                    } => Part2NonLinearity::LookUpTable {
+                        minimum: *minimum,
+                        maximum: *maximum,
+                        precision: *precision,
+                        values: values.iter().copied().collect_header()?,
+                    },
+                    other => other.clone(),
+                },
             };
             match component {
                 Some(index) => {
-                    definitions.components.insert(*index, definition);
+                    definitions.components.set(*index, definition)?;
                 }
                 None => definitions.all = Some(definition),
             }
         }
-        definitions
+        Ok(definitions)
     }
 
     fn get(&self, component: u16) -> Option<&Definition> {
@@ -121,18 +133,22 @@ impl PointTransforms {
         reconstructed: &SizMarker,
         tiles: usize,
     ) -> Result<Option<Self>> {
-        let main = Definitions::new(&signalling.main);
-        let own = signalling
-            .tile_parts
-            .iter()
-            .filter(|header| header.tile_part_index == 0)
-            .filter_map(|header| Some((header.tile_index?, Definitions::new(header))))
-            .filter(|(_, definitions)| !definitions.is_empty())
-            .collect::<BTreeMap<_, _>>();
+        let main = Definitions::new(&signalling.main)?;
+        let mut own = HeaderMap::default();
+        for header in &signalling.tile_parts {
+            if let Some(tile) = header.tile_index
+                && header.tile_part_index == 0
+            {
+                let definitions = Definitions::new(header)?;
+                if !definitions.is_empty() {
+                    own.set(tile, definitions)?;
+                }
+            }
+        }
         if !main.transforms() && !own.values().any(Definitions::transforms) {
             return Ok(None);
         }
-        let mut image_siz = reconstructed.clone();
+        let mut image_siz = reconstructed.try_copy()?;
         for (component, depth) in image_siz
             .components
             .iter_mut()
@@ -142,7 +158,7 @@ impl PointTransforms {
             component.signed = depth.signed;
         }
         // The tiles that replace the main header's segment for a component.
-        let mut replaced = vec![0_usize; reconstructed.components.len()];
+        let mut replaced = filled(reconstructed.components.len(), 0_usize)?;
         for definitions in own.values() {
             let mut check = |index: u16| -> Result<()> {
                 let at = usize::from(index);
@@ -162,8 +178,8 @@ impl PointTransforms {
             } else {
                 definitions
                     .components
-                    .keys()
-                    .copied()
+                    .entries()
+                    .map(|(&component, _)| component)
                     .try_for_each(&mut check)?;
             }
         }
@@ -179,7 +195,7 @@ impl PointTransforms {
             }
         }
         Ok(Some(Self {
-            reconstructed: reconstructed.clone(),
+            reconstructed: reconstructed.try_copy()?,
             image_siz,
             main,
             tiles: own,

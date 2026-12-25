@@ -92,24 +92,61 @@ fn tile_scopes(c: &Codestream) -> Result<Vec<Codestream>> {
         .iter()
         .position(|m| m.marker == Marker::Sot)
         .ok_or(CodestreamError::SizeOverflow)?;
-    let mut base = Codestream {
-        kind: c.kind,
-        siz: c.siz.clone(),
-        coding_style: c.coding_style,
-        component_coding_styles: Vec::new(),
-        capability: c.capability.clone(),
-        profile: c.profile.clone(),
-        corresponding_profile: c.corresponding_profile.clone(),
-        tile_part_lengths: None,
-        markers: c.markers[..first].to_vec(),
-        tiles: Vec::new(),
-        progression: c.progression.clone(),
-    };
-    // Informational comments do not affect packet grammar; avoid multiplying
-    // an arbitrarily long main-header comment list by the tile count.
-    base.markers.retain(|m| m.marker != Marker::Com);
-    let mut scopes = alloc::vec![base; count];
-    let ranges = tile_part_header_marker_ranges(&c.markers);
+    // Filter comments once so a long list is neither kept nor scanned per tile.
+    let main = c.markers[..first]
+        .iter()
+        .filter(|m| m.marker != Marker::Com)
+        .copied()
+        .collect_header()?;
+    let mut scopes = header_vec(count)?;
+    for _ in 0..count {
+        scopes.push(Codestream {
+            kind: c.kind,
+            siz: c.siz.try_copy()?,
+            coding_style: c.coding_style,
+            component_coding_styles: Vec::new(),
+            capability: c
+                .capability
+                .as_ref()
+                .map(|cap| {
+                    Ok::<_, CodestreamError>(CapabilityMarker {
+                        pcaps: cap.pcaps.iter().copied().collect_header()?,
+                        parameters: cap.parameters.iter().copied().collect_header()?,
+                        ..*cap
+                    })
+                })
+                .transpose()?,
+            profile: c
+                .profile
+                .as_ref()
+                .map(|profile| {
+                    profile
+                        .words
+                        .iter()
+                        .copied()
+                        .collect_header()
+                        .map(|words| ProfileMarker { words })
+                })
+                .transpose()?,
+            corresponding_profile: c
+                .corresponding_profile
+                .as_ref()
+                .map(|profile| {
+                    profile
+                        .words
+                        .iter()
+                        .copied()
+                        .collect_header()
+                        .map(|words| CorrespondingProfileMarker { words })
+                })
+                .transpose()?,
+            tile_part_lengths: None,
+            markers: main.iter().copied().collect_header()?,
+            tiles: Vec::new(),
+            progression: c.progression.clone(),
+        });
+    }
+    let ranges = tile_part_header_marker_ranges(&c.markers)?;
     if ranges.len() != c.tiles.len() {
         return Err(CodestreamError::SizeOverflow);
     }
@@ -117,13 +154,12 @@ fn tile_scopes(c: &Codestream) -> Result<Vec<Codestream>> {
         let scope = scopes
             .get_mut(usize::from(part.tile_index))
             .ok_or(CodestreamError::SizeOverflow)?;
-        scope.tiles.push(*part);
-        scope.markers.extend(
-            c.markers[start..=end]
-                .iter()
-                .filter(|m| m.marker != Marker::Com)
-                .copied(),
-        );
+        scope.tiles.try_append_one(*part)?;
+        for marker in &c.markers[start..=end] {
+            if marker.marker != Marker::Com {
+                scope.markers.try_append_one(*marker)?;
+            }
+        }
     }
     Ok(scopes)
 }
@@ -174,6 +210,9 @@ fn walk(input: &[u8], c: &Codestream) -> Result<()> {
     let mut decline = None;
     for (scope, tile) in scopes.into_iter().zip(rects) {
         if let Err(e) = schedule(input, &scope, tile) {
+            if e.is_allocation_failure() {
+                return Err(e);
+            }
             decline.get_or_insert(e);
             continue;
         }

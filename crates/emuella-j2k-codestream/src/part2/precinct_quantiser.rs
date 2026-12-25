@@ -8,7 +8,7 @@
 //! so the storage follows the marker segments. The readings are recorded in
 //! `docs/part2-precinct-quantisation.md`.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use crate::{HeaderItems, HeaderMap};
 use alloc::vec::Vec;
 
 use super::decomposition::Decomposition;
@@ -51,10 +51,10 @@ pub(crate) struct PrecinctQuantiser {
 /// The QPD and QPC marker segments of a codestream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PrecinctQuantisers {
-    entries: BTreeMap<Key, PrecinctQuantiser>,
+    entries: HeaderMap<Key, PrecinctQuantiser>,
     /// The tiles and components with a QCD (`None`) or QCC segment of their
     /// own, which override QPD and QPC of the main header.
-    own: BTreeSet<(u16, Option<u16>)>,
+    own: HeaderMap<(u16, Option<u16>), ()>,
 }
 
 /// How one precinct of a sub-band is dequantised.
@@ -192,8 +192,8 @@ impl PrecinctQuantisers {
             siz,
         };
         let mut resolved = Self {
-            entries: BTreeMap::new(),
-            own: BTreeSet::new(),
+            entries: HeaderMap::default(),
+            own: HeaderMap::default(),
         };
         for header in headers(input, markers) {
             let (tile_part, segments) = header?;
@@ -209,7 +209,7 @@ impl PrecinctQuantisers {
                 )?;
                 match (content, tile) {
                     (Part2SegmentContent::Quantisation { component, .. }, Some(tile)) => {
-                        resolved.own.insert((tile, component));
+                        resolved.own.insert_once((tile, component), ())?;
                     }
                     (Part2SegmentContent::PrecinctQuantisation(precinct), _) => {
                         let key = (
@@ -227,7 +227,7 @@ impl PrecinctQuantisers {
                         };
                         // A.3.11 allows one for each precinct in a header, and
                         // does not say which of two headers' applies.
-                        if resolved.entries.insert(key, entry).is_some() {
+                        if !resolved.entries.insert_once(key, entry)? {
                             return Err(unsupported(
                                 Some(segment.offset),
                                 Some(segment.marker),
@@ -261,56 +261,68 @@ impl PrecinctQuantisers {
                 .find_map(|component| self.entries.get(&(tile, component, level, precinct)))
         };
         find(Some(tile)).or_else(|| {
-            let overridden =
-                self.own.contains(&(tile, Some(component))) || self.own.contains(&(tile, None));
+            let overridden = self.own.get(&(tile, Some(component))).is_some()
+                || self.own.get(&(tile, None)).is_some();
             (!overridden).then(|| find(None)).flatten()
         })
     }
 
     /// The highest precinct that the segments of each scope name on each
     /// level, for [`Unplaced::place`] to compare with tile-components.
-    pub(crate) fn unplaced(&self) -> Unplaced {
-        let mut highest = BTreeMap::new();
-        for (&(tile, component, level, precinct), entry) in &self.entries {
-            // Precincts ascend within a scope and level, so the last stays.
-            highest.insert(
-                (tile, component, level),
-                (u32::from(precinct), entry.marker, entry.offset),
-            );
-        }
-        Unplaced(highest)
+    pub(crate) fn unplaced(&self) -> Result<Unplaced> {
+        let mut highest = self
+            .entries
+            .entries()
+            .map(|(&(tile, component, level, precinct), entry)| {
+                (
+                    (tile, component, level),
+                    u32::from(precinct),
+                    Some((entry.marker, entry.offset)),
+                )
+            })
+            .collect_header()?;
+        // Keep the highest precinct for each scope and level. Sorting scopes
+        // also preserves the order in which outstanding errors are reported.
+        highest.sort_unstable_by_key(|&(key, precinct, _)| (key, core::cmp::Reverse(precinct)));
+        highest.dedup_by_key(|(key, _, _)| *key);
+        Ok(Unplaced {
+            remaining: highest.len(),
+            highest,
+        })
     }
 }
 
 /// The segments that no tile-component yet has a precinct for.
-pub(crate) struct Unplaced(BTreeMap<(Option<u16>, Option<u16>, u8), (u32, Marker, usize)>);
+pub(crate) struct Unplaced {
+    remaining: usize,
+    highest: Vec<((Option<u16>, Option<u16>, u8), u32, Option<(Marker, usize)>)>,
+}
 
 impl Unplaced {
     /// Strike the segments whose precincts `topology`, that of `component` in
     /// `tile`, has.
     pub(crate) fn place(&mut self, tile: u16, component: u16, topology: &Part1PrecinctTopology) {
-        if self.0.is_empty() {
+        if self.remaining == 0 {
             return;
         }
-        let Some(highest) = topology.resolutions.len().checked_sub(1) else {
-            return;
-        };
-        let highest = u8::try_from(highest).unwrap_or(u8::MAX);
         for tile in [Some(tile), None] {
             for component in [Some(component), None] {
-                let placed = self
-                    .0
-                    .range((tile, component, 0)..=(tile, component, highest))
-                    .filter(|((_, _, level), (precinct, ..))| {
-                        topology
+                let start = self
+                    .highest
+                    .partition_point(|(key, _, _)| *key < (tile, component, 0));
+                for &mut ((t, c, level), precinct, ref mut pending) in &mut self.highest[start..] {
+                    if (t, c) != (tile, component) {
+                        break;
+                    }
+                    if pending.is_some()
+                        && topology
                             .resolutions
-                            .get(usize::from(*level))
-                            .is_some_and(|resolution| *precinct < resolution.precinct_count)
-                    })
-                    .map(|(key, _)| *key)
-                    .collect::<Vec<_>>();
-                for key in placed {
-                    self.0.remove(&key);
+                            .get(usize::from(level))
+                            .is_some_and(|resolution| precinct < resolution.precinct_count)
+                    {
+                        *pending = None;
+                        self.remaining -= 1;
+                    }
                 }
             }
         }
@@ -319,8 +331,8 @@ impl Unplaced {
     /// Fail when a segment names a resolution level or precinct that no
     /// tile-component of its scope has.
     pub(crate) fn finish(self) -> Result<()> {
-        match self.0.into_values().next() {
-            Some((_, marker, offset)) => Err(invalid(
+        match self.highest.into_iter().find_map(|(_, _, pending)| pending) {
+            Some((marker, offset)) => Err(invalid(
                 Some(offset),
                 Some(marker),
                 "a QPD or QPC marker segment names a resolution level or precinct that no tile-component has",

@@ -5,7 +5,8 @@
 //! exception, a CBD segment that gives one depth for all components, is
 //! bounded by the 16384 components that Table A.30 allows.
 
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use crate::{HeaderItems, HeaderList, HeaderMap, append_header_bytes, filled, header_vec};
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use super::super::{
@@ -538,7 +539,7 @@ impl<'a> Fields<'a> {
                 .checked_mul(kind.size())
                 .ok_or(CodestreamError::SizeOverflow)?,
         )?;
-        Ok(kind.read(bytes))
+        kind.read(bytes)
     }
 
     fn depth(&mut self) -> Result<Part2ComponentDepth> {
@@ -566,9 +567,9 @@ impl<'a> Fields<'a> {
     fn indices(&mut self, count: usize, wide: bool) -> Result<Vec<u16>> {
         let bytes = self.take(if wide { count * 2 } else { count })?;
         let indices: Vec<u16> = if wide {
-            big_endian(bytes, u16::from_be_bytes)
+            big_endian(bytes, u16::from_be_bytes)?
         } else {
-            bytes.iter().copied().map(u16::from).collect()
+            bytes.iter().copied().map(u16::from).collect_header()?
         };
         self.require(indices.iter().all(|index| *index <= 16383), RESERVED)?;
         Ok(indices)
@@ -583,13 +584,13 @@ impl<'a> Fields<'a> {
     }
 }
 
-fn big_endian<const LEN: usize, T>(bytes: &[u8], read: impl Fn([u8; LEN]) -> T) -> Vec<T> {
+fn big_endian<const LEN: usize, T>(bytes: &[u8], read: impl Fn([u8; LEN]) -> T) -> Result<Vec<T>> {
     bytes
         .as_chunks::<LEN>()
         .0
         .iter()
         .map(|chunk| read(*chunk))
-        .collect()
+        .collect_header()
 }
 
 impl ElementType {
@@ -604,16 +605,16 @@ impl ElementType {
     }
 
     /// The whole elements that `bytes` holds.
-    fn read(self, bytes: &[u8]) -> Part2Elements {
-        match self {
-            Self::U8 => Part2Elements::U8(bytes.to_vec()),
-            Self::I8 => Part2Elements::I8(big_endian(bytes, i8::from_be_bytes)),
-            Self::I16 => Part2Elements::I16(big_endian(bytes, i16::from_be_bytes)),
-            Self::I32 => Part2Elements::I32(big_endian(bytes, i32::from_be_bytes)),
-            Self::F32 => Part2Elements::F32(big_endian(bytes, f32::from_be_bytes)),
-            Self::F64 => Part2Elements::F64(big_endian(bytes, f64::from_be_bytes)),
-            Self::F128 => Part2Elements::F128(big_endian(bytes, |chunk| chunk)),
-        }
+    fn read(self, bytes: &[u8]) -> Result<Part2Elements> {
+        Ok(match self {
+            Self::U8 => Part2Elements::U8(bytes.iter().copied().collect_header()?),
+            Self::I8 => Part2Elements::I8(big_endian(bytes, i8::from_be_bytes)?),
+            Self::I16 => Part2Elements::I16(big_endian(bytes, i16::from_be_bytes)?),
+            Self::I32 => Part2Elements::I32(big_endian(bytes, i32::from_be_bytes)?),
+            Self::F32 => Part2Elements::F32(big_endian(bytes, f32::from_be_bytes)?),
+            Self::F64 => Part2Elements::F64(big_endian(bytes, f64::from_be_bytes)?),
+            Self::F128 => Part2Elements::F128(big_endian(bytes, |chunk| chunk)?),
+        })
     }
 }
 
@@ -663,7 +664,9 @@ pub(super) fn parse(fields: &mut Fields<'_>, context: &Context<'_>) -> Result<Pa
         CBD => component_bit_depths(fields)?,
         MCO => {
             let count = usize::from(fields.u8()?);
-            Part2SegmentContent::ComponentTransformOrder(fields.take(count)?.to_vec())
+            Part2SegmentContent::ComponentTransformOrder(
+                fields.take(count)?.iter().copied().collect_header()?,
+            )
         }
         NLT => non_linearity(fields)?,
         QPD | QPC => precinct_quantisation(fields, context)?,
@@ -771,7 +774,11 @@ fn coding_style(
             "the single sample overlap field uses a reserved value",
         )?;
     }
-    let precincts = fields.take(precinct_count)?.to_vec();
+    let precincts = fields
+        .take(precinct_count)?
+        .iter()
+        .copied()
+        .collect_header()?;
     fields.require(
         matches!(decomposition, Part2Decomposition::Style(_))
             || precincts
@@ -816,7 +823,7 @@ fn progression_changes(
     context: &Context<'_>,
 ) -> Result<Part2SegmentContent> {
     let wide = context.component_count() >= 257;
-    let mut changes = Vec::with_capacity(fields.bytes.len() / if wide { 9 } else { 7 });
+    let mut changes = header_vec(fields.bytes.len() / if wide { 9 } else { 7 })?;
     fields.require(!fields.bytes.is_empty(), SHORT)?;
     while !fields.bytes.is_empty() {
         let first_level = fields.u8()?;
@@ -875,7 +882,7 @@ fn quantisation(fields: &mut Fields<'_>, context: &Context<'_>) -> Result<Part2Q
     };
     let mut deadzones = Vec::new();
     if style == Style::DeadzoneDerived {
-        deadzones.push(fields.u16()? as i16);
+        deadzones.try_append_one(fields.u16()? as i16)?;
     }
     let bytes = fields.rest();
     let size = match style {
@@ -892,15 +899,15 @@ fn quantisation(fields: &mut Fields<'_>, context: &Context<'_>) -> Result<Part2Q
         "the quantisation values do not match their style",
     )?;
     let steps = match size {
-        1 => bytes.iter().copied().map(u16::from).collect(),
-        2 => big_endian(bytes, u16::from_be_bytes),
+        1 => bytes.iter().copied().map(u16::from).collect_header()?,
+        2 => big_endian(bytes, u16::from_be_bytes)?,
         _ => {
             deadzones = big_endian(bytes, |[high, low, _, _]: [u8; 4]| {
                 i16::from_be_bytes([high, low])
-            });
+            })?;
             big_endian(bytes, |[_, _, high, low]: [u8; 4]| {
                 u16::from_be_bytes([high, low])
-            })
+            })?
         }
     };
     Ok(Part2Quantisation {
@@ -986,11 +993,11 @@ fn visual_masking(fields: &mut Fields<'_>) -> Result<Part2SegmentContent> {
 /// `count` two-bit elements, the first in the most significant bits.
 fn two_bit_string(fields: &mut Fields<'_>, count: u8) -> Result<Vec<u8>> {
     let bytes = fields.take(usize::from(count).div_ceil(4))?;
-    Ok(bytes
+    bytes
         .iter()
         .flat_map(|byte| [byte >> 6, byte >> 4 & 3, byte >> 2 & 3, byte & 3])
         .take(usize::from(count))
-        .collect())
+        .collect_header()
 }
 
 fn downsampling_style(fields: &mut Fields<'_>) -> Result<Part2SegmentContent> {
@@ -1066,7 +1073,7 @@ fn kernel(fields: &mut Fields<'_>, context: &Context<'_>) -> Result<Part2Segment
         .then(|| fields.elements(kind, 1))
         .transpose()?;
     let count = usize::from(fields.u8()?);
-    let mut steps = Vec::with_capacity(count);
+    let mut steps = header_vec(count)?;
     let mut residues = Vec::new();
     let mut coefficients = Vec::new();
     for _ in 0..count {
@@ -1078,10 +1085,13 @@ fn kernel(fields: &mut Fields<'_>, context: &Context<'_>) -> Result<Part2Segment
         let mut exponent = 0;
         if reversible {
             exponent = fields.u8()?;
-            residues.extend_from_slice(fields.take(kind.size())?);
+            append_header_bytes(&mut residues, fields.take(kind.size())?)?;
         }
         let step_coefficients = fields.u8()?;
-        coefficients.extend_from_slice(fields.take(usize::from(step_coefficients) * kind.size())?);
+        append_header_bytes(
+            &mut coefficients,
+            fields.take(usize::from(step_coefficients) * kind.size())?,
+        )?;
         steps.push(Part2AtkStep {
             offset,
             exponent,
@@ -1096,8 +1106,8 @@ fn kernel(fields: &mut Fields<'_>, context: &Context<'_>) -> Result<Part2Segment
         starts_odd: field & 0x2000 != 0,
         scale,
         steps,
-        residues: kind.read(&residues),
-        coefficients: kind.read(&coefficients),
+        residues: kind.read(&residues)?,
+        coefficients: kind.read(&coefficients)?,
     }))
 }
 
@@ -1106,13 +1116,13 @@ fn component_bit_depths(fields: &mut Fields<'_>) -> Result<Part2SegmentContent> 
     let count = usize::from(field & 0x7fff);
     fields.require((1..=16384).contains(&count), RESERVED)?;
     let depths = if field & 0x8000 != 0 {
-        alloc::vec![fields.depth()?; count]
+        filled(count, fields.depth()?)?
     } else {
         fields.require(
             fields.bytes.len() == count,
             "CBD holds another number of depths",
         )?;
-        (0..count).map(|_| fields.depth()).collect::<Result<_>>()?
+        (0..count).map(|_| fields.depth()).try_collect_header()?
     };
     Ok(Part2SegmentContent::ComponentBitDepths(depths))
 }
@@ -1145,11 +1155,16 @@ fn non_linearity(fields: &mut Fields<'_>) -> Result<Part2SegmentContent> {
             )?;
             let count = usize::from(last_point) + 1;
             let values: Vec<u32> = match precision {
-                ..=8 => fields.take(count)?.iter().copied().map(u32::from).collect(),
+                ..=8 => fields
+                    .take(count)?
+                    .iter()
+                    .copied()
+                    .map(u32::from)
+                    .collect_header()?,
                 9..=16 => big_endian(fields.take(count * 2)?, |bytes| {
                     u32::from(u16::from_be_bytes(bytes))
-                }),
-                _ => big_endian(fields.take(count * 4)?, u32::from_be_bytes),
+                })?,
+                _ => big_endian(fields.take(count * 4)?, u32::from_be_bytes)?,
             };
             fields.require(
                 values
@@ -1226,7 +1241,7 @@ impl Series {
         )?;
         self.next += 1;
         self.offset = fields.offset;
-        self.bytes.extend_from_slice(fields.rest());
+        append_header_bytes(&mut self.bytes, fields.rest())?;
         Ok(())
     }
 }
@@ -1234,7 +1249,7 @@ impl Series {
 /// Add an MCT marker segment, and return the array that it completes.
 pub(super) fn transform_array(
     fields: &mut Fields<'_>,
-    series: &mut BTreeMap<u16, Series>,
+    series: &mut HeaderMap<u16, Series>,
 ) -> Result<Option<Part2SegmentContent>> {
     let position = fields.u16()?;
     let field = fields.u16()?;
@@ -1266,44 +1281,42 @@ pub(super) fn transform_array(
     Ok(Some(Part2SegmentContent::TransformArray {
         index,
         kind,
-        elements: element.read(&bytes),
+        elements: element.read(&bytes)?,
     }))
 }
 
 /// The series that a segment belongs to, which `last` starts.
-fn member<'a, Key: Ord>(
+fn member<'a, Key: Ord + Copy>(
     fields: &Fields<'_>,
-    series: &'a mut BTreeMap<Key, Series>,
+    series: &'a mut HeaderMap<Key, Series>,
     key: Key,
     last: Option<u16>,
     field: u16,
     collections: u16,
 ) -> Result<&'a mut Series> {
-    use alloc::collections::btree_map::Entry;
-
-    match (series.entry(key), last) {
-        (Entry::Occupied(entry), None) => Ok(entry.into_mut()),
-        (Entry::Vacant(entry), Some(last)) => Ok(entry.insert(Series {
-            offset: fields.offset,
-            field,
-            last,
-            next: 0,
-            collections,
-            bytes: Vec::new(),
-        })),
-        (Entry::Occupied(_), Some(_)) => {
-            Err(fields.invalid("a header defines the same index twice"))
-        }
-        (Entry::Vacant(_), None) => {
-            Err(fields.invalid("a series of marker segments starts after its first member"))
-        }
+    if let Some(last) = last {
+        let added = series.insert_once(
+            key,
+            Series {
+                offset: fields.offset,
+                field,
+                last,
+                next: 0,
+                collections,
+                bytes: Vec::new(),
+            },
+        )?;
+        fields.require(added, "a header defines the same index twice")?;
     }
+    series
+        .get_mut(&key)
+        .ok_or_else(|| fields.invalid("a series of marker segments starts after its first member"))
 }
 
 /// Add an MCC marker segment, and return the collections that it completes.
 pub(super) fn component_collections(
     fields: &mut Fields<'_>,
-    series: &mut BTreeMap<u8, Series>,
+    series: &mut HeaderMap<u8, Series>,
 ) -> Result<Option<Part2SegmentContent>> {
     let position = fields.u16()?;
     let index = fields.u8()?;
@@ -1317,18 +1330,17 @@ pub(super) fn component_collections(
     }
     let bytes = core::mem::take(&mut member.bytes);
     let mut fields = Fields::new(fields.marker, fields.offset, &bytes);
-    let mut outputs = BTreeSet::new();
+    let mut outputs = HeaderMap::default();
     let mut collections = Vec::new();
     for _ in 0..member.collections {
         let collection = component_collection(&mut fields)?;
-        fields.require(
-            collection
-                .outputs
-                .iter()
-                .all(|output| outputs.insert(*output)),
-            "an MCC marker segment creates one intermediate component twice",
-        )?;
-        collections.push(collection);
+        for output in &collection.outputs {
+            fields.require(
+                outputs.insert_once(*output, ())?,
+                "an MCC marker segment creates one intermediate component twice",
+            )?;
+        }
+        collections.try_append_one(collection)?;
     }
     fields.finish()?;
     Ok(Some(Part2SegmentContent::ComponentCollections {
@@ -1431,10 +1443,12 @@ pub(super) fn precinct_lengths(
             run.is_none(),
             "only the first RLT marker segment may describe the others",
         )?;
-        let descriptors = big_endian(bytes, u16::from_be_bytes);
+        let descriptors = big_endian(bytes, u16::from_be_bytes)?;
         *run = Some(LengthRun {
             next,
-            described: Some(descriptors.iter().copied().collect()),
+            described: Some(VecDeque::from(
+                descriptors.iter().copied().collect_header()?,
+            )),
             total: kind,
             bytes: 0,
         });
@@ -1444,9 +1458,9 @@ pub(super) fn precinct_lengths(
         });
     }
     let lengths: Vec<u32> = if wide {
-        big_endian(bytes, u32::from_be_bytes)
+        big_endian(bytes, u32::from_be_bytes)?
     } else {
-        big_endian(bytes, |bytes| u32::from(u16::from_be_bytes(bytes)))
+        big_endian(bytes, |bytes| u32::from(u16::from_be_bytes(bytes)))?
     };
     let run = run.get_or_insert(LengthRun {
         next,
@@ -1661,13 +1675,13 @@ pub(super) fn check_references(
     };
     let wavelet = |reference| match reference {
         Part2WaveletReference::Kernel(index) => {
-            defined(&|definitions| definitions.kernels.contains(&index))
+            defined(&|definitions| definitions.kernels.get(&index).is_some())
         }
         _ => Ok(()),
     };
     let array = |index: Option<u8>, kind| {
         index.map_or(Ok(()), |index| {
-            defined(&|definitions| definitions.arrays.contains(&array_key(index, kind)))
+            defined(&|definitions| definitions.arrays.get(&array_key(index, kind)).is_some())
         })
     };
     let component = |component: Option<u16>, count: usize| {
@@ -1682,9 +1696,9 @@ pub(super) fn check_references(
             if let Part2Decomposition::Style(index) = style.decomposition {
                 defined(&|definitions| {
                     if header.tile_index.is_some() {
-                        definitions.decompositions.contains(&index)
+                        definitions.decompositions.get(&index).is_some()
                     } else {
-                        definitions.downsamplings.contains(&index)
+                        definitions.downsamplings.get(&index).is_some()
                     }
                 })?;
             }
@@ -1727,9 +1741,11 @@ pub(super) fn check_references(
                 }
             })
         }
-        Part2SegmentContent::ComponentTransformOrder(stages) => stages
-            .iter()
-            .try_for_each(|index| defined(&|definitions| definitions.collections.contains(index))),
+        Part2SegmentContent::ComponentTransformOrder(stages) => {
+            stages.iter().try_for_each(|index| {
+                defined(&|definitions| definitions.collections.get(index).is_some())
+            })
+        }
         _ => Ok(()),
     }
 }

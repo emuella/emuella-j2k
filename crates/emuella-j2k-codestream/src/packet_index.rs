@@ -863,7 +863,7 @@ impl PacketByteSource for WalkedPayload<'_> {
 pub struct GeneralPart1Tiles<'a> {
     source: &'a dyn source::CodestreamSource,
     scope: CodestreamPacketScope<'a>,
-    spans: &'a BTreeMap<u16, Vec<SourcePayloadSpan>>,
+    spans: &'a HeaderMap<u16, Vec<SourcePayloadSpan>>,
     rects: Vec<TileRect>,
     /// The codestream applies the component transform of ISO/IEC 15444-2.
     array_transform: bool,

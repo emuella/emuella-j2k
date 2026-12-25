@@ -13282,26 +13282,26 @@ fn part1_source_inspection(
         },
         ComponentLayout::Planar,
     )?;
-    let components = inspected
-        .components
-        .into_iter()
-        .map(|component| {
-            Ok(ComponentInfo {
-                source_component: Some(component.component_index),
-                width: component.width,
-                height: component.height,
-                x_origin: component.x_origin,
-                y_origin: component.y_origin,
-                horizontal_separation: component.horizontal_separation,
-                vertical_separation: component.vertical_separation,
-                sample_format: SampleFormat::with_byte_order(
-                    component.bits_per_sample,
-                    component.signed,
-                    (component.bits_per_sample > 8).then_some(SampleEndian::Little),
-                )?,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut components = Vec::new();
+    components
+        .try_reserve_exact(inspected.components.len())
+        .map_err(|_| allocation_failed())?;
+    for component in inspected.components {
+        components.push(ComponentInfo {
+            source_component: Some(component.component_index),
+            width: component.width,
+            height: component.height,
+            x_origin: component.x_origin,
+            y_origin: component.y_origin,
+            horizontal_separation: component.horizontal_separation,
+            vertical_separation: component.vertical_separation,
+            sample_format: SampleFormat::with_byte_order(
+                component.bits_per_sample,
+                component.signed,
+                (component.bits_per_sample > 8).then_some(SampleEndian::Little),
+            )?,
+        });
+    }
     Ok(Part1SourceInspection { image, components })
 }
 

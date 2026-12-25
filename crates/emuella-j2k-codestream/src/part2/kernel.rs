@@ -12,7 +12,7 @@
 //! The readings chosen where Annex G leaves a choice are recorded in
 //! `docs/part2-symmetric-kernels.md`.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use crate::{HeaderItems, HeaderMap};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -580,13 +580,13 @@ pub(crate) fn declared(rsiz: u16) -> bool {
 /// place of the index of an ATK marker segment in its field at `field`, or
 /// `None` when that field holds no index. [`Kernels::apply`] gives the
 /// transform that the kernel stands for.
-pub(crate) fn with_part1_transform(segment: &[u8], field: usize) -> Option<Vec<u8>> {
-    if *segment.get(field)? < 2 {
-        return None;
+pub(crate) fn with_part1_transform(segment: &[u8], field: usize) -> Result<Option<Vec<u8>>> {
+    if segment.get(field).is_none_or(|index| *index < 2) {
+        return Ok(None);
     }
-    let mut segment = segment.to_vec();
+    let mut segment = segment.iter().copied().collect_header()?;
     segment[field] = 1;
-    Some(segment)
+    Ok(Some(segment))
 }
 
 /// The kernels that a codestream's coding styles name.
@@ -594,22 +594,22 @@ pub(crate) fn with_part1_transform(segment: &[u8], field: usize) -> Option<Vec<u
 pub(crate) struct Kernels {
     main: Header,
     /// How many components have each index by the main header.
-    counts: BTreeMap<u8, usize>,
+    counts: HeaderMap<u8, usize>,
     components: usize,
-    tiles: BTreeMap<u16, Header>,
+    tiles: HeaderMap<u16, Header>,
 }
 
 /// The kernels that one header defines and names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Header {
     /// By index. One that no tile-component uses may be faulty.
-    definitions: BTreeMap<u8, Result<Arc<Kernel>>>,
+    definitions: HeaderMap<u8, Result<Arc<Kernel>>>,
     /// The transformation fields of COD and of COC.
     default: Option<u8>,
-    components: BTreeMap<u16, u8>,
+    components: HeaderMap<u16, u8>,
     /// Whether QCD, and QCC for a component, give exponents alone, as a
     /// reversible transform needs.
-    unquantised: BTreeMap<Option<u16>, bool>,
+    unquantised: HeaderMap<Option<u16>, bool>,
 }
 
 impl Header {
@@ -636,7 +636,7 @@ impl Header {
                 if let Part2SegmentContent::Kernel(kernel) = segments::parse(&mut fields, &context)?
                 {
                     let resolved = Kernel::new(&kernel, segment.offset).map(Arc::new);
-                    header.definitions.insert(kernel.index, resolved);
+                    header.definitions.set(kernel.index, resolved)?;
                 }
             } else if matches!(segment.marker, Marker::Qcd | Marker::Qcc) {
                 let (component, style) = match (segment.marker, siz.component_count()) {
@@ -648,12 +648,12 @@ impl Header {
                     ),
                 };
                 let unquantised = style.is_some_and(|style| style & 0x1f == 0);
-                header.unquantised.insert(component, unquantised);
+                header.unquantised.set(component, unquantised)?;
             } else if let Some((component, index)) = coding_field(siz, segment, payload, 4)? {
                 *named |= index >= 2;
                 match component {
                     Some(component) => {
-                        header.components.insert(component, index);
+                        header.components.set(component, index)?;
                     }
                     None => header.default = Some(index),
                 }
@@ -687,7 +687,7 @@ impl Kernels {
             .filter(|segment| segment.marker == Marker::Sot);
         let mut named = false;
         let main = Header::new(input, siz, headers.next().unwrap_or(&[]), &mut named)?;
-        let mut tiles = BTreeMap::new();
+        let mut tiles = HeaderMap::default();
         for (sot, markers) in starts.zip(headers) {
             let header = Header::new(input, siz, markers, &mut named)?;
             // Only the first tile-part header of a tile may hold any.
@@ -696,19 +696,19 @@ impl Kernels {
                     .get(sot.data_offset..)
                     .and_then(<[u8]>::first_chunk)
                     .ok_or(CodestreamError::SizeOverflow)?;
-                tiles.insert(u16::from_be_bytes(*tile), header);
+                tiles.set(u16::from_be_bytes(*tile), header)?;
             }
         }
         if !named {
             return Ok(None);
         }
         let components = usize::from(siz.component_count());
-        let mut counts = BTreeMap::new();
+        let mut counts = HeaderMap::default();
         for index in main.components.values() {
-            *counts.entry(*index).or_insert(0) += 1;
+            *counts.get_or_default(*index)? += 1;
         }
         if let Some(default) = main.default {
-            *counts.entry(default).or_insert(0) += components - main.components.len();
+            *counts.get_or_default(default)? += components - main.components.len();
         }
         Ok(Some(Self {
             main,
@@ -724,31 +724,32 @@ impl Kernels {
     pub(crate) fn check_tile(&self, tile: u16) -> Result<()> {
         let own = self.tiles.get(&tile);
         let styled = own.map(|own| &own.components);
-        let mut used = styled
-            .into_iter()
-            .flat_map(BTreeMap::values)
-            .copied()
-            .collect::<BTreeSet<_>>();
-        let inherits = styled.map_or(0, BTreeMap::len) < self.components;
+        // Kernel identifiers are bytes. Fixed scratch here is independent
+        // of the component count and keeps errors in ascending index order.
+        let mut used = [false; 256];
+        for index in styled.into_iter().flat_map(HeaderMap::values) {
+            used[usize::from(*index)] = true;
+        }
+        let inherits = styled.map_or(0, HeaderMap::len) < self.components;
         if let Some(default) = own.and_then(|own| own.default) {
-            used.extend(inherits.then_some(default));
+            used[usize::from(default)] |= inherits;
         } else if inherits {
-            let mut counts = self.counts.clone();
-            for component in styled.into_iter().flat_map(BTreeMap::keys) {
-                let index = self.main.index(Some(*component));
-                if let Some(count) = index.and_then(|index| counts.get_mut(&index)) {
-                    *count -= 1;
+            let mut replaced = [0_usize; 256];
+            for (component, _) in styled.into_iter().flat_map(HeaderMap::entries) {
+                if let Some(index) = self.main.index(Some(*component)) {
+                    replaced[usize::from(index)] += 1;
                 }
             }
-            used.extend(
-                counts
-                    .iter()
-                    .filter(|(_, count)| **count > 0)
-                    .map(|(index, _)| *index),
-            );
+            for (&index, &count) in self.counts.entries() {
+                used[usize::from(index)] |= count > replaced[usize::from(index)];
+            }
         }
-        used.into_iter()
-            .try_for_each(|index| self.definition(own, index).map(drop))
+        for (index, needed) in (0_u8..=u8::MAX).zip(used) {
+            if needed {
+                self.definition(own, index)?;
+            }
+        }
+        Ok(())
     }
 
     /// The kernel that `index` names in the tile whose first header is `own`,

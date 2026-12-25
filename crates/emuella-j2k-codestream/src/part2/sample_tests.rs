@@ -479,7 +479,7 @@ fn the_segment_of_the_step_gives_the_adjustment() {
     let expected = [[nz(24), nz(-32)], [nz(-24), nz(-32)], [0, nz(12)]];
 
     let signalling = parse_part2_signalling(&input).unwrap().unwrap();
-    let quantisers = Quantisers::resolve(&signalling).unwrap();
+    let quantisers = Quantisers::resolve(&signalling).unwrap().unwrap();
     let decoded = decode(&input);
     for (component, tiles) in expected.iter().enumerate() {
         for (tile, deadzone) in tiles.iter().enumerate() {
@@ -505,7 +505,7 @@ fn adjustments_of_zero_change_nothing() {
     spec.deadzones = vec![0; 7];
     let input = encode(&spec, &source);
     let signalling = parse_part2_signalling(&input).unwrap().unwrap();
-    assert_eq!(Quantisers::resolve(&signalling), None);
+    assert_eq!(Quantisers::resolve(&signalling).unwrap(), None);
     assert_eq!(decode(&input), expected);
 }
 

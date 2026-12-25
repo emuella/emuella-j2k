@@ -12,7 +12,7 @@
 //! the plane of the tile-component. The readings chosen where Annex F leaves
 //! a choice are recorded in `docs/part2-arbitrary-decomposition.md`.
 
-use alloc::collections::BTreeMap;
+use crate::{HeaderItems, HeaderList, HeaderMap};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -567,11 +567,13 @@ impl LevelWalk<'_, '_> {
 /// The decompositions that a codestream's coding styles name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Decompositions {
-    downsamplings: BTreeMap<u8, Vec<u8>>,
+    downsamplings: HeaderMap<u8, Vec<u8>>,
     main_default: MainLevels,
-    main_components: BTreeMap<u16, MainLevels>,
-    main_sub_levels: BTreeMap<u8, Arc<SubLevels>>,
-    tiles: BTreeMap<u16, TileStyles>,
+    main_components: HeaderMap<u16, MainLevels>,
+    main_sub_levels: HeaderMap<u8, usize>,
+    // Styles can share a definition without allocating a pointer per definition.
+    sub_levels: Vec<SubLevels>,
+    tiles: HeaderMap<u16, TileStyles>,
 }
 
 /// The decomposition of a main-header COD or COC: this many joint levels, or
@@ -586,8 +588,8 @@ enum MainLevels {
 /// that of Part 1, whatever the main header holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct TileStyles {
-    default: Option<Option<Arc<SubLevels>>>,
-    components: BTreeMap<u16, Option<Arc<SubLevels>>>,
+    default: Option<Option<usize>>,
+    components: HeaderMap<u16, Option<usize>>,
 }
 
 /// Whether `rsiz` lets COD and COC name a DFS or ADS marker segment.
@@ -602,19 +604,26 @@ pub(crate) fn declared(rsiz: u16) -> bool {
 /// precinct sizes that follow the four fields after it, when bit 0 of the
 /// style at `style` says that there are any, and zero otherwise.
 /// [`Decompositions`] knows the true one.
-pub(crate) fn with_level_count(segment: &[u8], style: usize, field: usize) -> Option<Vec<u8>> {
-    if *segment.get(field)? <= 0x80 {
-        return None;
+pub(crate) fn with_level_count(
+    segment: &[u8],
+    style: usize,
+    field: usize,
+) -> Result<Option<Vec<u8>>> {
+    let (Some(&index), Some(&flags)) = (segment.get(field), segment.get(style)) else {
+        return Ok(None);
+    };
+    if index <= 0x80 {
+        return Ok(None);
     }
-    let sized = *segment.get(style)? & 1 != 0;
+    let sized = flags & 1 != 0;
     let sizes = segment.len().saturating_sub(field + 5);
-    let mut segment = segment.to_vec();
+    let mut segment = segment.iter().copied().collect_header()?;
     segment[field] = if sized {
         u8::try_from(sizes.saturating_sub(1)).unwrap_or(u8::MAX)
     } else {
         0
     };
-    Some(segment)
+    Ok(Some(segment))
 }
 
 impl Decompositions {
@@ -650,11 +659,12 @@ impl Decompositions {
             .unwrap_or(markers.len());
         let (main, mut rest) = markers.split_at(main_end);
         let mut resolved = Self {
-            downsamplings: BTreeMap::new(),
+            downsamplings: HeaderMap::default(),
             main_default: MainLevels::Dyadic(0),
-            main_components: BTreeMap::new(),
-            main_sub_levels: BTreeMap::new(),
-            tiles: BTreeMap::new(),
+            main_components: HeaderMap::default(),
+            main_sub_levels: HeaderMap::default(),
+            sub_levels: Vec::new(),
+            tiles: HeaderMap::default(),
         };
         for segment in main {
             let content = match segment.marker {
@@ -666,7 +676,7 @@ impl Decompositions {
             };
             match content {
                 Part2SegmentContent::DownsamplingStyle { index, sub_levels } => {
-                    resolved.downsamplings.insert(index, sub_levels);
+                    resolved.downsamplings.set(index, sub_levels)?;
                 }
                 Part2SegmentContent::DecompositionStyle {
                     index,
@@ -675,7 +685,10 @@ impl Decompositions {
                 } => {
                     resolved
                         .main_sub_levels
-                        .insert(index, Arc::new(SubLevels { depths, splits }));
+                        .set(index, resolved.sub_levels.len())?;
+                    resolved
+                        .sub_levels
+                        .try_append_one(SubLevels { depths, splits })?;
                 }
                 _ => {}
             }
@@ -694,7 +707,7 @@ impl Decompositions {
             };
             match component {
                 Some(component) => {
-                    resolved.main_components.insert(component, levels);
+                    resolved.main_components.set(component, levels)?;
                 }
                 None => resolved.main_default = levels,
             }
@@ -713,7 +726,7 @@ impl Decompositions {
                 [high, low, ..] => u16::from_be_bytes([*high, *low]),
                 _ => return Err(CodestreamError::SizeOverflow),
             };
-            let mut defined = BTreeMap::new();
+            let mut defined = HeaderMap::default();
             for segment in header.iter().filter(|segment| segment.marker == ADS) {
                 if let Part2SegmentContent::DecompositionStyle {
                     index,
@@ -723,7 +736,10 @@ impl Decompositions {
                     &mut Fields::new(ADS, segment.offset, payload(segment)?),
                     &context,
                 )? {
-                    defined.insert(index, Arc::new(SubLevels { depths, splits }));
+                    defined.set(index, resolved.sub_levels.len())?;
+                    resolved
+                        .sub_levels
+                        .try_append_one(SubLevels { depths, splits })?;
                 }
             }
             for segment in header {
@@ -738,14 +754,14 @@ impl Decompositions {
                         .get(&index)
                         .or(resolved.main_sub_levels.get(&index))
                         .ok_or_else(|| undefined(segment))?;
-                    Some(Arc::clone(sub_levels))
+                    Some(*sub_levels)
                 } else {
                     None
                 };
-                let styles = resolved.tiles.entry(tile).or_default();
+                let styles = resolved.tiles.get_or_default(tile)?;
                 match component {
                     Some(component) => {
-                        styles.components.insert(component, style);
+                        styles.components.set(component, style)?;
                     }
                     None => styles.default = Some(style),
                 }
@@ -811,7 +827,7 @@ impl Decompositions {
             Some(None) => None,
             Some(Some(sub_levels)) => Some(Structure {
                 levels: self.main_levels(component),
-                sub_levels: Some(sub_levels),
+                sub_levels: Some(&self.sub_levels[*sub_levels]),
             }),
             None => self.main_structure(component),
         }
@@ -976,7 +992,7 @@ impl<'a> Counter<'a> {
 pub(crate) struct TileDecompositions<'a> {
     decompositions: Option<&'a Decompositions>,
     tile: u16,
-    built: BTreeMap<Structure<'a>, Arc<Decomposition>>,
+    built: HeaderMap<Structure<'a>, Arc<Decomposition>>,
 }
 
 impl<'a> TileDecompositions<'a> {
@@ -984,7 +1000,7 @@ impl<'a> TileDecompositions<'a> {
         Self {
             decompositions,
             tile,
-            built: BTreeMap::new(),
+            built: HeaderMap::default(),
         }
     }
 
@@ -1000,7 +1016,7 @@ impl<'a> TileDecompositions<'a> {
             return Ok(Some(Arc::clone(built)));
         }
         let built = Arc::new(structure.build()?);
-        self.built.insert(structure, Arc::clone(&built));
+        self.built.set(structure, Arc::clone(&built))?;
         Ok(Some(built))
     }
 

@@ -109,14 +109,17 @@ reason for the failure.
 
 The codec checks the allocations that hold a decoded picture: its samples and
 coefficients, the state of its precincts and code-blocks, and the coded data,
-headers and contents of boxes that it copies. The
+headers and contents of boxes that it copies. When reading a codestream from a
+slice or a positioned source it also checks storage for marker segments and
+their payloads, the lists of tiles and tile-parts, and the indexes used to
+resolve header overrides. The
 [general encoder](general-encode.md) checks those for its samples, coefficients
 and output, and the writers of JPX files and movies check those for the file.
 The main allocations that are not checked are:
 
 - the working storage of one code-block or of one line of a transform;
-- the lists of the markers, tiles and tile-parts of a header, which grow with
-  the number of tiles;
+- copies made with `Clone` and lists returned by convenience methods such as
+  `Codestream::effective_coding_styles`;
 - the lists that describe the boxes of a file, which grow with the number of
   its boxes, tracks, edits and other entries, and which are all that opening a
   movie in Rust allocates;
