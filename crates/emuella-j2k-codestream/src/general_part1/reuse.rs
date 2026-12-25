@@ -46,7 +46,7 @@ pub(super) struct TilePlan {
     pub(super) topologies: Vec<Part1PrecinctTopology>,
     pub(super) contributions: Vec<PacketCodeBlockContribution>,
     pub(super) undecided_mixed: Vec<usize>,
-    pub(super) quantisers: Vec<(PacketCodeBlockKey, Quantiser)>,
+    pub(super) quantisers: Vec<(PacketCodeBlockKey, SubbandQuantiser)>,
     /// The bit-plane that starts the arithmetic coding bypass.
     pub(super) bypass_bitplane: u8,
 }

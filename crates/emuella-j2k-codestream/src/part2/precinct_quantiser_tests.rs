@@ -19,7 +19,7 @@ use crate::part2_fixture::{QPC, QPD, join};
 
 /// Declare precinct-dependent quantisation in `input`, widen each SOT and add
 /// `main` before the first and `tiles` after the SOT of each tile-part.
-fn with_precincts(
+pub(crate) fn with_precincts(
     input: &[u8],
     main: &[(u16, Vec<u8>)],
     tiles: &[(usize, (u16, Vec<u8>))],
@@ -150,7 +150,7 @@ fn derived_steps_follow_the_level() {
             let subband = entry.subband(transform, None, level, position).unwrap();
             assert_eq!(subband.available_bitplanes, exponent + 1);
             let step = subband.step.unwrap();
-            assert_eq!((step.exponent, step.mantissa), (exponent, 5));
+            assert_eq!((step.exponent, step.mantissa), (i16::from(exponent), 5));
         }
     }
     // With a decomposition of its own a sub-band takes what QCD would give.
@@ -173,6 +173,29 @@ fn derived_steps_follow_the_level() {
         }
     }
     assert_eq!(at, whole.len());
+
+    // The first negative step is usable with three guard bits, also
+    // when an explicit decomposition gives the level count.
+    let mut coarse = entry;
+    coarse.values.steps[0] = 5;
+    coarse.values.guard_bits = 3;
+    let two_levels = structure(&[1, 1], None).unwrap();
+    for structure in [None, Some(&two_levels)] {
+        let subband = coarse.subband(transform, structure, 2, 0).unwrap();
+        assert_eq!(
+            subband.step.unwrap(),
+            ResolvedStep {
+                exponent: -1,
+                mantissa: 5
+            }
+        );
+        assert_eq!(subband.available_bitplanes, 1);
+    }
+    coarse.values.guard_bits = 2;
+    assert!(matches!(
+        coarse.subband(transform, None, 2, 0),
+        Err(CodestreamError::InvalidMarker { .. })
+    ));
 }
 
 /// Each sub-band of the level has a deadzone adjustment of its own, or shares

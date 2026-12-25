@@ -116,8 +116,7 @@ use header_overrides::{ComponentOverrides, InheritedComponents, Served};
 use part2::block_coder::{self, BypassStarts, PART1_BYPASS_BITPLANE};
 use part2::decomposition::{self, Decomposition, Decompositions, Path, TileDecompositions};
 use part2::kernel::{self, Kernels};
-use part2::precinct_quantiser::PrecinctQuantisers;
-use part2::quantiser::Quantiser;
+use part2::precinct_quantiser::{PrecinctQuantisers, SubbandQuantiser};
 
 /// Rayon worker count for feature-gated parallel codec paths, when enabled.
 #[cfg(feature = "parallel")]
@@ -198,40 +197,112 @@ pub struct ComponentQuantization {
     pub steps: Vec<transform::IrreversibleQuantizationStep>,
 }
 
+/// Only the signalled step has a five-bit exponent. E-5 can take a
+/// resolved exponent below zero, which affects both E-2 and E-3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ResolvedStep {
+    exponent: i16,
+    mantissa: u16,
+}
+
+impl ResolvedStep {
+    fn derived(base: transform::IrreversibleQuantizationStep, index: usize) -> Result<Self> {
+        // LL and the first three detail bands have the same depth (F.3.1).
+        let finer = i16::try_from(index.saturating_sub(1) / 3)
+            .map_err(|_| CodestreamError::SizeOverflow)?;
+        Ok(Self {
+            exponent: i16::from(base.exponent) - finer,
+            mantissa: base.mantissa,
+        })
+    }
+
+    fn unsigned(self) -> Option<transform::IrreversibleQuantizationStep> {
+        Some(transform::IrreversibleQuantizationStep {
+            exponent: u8::try_from(self.exponent).ok()?,
+            mantissa: self.mantissa,
+        })
+    }
+
+    fn magnitude_planes(self, guards: u8) -> Result<u8> {
+        u8::try_from(self.exponent + i16::from(guards) - 1)
+            .ok()
+            .filter(|value| *value != 0)
+            .ok_or_else(|| {
+                invalid(
+                    None,
+                    Some(Marker::Qcd),
+                    "quantization exponent and guard bits produce no decodable magnitude bitplanes",
+                )
+            })
+    }
+}
+
+impl From<transform::IrreversibleQuantizationStep> for ResolvedStep {
+    fn from(step: transform::IrreversibleQuantizationStep) -> Self {
+        Self {
+            exponent: i16::from(step.exponent),
+            mantissa: step.mantissa,
+        }
+    }
+}
+
 impl ComponentQuantization {
+    fn resolved_step(
+        &self,
+        index: usize,
+        decomposition: Option<&Decomposition>,
+    ) -> Result<ResolvedStep> {
+        if self.style != transform::QuantizationStyle::ScalarDerived {
+            return self
+                .steps
+                .get(index)
+                .copied()
+                .map(Into::into)
+                .ok_or(CodestreamError::SizeOverflow);
+        }
+        let base = *self.steps.first().ok_or(CodestreamError::SizeOverflow)?;
+        let Some(decomposition) = decomposition else {
+            return ResolvedStep::derived(base, index);
+        };
+        let refusal = |message| {
+            unsupported(
+                None,
+                Some(Marker::Qcd),
+                UnsupportedConstruct::Part2Capabilities,
+                message,
+            )
+        };
+        let derive = decomposition
+            .derived_exponents(base.exponent)
+            .map_err(refusal)?;
+        let band = decomposition
+            .bands()
+            .get(index)
+            .ok_or(CodestreamError::SizeOverflow)?;
+        let exponent = derive(band);
+        if exponent > 31 {
+            return Err(refusal(
+                "derived quantisation gives a sub-band an exponent above 31",
+            ));
+        }
+        Ok(ResolvedStep {
+            exponent,
+            mantissa: base.mantissa,
+        })
+    }
+
     fn available_bitplanes(&self, subband_index: usize, entropy_coder: EntropyCoder) -> Result<u8> {
-        let exponent = self
-            .steps
-            .get(subband_index)
-            .ok_or(CodestreamError::SizeOverflow)?
-            .exponent;
-        let available = if self.style == transform::QuantizationStyle::NoQuantization
+        let step = self.resolved_step(subband_index, None)?;
+        let guards = if self.style == transform::QuantizationStyle::NoQuantization
             && entropy_coder == EntropyCoder::HtBlockCoding
         {
             // The HT transfer resolves its QCD guard-bit contribution after
             // packet planning, so retain the exponent representation here.
-            exponent.checked_add(1)
+            2
         } else {
-            exponent
-                .checked_add(self.guard_bits)
-                .and_then(|value| value.checked_sub(1))
+            self.guard_bits
         };
-        available.filter(|value| *value != 0).ok_or_else(|| {
-            invalid(
-                None,
-                Some(Marker::Qcd),
-                "quantization exponent and guard bits produce no decodable magnitude bitplanes",
-            )
-        })
-    }
-
-    fn irreversible_step(
-        &self,
-        subband_index: usize,
-    ) -> Option<transform::IrreversibleQuantizationStep> {
-        (self.style != transform::QuantizationStyle::NoQuantization)
-            .then(|| self.steps.get(subband_index).copied())
-            .flatten()
+        step.magnitude_planes(guards)
     }
 }
 
@@ -770,31 +841,6 @@ impl QuantizationDeclaration {
             transform::QuantizationStyle::ScalarDerived => MOST_SUBBANDS,
             _ => self.quantization.steps.len(),
         }
-    }
-
-    /// The values for the first `subbands` sub-bands of Part 1.
-    fn expanded(&self, subbands: usize) -> Result<ComponentQuantization> {
-        let quantization = &self.quantization;
-        let steps = match quantization.style {
-            transform::QuantizationStyle::ScalarDerived => {
-                let base = *quantization
-                    .steps
-                    .first()
-                    .ok_or(CodestreamError::SizeOverflow)?;
-                derived_quantization_steps(base, subbands)?
-            }
-            _ => quantization
-                .steps
-                .get(..subbands)
-                .ok_or(CodestreamError::SizeOverflow)?
-                .iter()
-                .copied()
-                .collect_header()?,
-        };
-        Ok(ComponentQuantization {
-            steps,
-            ..*quantization
-        })
     }
 }
 
@@ -16980,7 +17026,7 @@ struct ParsedPacketContributions {
     undecided_mixed: Vec<usize>,
     /// The quantisers of the code-blocks whose precincts QPD or QPC of
     /// ISO/IEC 15444-2 quantises, in order of their keys.
-    quantisers: Vec<(PacketCodeBlockKey, Quantiser)>,
+    quantisers: Vec<(PacketCodeBlockKey, SubbandQuantiser)>,
     #[cfg(test)]
     packet_count: u64,
 }
@@ -18950,14 +18996,19 @@ fn walk_tile_packets(
                 .ok_or(CodestreamError::SizeOverflow)
         })
         .collect::<Result<Vec<_>>>()?;
-    let component_quantization = if general_part1 {
-        general_part1::tile_component_quantization(
+    // General decoding uses the original declarations. Profile-specific
+    // packet APIs require an expanded, unsigned model.
+    let mut declarations = Vec::new();
+    let mut components = Vec::new();
+    if general_part1 {
+        declarations = general_part1::tile_component_quantization(
             &scope.effective_headers()?.state,
             tile_rect.tile_index,
             &component_styles,
-        )?
+            scope.general_part1_maxshifts()?,
+        )?;
     } else {
-        parse_component_quantization_for_styles_with_markers(
+        components = parse_component_quantization_for_styles_with_markers(
             input,
             codestream,
             scope.main_quantization_markers()?,
@@ -18982,8 +19033,8 @@ fn walk_tile_packets(
                     },
                 ) * 3,
             selected_components,
-        )?
-    };
+        )?;
+    }
     let tile_maxshift = if packet_organisation.explicit_precinct_permission
         == ExplicitPrecinctPermission::HtHighComponent
     {
@@ -19011,8 +19062,10 @@ fn walk_tile_packets(
     } else {
         None
     };
-    let mut component_states = component_quantization
+    let mut component_states = declarations
         .iter()
+        .map(|declaration| &declaration.quantization)
+        .chain(&components)
         .zip(&component_topologies)
         .enumerate()
         .map(|(component_index, (quantization, topology))| {
@@ -19650,7 +19703,7 @@ fn walk_tile_packets(
                                         code_block_x,
                                         code_block_y,
                                     },
-                                    quantiser.quantiser,
+                                    quantiser,
                                 );
                             }
                             packet_contributions
@@ -19673,7 +19726,7 @@ fn walk_tile_packets(
                                     }),
                                 irreversible_quantization_step: precinct_quantiser
                                     .map_or(subband.irreversible_quantization_step, |quantiser| {
-                                        quantiser.step
+                                        quantiser.step.and_then(ResolvedStep::unsigned)
                                     }),
                                 missing_most_significant_bitplanes: ht_missing_bitplanes,
                                 coding_passes,
@@ -26789,6 +26842,10 @@ mod tag_tree_raster_walk_tests {
 
 /// Resolve main-header QCD defaults and QCC component overrides into one
 /// quantization model per SIZ component.
+///
+/// Returns `Unsupported` if a derived exponent is negative. This low-level
+/// unsigned step model cannot represent it. The general decoder resolves
+/// signed steps independently for each tile-component.
 pub fn parse_component_quantization(
     input: &[u8],
     codestream: &Codestream,
@@ -26921,6 +26978,13 @@ fn parse_component_quantization_for_styles_with_markers(
         .zip(expected_subbands_by_component)
         .enumerate()
         .map(|(component_index, (style, expected_subbands))| {
+            if default.style == transform::QuantizationStyle::ScalarDerived {
+                // Keep the LL declaration until every QCC has taken effect.
+                return Ok(ComponentQuantization {
+                    steps: default.steps.iter().copied().collect_header()?,
+                    ..default
+                });
+            }
             if default.steps.len() < *expected_subbands {
                 if has_qcc_override[component_index] {
                     return Ok(ComponentQuantization {
@@ -26997,6 +27061,30 @@ fn parse_component_quantization_for_styles_with_markers(
         overridden[component_index] = Some(qcc.offset);
     }
 
+    for (component_index, quantization) in components.iter_mut().enumerate() {
+        if quantization.style != transform::QuantizationStyle::ScalarDerived {
+            continue;
+        }
+        let (marker, offset) = overridden[component_index]
+            .map_or((Marker::Qcd, qcd.offset), |offset| (Marker::Qcc, offset));
+        let count = expected_subbands_by_component[component_index];
+        let base = quantization.steps[0];
+        quantization.steps.clear();
+        for index in 0..count {
+            let step = ResolvedStep::derived(base, index)?;
+            step.magnitude_planes(quantization.guard_bits)?;
+            let unsigned = step.unsigned().ok_or_else(|| {
+                unsupported(
+                    Some(offset),
+                    Some(marker),
+                    UnsupportedConstruct::PacketDecode,
+                    "the unsigned quantisation model cannot represent a negative derived exponent",
+                )
+            })?;
+            quantization.steps.try_append_one(unsigned)?;
+        }
+    }
+
     if let Some(selected_components) = selected_components {
         for component_index in selected_components {
             let component_index = usize::from(*component_index);
@@ -27058,7 +27146,12 @@ fn parse_quantization_marker_payload(
     }
 
     let guard_bits = sqcx >> 5;
-    let mut steps = header_vec(expected_subbands)?;
+    let transmitted = if style == transform::QuantizationStyle::ScalarDerived {
+        1
+    } else {
+        expected_subbands
+    };
+    let mut steps = header_vec(transmitted)?;
     match style {
         transform::QuantizationStyle::NoQuantization => {
             if values.len() != expected_subbands {
@@ -27089,7 +27182,8 @@ fn parse_quantization_marker_payload(
                 packed & 0x07ff,
             )
             .map_err(|_| CodestreamError::SizeOverflow)?;
-            steps = derived_quantization_steps(base, expected_subbands)?;
+            // Its magnitude bounds are checked where a component uses it.
+            steps.push(base);
         }
         transform::QuantizationStyle::ScalarExpounded => {
             let expected_len = expected_subbands
@@ -27119,29 +27213,12 @@ fn parse_quantization_marker_payload(
         guard_bits,
         steps,
     };
-    for subband_index in 0..expected_subbands {
-        quantization.available_bitplanes(subband_index, entropy_coder)?;
+    if style != transform::QuantizationStyle::ScalarDerived {
+        for subband_index in 0..expected_subbands {
+            quantization.available_bitplanes(subband_index, entropy_coder)?;
+        }
     }
     Ok(quantization)
-}
-
-/// The steps of `subbands` sub-bands that follow from a scalar-derived
-/// declaration, by Part 1 equation E-5.
-fn derived_quantization_steps(
-    base: transform::IrreversibleQuantizationStep,
-    subbands: usize,
-) -> Result<Vec<transform::IrreversibleQuantizationStep>> {
-    (0..subbands)
-        .map(|subband_index| {
-            let level_delta = subband_index.saturating_sub(1) / 3;
-            transform::IrreversibleQuantizationStep {
-                exponent: base
-                    .exponent
-                    .saturating_sub(u8::try_from(level_delta).unwrap_or(u8::MAX)),
-                mantissa: base.mantissa,
-            }
-        })
-        .collect_header()
 }
 
 fn validate_quantization_transform_compatibility(
@@ -27479,10 +27556,12 @@ fn default_precinct_subbands(
         Some(decomposition) => decomposition.bands().len(),
         None => coding_style_subband_count(coding_style)?,
     };
-    if quantization.steps.len() != expected {
-        return Err(CodestreamError::SizeOverflow);
-    }
-
+    let step = |index| quantization.resolved_step(index, topology.decomposition.as_deref());
+    let irreversible = |step: ResolvedStep| {
+        (quantization.style != transform::QuantizationStyle::NoQuantization)
+            .then(|| step.unsigned())
+            .flatten()
+    };
     let mut subbands = Vec::new();
     subbands
         .try_reserve_exact(expected)
@@ -27497,6 +27576,7 @@ fn default_precinct_subbands(
             let (first, _) = decomposition.bands_of(resolution);
             for (position, subband) in decomposed_subbands(decomposition, resolution_topology)? {
                 if !subband.bounds.is_empty() {
+                    let resolved = step(first + position)?;
                     push_default_precinct_subband(
                         &mut subbands,
                         u8::try_from(position).map_err(|_| CodestreamError::SizeOverflow)?,
@@ -27504,13 +27584,10 @@ fn default_precinct_subbands(
                         subband,
                         coding_style,
                         bounded_maxshift_available_bitplanes(
-                            quantization.available_bitplanes(
-                                first + position,
-                                EntropyCoder::ClassicTier1,
-                            )?,
+                            resolved.magnitude_planes(quantization.guard_bits)?,
                             maxshift,
                         )?,
-                        quantization.irreversible_step(first + position),
+                        irreversible(resolved),
                     )?;
                 }
             }
@@ -27535,6 +27612,7 @@ fn default_precinct_subbands(
                     .and_then(|index| index.checked_add(kind_offset))
                     .ok_or(CodestreamError::SizeOverflow)?
             };
+            let resolved = step(exponent_index)?;
             push_default_precinct_subband(
                 &mut subbands,
                 u8::try_from(exponent_index).map_err(|_| CodestreamError::SizeOverflow)?,
@@ -27556,8 +27634,7 @@ fn default_precinct_subbands(
                             .ok_or(CodestreamError::SizeOverflow)?
                     }
                     PacketBitplaneDomain::Part1Magnitude => bounded_maxshift_available_bitplanes(
-                        quantization
-                            .available_bitplanes(exponent_index, EntropyCoder::ClassicTier1)?,
+                        resolved.magnitude_planes(quantization.guard_bits)?,
                         maxshift,
                     )?,
                     _ => bounded_maxshift_available_bitplanes(
@@ -27566,7 +27643,7 @@ fn default_precinct_subbands(
                         maxshift,
                     )?,
                 },
-                quantization.irreversible_step(exponent_index),
+                irreversible(resolved),
             )?;
         }
     }
@@ -34160,26 +34237,22 @@ fn parse_quantization_declaration(
     })?;
     let part1 = part2::quantiser::part1_payload(siz.capabilities, payload)?;
     let payload = part1.as_deref().unwrap_or(payload);
-    // Under an arbitrary decomposition the steps that follow from a derived
-    // declaration depend on each tile-component's structure, and are checked
-    // with it.
+    // The levels of a derived declaration are those of the tile-component
+    // that actually uses it, after both coding and quantisation overrides.
+    let derived = payload.first().is_some_and(|style| style & 0x1f == 1);
     let steps = match payload.split_first() {
-        Some((style, values)) if declared != DeclaredSubbands::Part1 => match style & 0x1f {
-            0 => values.len(),
-            1 => 1,
-            _ => values.len() / 2,
-        },
+        Some((style, values)) if declared == DeclaredSubbands::DecomposedMain && !derived => {
+            if style & 0x1f == 0 {
+                values.len()
+            } else {
+                values.len() / 2
+            }
+        }
         _ => expected_subbands,
     };
-    let derived = payload.first().is_some_and(|style| style & 0x1f == 1);
-    let serves_tiles =
-        declared == DeclaredSubbands::DecomposedMain && !derived && steps > expected_subbands;
-    let expected_subbands = if serves_tiles || derived && declared != DeclaredSubbands::Part1 {
-        steps
-    } else {
-        expected_subbands
-    };
-    let validated = parse_quantization_marker_payload(
+    let serves_tiles = steps > expected_subbands;
+    let expected_subbands = steps.max(expected_subbands);
+    let quantization = parse_quantization_marker_payload(
         payload,
         expected_subbands,
         coding_style.transform,
@@ -34188,15 +34261,6 @@ fn parse_quantization_declaration(
         segment.offset,
         false,
     )?;
-    // A scalar-derived declaration can serve a later tile COD with more
-    // resolutions, and is validated here against its own header context. A
-    // step past that context may leave no magnitude bit-planes; it is checked
-    // where a tile uses it. Only the signalled step is kept.
-    let mut quantization = validated;
-    if derived {
-        quantization.steps.truncate(1);
-        quantization.steps.shrink_to_fit();
-    }
     Ok(QuantizationDeclaration {
         marker: segment.marker,
         marker_offset: segment.offset,

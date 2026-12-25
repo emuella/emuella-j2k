@@ -212,7 +212,7 @@ Refusals are typed. In HTJ2K, a coding style that lets a code-block be
 classic or HT returns `Unsupported` (`HtBlockDecode`), and one that sets a
 style bit Table A.3 leaves reserved for HT code-blocks returns `InvalidInput`.
 RGN styles other than Maxshift, a sub-band whose
-magnitude bit-planes (equation E-2, page 130), with any Maxshift value added,
+magnitude bit-planes (equation E-2, page 129), with any Maxshift value added,
 exceed the classic Tier-1 store of 30, scalar quantisation with the 5-3 transform, no quantisation with the 9-7
 transform, image-components that hold no samples, more than 4 Mi
 tile-components, and precision above 32 bits return `Unsupported` naming the
@@ -233,6 +233,41 @@ or fewer quantisation values than the tile-component's sub-bands.
 Admission checks progression volumes against the same separation rule as
 the walker, and every sub-band against the same bit-plane bound, so
 inspection never reports such a codestream as supported.
+
+### Scalar-derived quantisation
+
+For irreversible decoding, Table A.30 of ISO/IEC 15444-1:2024 (PDF page 53)
+limits the exponent carried by QCD or QCC to five unsigned bits. A derived
+declaration carries only the LL step. After applying the coding and
+quantisation overrides of the tile-component (A.6.4–A.6.5, pages 52–54),
+the decoder uses the actual sub-band depths (F.3.1, pages 132–133).
+Equation E-5 (E.1.1.1, page 130) keeps the mantissa and lowers the exponent
+by one for each level finer than the coarsest. The result can be negative.
+The decoder uses that signed value for both the magnitude count and the
+step size (E-1 to E-4, pages 129–130). It never derives hypothetical steps
+for deeper levels that the declaration does not serve.
+
+The decoder requires at least one magnitude bit-plane in each effective
+sub-band before Maxshift. With an LL exponent of zero and two decompositions,
+the finest exponent is −1. Three guard bits then leave one plane and two
+leave none. Emuella rejects the latter as invalid input. A packet cannot
+code a pass after skipping all available planes (B.10.5, page 92). Clamping
+the exponent to zero would add a plane and halve the step, which can also
+move a background coefficient across the Maxshift threshold (H.1, page 156).
+
+The low-level `parse_component_quantization` and profile-specific packet
+interfaces expose unsigned exponents. They return `Unsupported` for a
+negative derived step that they cannot represent. General decoding,
+including from a positioned source, resolves signed steps independently.
+The [general encoder](general-encode.md) continues to require non-negative
+derived exponents.
+
+The reviewed Part 1 retrieval revision is
+`34e5d1639b9f121807e620c001893ca9d2c8f977`.
+The same arithmetic applies to the existing whole-level depth and precinct
+rules of Part 2 (Table A.12, PDF page 32, and F.2.4, pages 75 and 78,
+Table F.2). Retrieval `cfb91bb6371f797e23b4a589faa555746fef4be6` identifies
+ISO/IEC 15444-2:2023 on PDF pages 1 and 3 despite its 2021 catalogue label.
 
 ## Tier-2 walk
 

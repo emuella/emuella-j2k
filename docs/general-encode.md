@@ -959,7 +959,10 @@ are known, and encodes without the transform. Wider precision needs wider Tier-1
 storage and is not planned here.
 
 A derived exponent falls by one with each level finer than the coarsest
-(equation E-5, page 130). Over more than 30 decompositions no first exponent
+(equation E-5, page 130). The encoder restricts all derived exponents to
+0–31. The [decoder](general-part1-decode.md#scalar-derived-quantisation)
+also accepts negative results when the guard bits leave enough magnitude
+bit-planes. Over more than 30 decompositions no first exponent
 keeps every sub-band within 1 to 30 bit-planes, so derived steps stop there;
 expounded ones do not.
 
