@@ -23,7 +23,8 @@ emuella-j2k-codestream = { workspace = true, features = ["std"] }
 emuella-j2k-core = { workspace = true, features = ["std"] }
 emuella-j2k-icc.workspace = true
 numpy.workspace = true
-pyo3 = { workspace = true, features = ["extension-module"] }
+# One build serves every supported Python, by the stable ABI of the oldest.
+pyo3 = { workspace = true, features = ["abi3-py310", "extension-module"] }
 
 [lints]
 workspace = true

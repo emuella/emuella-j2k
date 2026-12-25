@@ -87,6 +87,9 @@ python3 -m venv /path/to/binding-python
 PYTHON=/path/to/binding-python/bin/python sh scripts/check.sh
 ```
 
+The binding also supports [older and later versions of
+Python](docs/testing.md#versions-of-python), which hosted CI tests.
+
 By default, the wrapper allocates a disposable child in the system
 temporary directory. To choose an existing parent outside the checkout:
 

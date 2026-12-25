@@ -72,8 +72,30 @@ jobs:
           # What rust-toolchain.toml names; adding it later clashes with the runner's own.
           components: clippy,rustfmt
       - uses: actions/setup-python@v7
+        id: python313
         with:
           python-version: "3.13"
+      # The versions of Python that use the wheel beside the one that makes it.
+      - uses: actions/setup-python@v7
+        id: python310
+        with:
+          python-version: "3.10"
+          update-environment: false
+      - uses: actions/setup-python@v7
+        id: python311
+        with:
+          python-version: "3.11"
+          update-environment: false
+      - uses: actions/setup-python@v7
+        id: python312
+        with:
+          python-version: "3.12"
+          update-environment: false
+      - uses: actions/setup-python@v7
+        id: python314
+        with:
+          python-version: "3.14"
+          update-environment: false
       - name: Install the pinned Python build backend
         run: python -m pip install --disable-pip-version-check "maturin==1.14.1"
       - name: Package the command line
@@ -83,7 +105,13 @@ jobs:
         run: python scripts/package-c-library.py
       - name: Package the Python binding
         if: ${{ !cancelled() }}
-        run: python scripts/package-python.py
+        run: >-
+          python scripts/package-python.py target/release-evidence/python
+          "${{ steps.python310.outputs.python-path }}"
+          "${{ steps.python311.outputs.python-path }}"
+          "${{ steps.python312.outputs.python-path }}"
+          "${{ steps.python313.outputs.python-path }}"
+          "${{ steps.python314.outputs.python-path }}"
       - name: Preserve packages and evidence
         uses: actions/upload-artifact@v7
         with:

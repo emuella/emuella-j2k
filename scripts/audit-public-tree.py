@@ -309,12 +309,28 @@ def main() -> int:
         ROOT / "crates/emuella-j2k-python/tests/requirements.txt"
     ).read_text(encoding="utf-8")
     if not re.fullmatch(
-        r"(?:#.*\n)*numpy==2\.1\.0(?: \\\n    --hash=sha256:[0-9a-f]{64}){2}\n",
+        r"(?:#.*\n)*"
+        r'numpy==2\.1\.0 ; python_version < "3\.14"(?: \\\n    --hash=sha256:[0-9a-f]{64}){8}\n'
+        r'numpy==2\.3\.2 ; python_version >= "3\.14"(?: \\\n    --hash=sha256:[0-9a-f]{64}){2}\n',
         binding_requirements,
     ):
         errors.append(
-            "binding test requirements are not the oldest admitted numpy with its two hashes"
+            "binding test requirements are not the reviewed numpy with two hashes for each Python"
         )
+    versions = ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    prefix = "Programming Language :: Python :: 3."
+    if python.get("project", {}).get("requires-python") != f">={versions[0]}" or [
+        classifier.rpartition(" ")[2]
+        for classifier in python.get("project", {}).get("classifiers", [])
+        if classifier.startswith(prefix)
+    ] != versions:
+        errors.append("Python distribution does not declare the reviewed versions of Python")
+    binding = tomllib.loads(
+        (ROOT / "crates/emuella-j2k-python/Cargo.toml").read_text(encoding="utf-8")
+    )
+    features = binding.get("dependencies", {}).get("pyo3", {}).get("features", [])
+    if "abi3-py310" not in features:
+        errors.append("Python extension is not built for the stable ABI of the oldest Python")
     if python.get("project", {}).get("license") != "Apache-2.0 AND BSD-2-Clause":
         errors.append("Python distribution does not declare its combined SPDX licence")
     expected_python_license_files = [
@@ -383,6 +399,16 @@ def main() -> int:
         or "PYTHON: ${{ runner.temp }}/binding-python/bin/python" not in ci_workflow
     ):
         errors.append("hosted CI does not test the Python binding with pinned numpy")
+    versions_job = ci_workflow.partition("\n  binding-versions:\n")[2].partition(
+        "\n  windows-tests:\n"
+    )[0]
+    # The job of the canonical gate has 3.13.
+    if 'python-version: "3.13"' not in ci_workflow or any(
+        f'"$RUNNER_TEMP/python{version}/bin/python"' not in versions_job
+        for version in versions
+        if version != "3.13"
+    ):
+        errors.append("hosted CI does not test the Python binding on every supported version")
     windows_jobs = ci_workflow.partition("\n  windows-tests:\n")[2]
     for command in (
         "run: python scripts/run-nextest.py workspace --workspace",
@@ -433,6 +459,10 @@ def main() -> int:
     for script in ("package-python.py", "package-c-library.py", "package-cli.py"):
         if f"python scripts/{script}" not in release_workflow:
             errors.append(f"release workflow does not build and use a package: {script}")
+    for version in versions:
+        output = f"steps.python{version.replace('.', '')}.outputs.python-path"
+        if f'python-version: "{version}"' not in release_workflow or output not in release_workflow:
+            errors.append(f"release workflow does not use the wheel on Python {version}")
     for system in ("ubuntu-latest", "windows-latest"):
         if system not in release_workflow:
             errors.append(f"release workflow does not package for {system}")
