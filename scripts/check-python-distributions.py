@@ -21,6 +21,7 @@ from public_tree_policy import content_policy_errors, sha256_bytes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON_PROJECT = ROOT / "crates/emuella-j2k-python"
+STABLE_ABI = "cp310-abi3"
 EXPECTED_LICENSE_EXPRESSION = "Apache-2.0 AND BSD-2-Clause"
 EXPECTED_TOP_LEVEL_LEGAL_FILES = (
     "LICENSE-APACHE-2.0",
@@ -106,6 +107,10 @@ def check_metadata(
     requirements = metadata.get_all("Requires-Dist", [])
     if requirements != project["project"]["dependencies"]:
         errors.append(f"{label}: Requires-Dist {requirements!r} is not what pyproject.toml has")
+    if metadata.get("Requires-Python") != project["project"]["requires-python"]:
+        errors.append(f"{label}: Requires-Python is not what pyproject.toml has")
+    if sorted(metadata.get_all("Classifier", [])) != sorted(project["project"]["classifiers"]):
+        errors.append(f"{label}: classifiers are not what pyproject.toml has")
     license_files = metadata.get_all("License-File", [])
     if len(license_files) != len(set(license_files)):
         errors.append(f"{label}: duplicate License-File metadata entries")
@@ -218,6 +223,14 @@ def check_wheel(
             metadata = archive.read(metadata_name)
             write_evidence(evidence_dir / f"{label}-METADATA.txt", metadata)
             check_metadata(metadata, label, set(legal_sources), errors)
+
+            # The stable ABI of the oldest supported version serves the later ones.
+            wheel_name = (PurePosixPath(metadata_name).parent / "WHEEL").as_posix()
+            tags = BytesParser(policy=policy.default).parsebytes(archive.read(wheel_name)).get_all(
+                "Tag", []
+            )
+            if not tags or not all(tag.startswith(f"{STABLE_ABI}-") for tag in tags):
+                errors.append(f"{label}: tags {tags!r} are not all for {STABLE_ABI}")
 
             license_root = PurePosixPath(metadata_name).parent / "licenses"
             expected_members = {

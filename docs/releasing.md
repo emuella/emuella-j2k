@@ -45,6 +45,15 @@ is given, and uses the package in a temporary directory outside the repository, 
 an environment without the variables of Cargo, Python and `pkg-config`. The last
 needs maturin beside the Python that runs it.
 
+There is one wheel for each system, for the
+[stable ABI](python-binding.md#versions-of-python). The last script installs and
+tests it with the Python that runs the script, or with each that is named after the
+directory for the evidence. The dry run names 3.10, 3.11, 3.12, 3.13 and 3.14:
+
+```sh
+python3 scripts/package-python.py EVIDENCE_DIRECTORY python3.10 python3.14
+```
+
 The inspectors permit only the declared members, and a compiled one only when its
 bytes have the SHA-256 of what the build left. Every file that a `NOTICE` names has
 to be in the same package, at the path that it gives.
@@ -73,7 +82,7 @@ What a package needs where it is used:
 - On Linux, a glibc at least as new as that of the system which built it. The name
   of the wheel tells the version that it needs.
 - On Windows, the Visual C++ runtime, which the archives do not contain.
-- For the wheel, the version of Python that it was built for.
+- For the wheel, CPython 3.10 or later, and numpy.
 
 The C API's fixture tests and `generate-native-fixture` example are workspace
 development targets backed by the unpublished test-support crate. Its path-only
