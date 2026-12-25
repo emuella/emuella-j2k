@@ -1,3 +1,4 @@
+mod colour;
 mod dict;
 mod encode;
 mod general;
@@ -532,6 +533,7 @@ fn emuella_j2k(module: &Bound<'_, PyModule>) -> PyResult<()> {
     source::register(module)?;
     source_file::register(module)?;
     encode::register(module)?;
+    colour::register(module)?;
     jpip::register(module)?;
     Ok(())
 }

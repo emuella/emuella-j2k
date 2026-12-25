@@ -202,6 +202,11 @@ pub(crate) fn invalid(message: &str) -> PyErr {
     InvalidArgumentError::new_err(message.to_owned())
 }
 
+/// A refusal of damaged input.
+pub(crate) fn malformed(message: &str) -> PyErr {
+    InvalidInputError::new_err(message.to_owned())
+}
+
 pub(crate) fn internal(message: &str) -> PyErr {
     InternalError::new_err(message.to_owned())
 }

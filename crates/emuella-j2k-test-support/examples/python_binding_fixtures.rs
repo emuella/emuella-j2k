@@ -15,7 +15,8 @@
 //! describes it. `jpx.json` records JPX files and what the facade says of them;
 //! `support/jpx_answers.rs` describes that. `mj2.json` records Motion JPEG 2000
 //! files in the same way, and the calls that write some of them, which
-//! `support/mj2_answers.rs` describes.
+//! `support/mj2_answers.rs` describes. `colour/colour.json` records ICC profiles
+//! and the colours that they give, which `support/python_colour.rs` describes.
 use std::path::{Path, PathBuf};
 
 use emuella_j2k::{
@@ -36,6 +37,8 @@ mod capi {
     include!("../../emuella-j2k-capi/tests/native/part2_fixtures.rs");
 }
 
+#[path = "support/python_colour.rs"]
+mod colour;
 #[path = "support/python_encoding.rs"]
 mod encoding;
 #[path = "support/python_icc.rs"]
@@ -368,6 +371,7 @@ fn main() {
     let destination = PathBuf::from(std::env::args_os().nth(1).expect("fixture directory"));
     std::fs::create_dir_all(&destination).unwrap();
     encoding::write(&destination);
+    colour::write(&destination);
     let mut fixtures = Vec::new();
 
     for general in capi::general_fixtures().into_iter().chain([
