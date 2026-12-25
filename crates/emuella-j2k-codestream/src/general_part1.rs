@@ -9135,32 +9135,135 @@ mod tests {
         assert_round_trip(&spec, &[(8, false), (12, true)]);
     }
 
-    /// A codestream of one mid-grey sample, written out by hand: 9-7, one
-    /// guard bit and a derived step of exponent 5, with a main COD of one
-    /// decomposition level and, where given, a tile COD of another count.
-    /// Each resolution level is one empty packet.
-    fn derived_step_codestream(tile_levels: Option<u8>) -> Vec<u8> {
-        let cod = |levels| [0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, levels, 4, 4, 0, 0];
-        let tile_header = tile_levels.map(cod);
-        let packets = 1 + tile_levels.unwrap_or(1);
-        let length = 14 + tile_header.map_or(0, |cod| cod.len()) as u8 + packets;
+    fn irreversible_cod(levels: u8) -> [u8; 14] {
+        [0xff, 0x52, 0, 12, 0, 0, 0, 1, 0, levels, 4, 4, 0, 0]
+    }
+
+    /// One unsigned component, one row and a single tile.
+    fn step_codestream(width: u8, levels: u8, main: &[u8], tile: &[u8], packets: &[u8]) -> Vec<u8> {
+        let length = u8::try_from(14 + tile.len() + packets.len()).unwrap();
         let mut bytes = Vec::new();
         #[rustfmt::skip]
         bytes.extend([
             0xff, 0x4f,
             0xff, 0x51, 0, 41, 0, 0,
-            0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, width, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, width, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 1, 7, 1, 1,
         ]);
-        bytes.extend(cod(1));
-        bytes.extend([0xff, 0x5c, 0, 5, (1 << 5) | 1, 5 << 3, 0]);
+        bytes.extend(irreversible_cod(levels));
+        bytes.extend(main);
         bytes.extend([0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, length, 0, 1]);
-        bytes.extend(tile_header.into_iter().flatten());
+        bytes.extend(tile);
         bytes.extend([0xff, 0x93]);
-        bytes.resize(bytes.len() + usize::from(packets), 0);
+        bytes.extend(packets);
         bytes.extend([0xff, 0xd9]);
         bytes
+    }
+
+    fn derived_step_codestream(tile_levels: Option<u8>) -> Vec<u8> {
+        let qcd = [0xff, 0x5c, 0, 5, (1 << 5) | 1, 5 << 3, 0];
+        let tile = tile_levels.map(irreversible_cod);
+        let packets = vec![0; 1 + usize::from(tile_levels.unwrap_or(1))];
+        step_codestream(1, 1, &qcd, tile.as_slice().as_flattened(), &packets)
+    }
+
+    #[test]
+    fn derived_steps_use_only_effective_levels_and_guard_bits() {
+        let qcd = |guards: u8| [0xff, 0x5c, 0, 5, (guards << 5) | 1, 0, 0];
+        let qcc = |guards: u8| [0xff, 0x5d, 0, 6, 0, (guards << 5) | 1, 0, 0];
+        let check = |levels, main: &[u8], tile: &[u8], effective, admitted| {
+            let packets = vec![0; 1 + effective];
+            let input = step_codestream(1, levels, main, tile, &packets);
+            let result = decode_general_part1(&input, None, None);
+            if admitted {
+                assert_eq!(result.unwrap().components[0].samples, [128]);
+            } else {
+                assert!(
+                    matches!(result, Err(CodestreamError::InvalidMarker { .. })),
+                    "{result:?}"
+                );
+            }
+        };
+        // At two levels the finest exponent is -1. At six it is -5,
+        // the lowest that leaves one magnitude bit-plane with seven guards.
+        for (levels, guards, admitted) in [
+            (1, 2, true),
+            (2, 3, true),
+            (2, 2, false),
+            (6, 7, true),
+            (7, 7, false),
+            (32, 7, false),
+        ] {
+            check(levels, &qcd(guards), &[], usize::from(levels), admitted);
+        }
+        check(2, &qcd(2), &irreversible_cod(1), 1, true);
+        check(1, &qcd(2), &irreversible_cod(2), 2, false);
+        check(1, &qcd(3), &irreversible_cod(2), 2, true);
+        let main = [qcd(2).as_slice(), &qcc(3)].concat();
+        check(2, &main, &[], 2, true);
+        check(2, &main, &qcd(2), 2, false);
+        check(2, &main, &[qcd(2).as_slice(), &qcc(3)].concat(), 2, true);
+    }
+
+    #[test]
+    fn derived_step_below_zero_reconstructs_the_finest_band() {
+        let mut data = Vec::new();
+        let block = tier1::encode_baseline_code_block(
+            &[0, 1, 0, 0],
+            tier1::CodeBlockEncodeSpec {
+                dimensions: tier1::CodeBlockDimensions::new(4, 1).unwrap(),
+                subband: tier1::Subband::HighLow,
+                available_bitplanes: 1,
+                code_block_style: 0,
+            },
+            &mut data,
+        )
+        .unwrap();
+        assert_eq!(block.pass_count, 1);
+        assert!(data.len() < 8);
+        // Empty LL and coarse packets, then one included HL block with
+        // no missing planes, one coding pass and a three-bit length.
+        let mut packets = vec![0, 0, 0xe0 | data.len() as u8];
+        packets.extend(data);
+        let decode = |main: &[u8]| {
+            let bytes = step_codestream(8, 2, main, &[], &packets);
+            decode_general_part1(&bytes, None, None)
+                .unwrap()
+                .components
+                .remove(0)
+                .samples
+        };
+        // A single pass at exponent -1 and M_b = 1 has the same midpoint
+        // as the first of two planes at exponent 0 and M_b = 2.
+        let mut explicit = vec![0xff, 0x5c, 0, 17, 0x62];
+        explicit.extend([0x02, 0x00].repeat(7));
+        let expected = decode(&explicit);
+        assert!(
+            expected
+                .iter()
+                .any(|&sample| !matches!(sample, 0 | 128 | 255))
+        );
+        let derived = [0xff, 0x5c, 0, 5, 0x61, 0x02, 0x00];
+        assert_eq!(decode(&derived), expected);
+        let input = step_codestream(8, 2, &derived, &[], &packets);
+        // Skip one plane in the packet. With an RGN shift of one the
+        // coefficient is background. Clamping the exponent to zero would
+        // add a plane and incorrectly move it across the ROI threshold.
+        packets[2] = 0xd0 | (packets[2] & 7) >> 1;
+        packets.insert(3, (block.byte_len as u8 & 1) << 7);
+        let rgn = [0xff, 0x5e, 0, 5, 0, 0, 1];
+        let shifted = step_codestream(8, 2, &derived, &rgn, &packets);
+        let result = decode_general_part1(&shifted, None, None).unwrap();
+        assert_eq!(result.components[0].samples, expected);
+        // Without RGN the code-block would have no plane left to code.
+        let extra = step_codestream(8, 2, &derived, &[], &packets);
+        assert!(decode_general_part1(&extra, None, None).is_err());
+        let parsed = parse(&input).unwrap();
+        assert!(matches!(
+            parse_component_quantization(&input, &parsed, 7),
+            Err(CodestreamError::Unsupported { .. })
+        ));
     }
 
     /// A tile's own COD applies the main header's derived step to more
