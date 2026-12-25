@@ -115,9 +115,16 @@ their payloads, the lists of tiles and tile-parts, and the indexes used to
 resolve header overrides. The
 [general encoder](general-encode.md) checks those for its samples, coefficients
 and output, and the writers of JPX files and movies check those for the file.
+For each code-block, the codec checks the storage of assembled codewords,
+coefficients, classic Tier 1 coding state, pass lengths and distortion
+estimates. It also checks HT sample state, the copy of the MagSgn prefix
+and the HT refinement encoder's storage. A refusal reaches the application
+as `AllocationFailed`. The working buffers can be reused after a refusal.
+
 The main allocations that are not checked are:
 
-- the working storage of one code-block or of one line of a transform;
+- internal buffers of the HT cleanup encoder and the native decoder's
+  prepared MagSgn backends, and the working storage of one transform line;
 - copies made with `Clone` and lists returned by convenience methods such as
   `Codestream::effective_coding_styles`;
 - the lists that describe the boxes of a file, which grow with the number of

@@ -7,6 +7,7 @@
 //! as the informative clause F.4 (pages 77–79) describes, within the segment
 //! constraints of clause 7.1.1 (page 12).
 
+#[cfg(test)]
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
@@ -59,6 +60,8 @@ pub struct HtRefinementEncodedSegment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HtRefinementEncodeError {
+    /// The system refused the requested storage.
+    AllocationFailed { bytes: usize },
     /// The code-block is empty or larger than Part 1 allows.
     InvalidDimensions,
     /// The stride is shorter than a row.
@@ -70,6 +73,7 @@ pub enum HtRefinementEncodeError {
 impl fmt::Display for HtRefinementEncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::AllocationFailed { .. } => "could not allocate storage for HT refinement",
             Self::InvalidDimensions => {
                 "HT code-block dimensions are outside the Part 1 code-block bounds"
             }
@@ -83,6 +87,14 @@ impl fmt::Display for HtRefinementEncodeError {
 
 #[cfg(feature = "std")]
 impl std::error::Error for HtRefinementEncodeError {}
+
+fn reserve<T>(values: &mut Vec<T>, count: usize) -> Result<(), HtRefinementEncodeError> {
+    values
+        .try_reserve(count)
+        .map_err(|_| HtRefinementEncodeError::AllocationFailed {
+            bytes: (values.len() + count) * core::mem::size_of::<T>(),
+        })
+}
 
 /// Encode the HT SigProp pass, and the HT MagRef pass if asked for, that
 /// refine a cleanup pass by one bit-plane.
@@ -110,13 +122,19 @@ pub fn encode_ht_refinement_segment(
         return Err(HtRefinementEncodeError::CoefficientBufferTooSmall);
     }
 
-    let mut block = Block::new(request, width, height);
+    let mut block = Block::new(request, width, height)?;
     let mut unreached = Vec::new();
     let mut sigprop = SigPropWriter::new();
-    block.propagate_significance(request.vertically_causal, &mut sigprop, &mut unreached);
+    // Each sample contributes at most two bits across the two passes.
+    // Each full byte takes at least seven bits. Leave room for the last
+    // byte of each stream, including a possible stuffed byte.
+    let samples = width * height;
+    reserve(&mut sigprop.bytes, 2 * samples / 7 + 2)?;
+    block.propagate_significance(request.vertically_causal, &mut sigprop, &mut unreached)?;
     let mut exact = unreached.is_empty();
     let (segment, sigprop_len) = if request.magnitude_refinement {
         let mut magref = MagRefWriter::new();
+        reserve(&mut magref.bytes, samples / 7 + 1)?;
         block.refine_magnitudes(&mut magref);
         // Its unfinished byte, if any, is below `0x80` after `join`.
         let sigprop_len = sigprop.bytes.len() + usize::from(sigprop.mask() != 0);
@@ -151,13 +169,21 @@ struct Block<'a> {
 }
 
 impl<'a> Block<'a> {
-    fn new(request: &HtRefinementEncodeRequest<'a>, width: usize, height: usize) -> Self {
+    fn new(
+        request: &HtRefinementEncodeRequest<'a>,
+        width: usize,
+        height: usize,
+    ) -> Result<Self, HtRefinementEncodeError> {
+        let mut significant = Vec::new();
+        let padded = (width + 2) * (height + 2);
+        reserve(&mut significant, padded)?;
+        significant.resize(padded, false);
         let mut block = Self {
             rows: request.coefficients,
             width,
             height,
             stride: request.stride,
-            significant: vec![false; (width + 2) * (height + 2)],
+            significant,
         };
         for y in 0..height {
             for x in 0..width {
@@ -167,7 +193,7 @@ impl<'a> Block<'a> {
                 }
             }
         }
-        block
+        Ok(block)
     }
 
     fn coefficient(&self, x: usize, y: usize) -> i32 {
@@ -215,7 +241,7 @@ impl<'a> Block<'a> {
         vertically_causal: bool,
         bits: &mut SigPropWriter,
         unreached: &mut Vec<u16>,
-    ) {
+    ) -> Result<(), HtRefinementEncodeError> {
         for top in (0..self.height).step_by(4) {
             let stripe = top..(top + 4).min(self.height);
             for left in (0..self.width).step_by(4) {
@@ -230,6 +256,7 @@ impl<'a> Block<'a> {
                         if !self.is_reached(x, y, vertically_causal && y + 1 == stripe.end) {
                             if value != 0 {
                                 // Under 4096.
+                                reserve(unreached, 1)?;
                                 unreached.push((y * self.width + x) as u16);
                             }
                             continue;
@@ -248,6 +275,7 @@ impl<'a> Block<'a> {
                 }
             }
         }
+        Ok(())
     }
 
     /// Clause 7.5: over stripes of four lines, column by column, a bit for

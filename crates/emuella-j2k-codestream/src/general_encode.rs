@@ -995,7 +995,10 @@ impl From<TransformError> for GeneralEncodeError {
 }
 
 impl From<Tier1Error> for GeneralEncodeError {
-    fn from(_error: Tier1Error) -> Self {
+    fn from(error: Tier1Error) -> Self {
+        if let Some(bytes) = error.allocation_bytes() {
+            return Self::AllocationFailed { bytes };
+        }
         Self::Internal {
             message: "Tier-1 refused an admitted code-block",
         }
@@ -1011,7 +1014,10 @@ impl From<HtCleanupEncodeError> for GeneralEncodeError {
 }
 
 impl From<HtRefinementEncodeError> for GeneralEncodeError {
-    fn from(_error: HtRefinementEncodeError) -> Self {
+    fn from(error: HtRefinementEncodeError) -> Self {
+        if let HtRefinementEncodeError::AllocationFailed { bytes } = error {
+            return Self::AllocationFailed { bytes };
+        }
         Self::Internal {
             message: "the HT refinement passes refused an admitted code-block",
         }

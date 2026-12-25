@@ -5701,6 +5701,9 @@ fn decode_code_block_with_peak(
     };
     let coefficients = &mut workspace.coefficient_scratch;
     coefficients.clear();
+    coefficients
+        .try_reserve(decode_spec.dimensions.coefficient_count())
+        .map_err(|_| CodestreamError::allocation_failed())?;
     coefficients.resize(decode_spec.dimensions.coefficient_count(), 0);
     if segment.is_empty() {
         #[cfg(test)]
@@ -5781,6 +5784,10 @@ fn decode_ht_code_block(
     let count = usize::from(contribution.width) * usize::from(contribution.height);
     // The HT decoder writes every coefficient of a set it decodes, so only a
     // code-block without one needs its coefficients cleared here.
+    workspace
+        .coefficient_scratch
+        .try_reserve(count.saturating_sub(workspace.coefficient_scratch.len()))
+        .map_err(|_| CodestreamError::allocation_failed())?;
     workspace.coefficient_scratch.resize(count, 0);
     let magnitude_bitplanes = contribution.available_bitplanes;
     let Some(set) = decoded_ht_set(contribution) else {
@@ -5833,6 +5840,7 @@ fn decode_ht_code_block(
     #[cfg(not(all(test, feature = "std")))]
     let decoded = ht::decode_ht_set_as(&request, coefficients, &mut workspace.ht_scratch, form);
     decoded.map_err(|error| match error.kind {
+        _ if error.is_allocation_failure() => CodestreamError::allocation_failed(),
         ht::HtSetDecodeErrorKind::Invalid => invalid(None, None, error.message),
         ht::HtSetDecodeErrorKind::Unsupported => {
             general_unsupported(None, UnsupportedConstruct::HtBlockDecode, error.message)

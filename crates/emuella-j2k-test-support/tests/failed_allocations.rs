@@ -32,15 +32,17 @@ struct Refusing;
 static REFUSED: AtomicUsize = AtomicUsize::new(usize::MAX);
 static LARGEST: AtomicUsize = AtomicUsize::new(0);
 
-/// The least number of bytes that is counted, the allocations counted, and the
-/// one of them that is refused.
+/// Inclusive byte range, allocations counted, and the one to refuse.
 static COUNTED: AtomicUsize = AtomicUsize::new(usize::MAX);
+static COUNTED_MAX: AtomicUsize = AtomicUsize::new(usize::MAX);
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static TURN: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 fn refuses(bytes: usize) -> bool {
     LARGEST.fetch_max(bytes, SeqCst);
-    let turn = bytes >= COUNTED.load(SeqCst) && COUNT.fetch_add(1, SeqCst) == TURN.load(SeqCst);
+    let turn = bytes >= COUNTED.load(SeqCst)
+        && bytes <= COUNTED_MAX.load(SeqCst)
+        && COUNT.fetch_add(1, SeqCst) == TURN.load(SeqCst);
     turn || bytes >= REFUSED.load(SeqCst)
 }
 
@@ -79,6 +81,9 @@ unsafe impl GlobalAlloc for Refusing {
 
 #[global_allocator]
 static ALLOCATOR: Refusing = Refusing;
+
+#[path = "failed_allocations/blocks.rs"]
+mod blocks;
 
 const SIDE: u32 = 300;
 
@@ -430,6 +435,7 @@ fn storage_that_is_refused_is_told_from_damage() {
         return in_turn::child(&turn);
     }
     check_header();
+    blocks::check();
     let samples: Vec<u8> = (0..SIDE * SIDE)
         .map(|index| (index.wrapping_mul(2_654_435_761) >> 21) as u8)
         .collect();

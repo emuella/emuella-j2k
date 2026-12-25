@@ -7156,7 +7156,11 @@ fn encode_no_decomp_component_block_parallel(
             .checked_mul(usize::from(height))
             .ok_or(CodestreamError::SizeOverflow)?
             .min(PARALLEL_ENCODE_BLOCK_SEGMENT_CAPACITY);
-        Vec::with_capacity(block_segment_capacity)
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(block_segment_capacity)
+            .map_err(|_| CodestreamError::allocation_failed())?;
+        bytes
     } else {
         Vec::new()
     };
@@ -7206,8 +7210,9 @@ fn reserve_encoded_no_decomp_block_segments(
         .len()
         .checked_add(total_len)
         .ok_or(CodestreamError::SizeOverflow)?;
-    segments.reserve(total_len);
-    Ok(())
+    segments
+        .try_reserve(total_len)
+        .map_err(|_| CodestreamError::allocation_failed())
 }
 
 #[cfg(feature = "parallel")]
@@ -7226,8 +7231,9 @@ fn reserve_encoded_no_decomp_component_segments(
         .len()
         .checked_add(total_len)
         .ok_or(CodestreamError::SizeOverflow)?;
-    segments.reserve(total_len);
-    Ok(())
+    segments
+        .try_reserve(total_len)
+        .map_err(|_| CodestreamError::allocation_failed())
 }
 
 #[cfg(feature = "parallel")]
@@ -7922,8 +7928,9 @@ fn reserve_encoded_decomp_subband_segments(
         .len()
         .checked_add(total_len)
         .ok_or(CodestreamError::SizeOverflow)?;
-    segments.reserve(total_len);
-    Ok(())
+    segments
+        .try_reserve(total_len)
+        .map_err(|_| CodestreamError::allocation_failed())
 }
 
 #[cfg(feature = "parallel")]
@@ -8036,8 +8043,9 @@ fn reserve_encoded_decomp_component_segments(
         .len()
         .checked_add(total_len)
         .ok_or(CodestreamError::SizeOverflow)?;
-    segments.reserve(total_len);
-    Ok(())
+    segments
+        .try_reserve(total_len)
+        .map_err(|_| CodestreamError::allocation_failed())
 }
 
 #[cfg(feature = "parallel")]
@@ -9278,6 +9286,9 @@ fn encode_ht_no_decomp_component_blocks(
             let (included, missing_bitplanes, coding_passes, segment_len) =
                 if let Some(encoded) = encoded {
                     let segment_len = encoded.segment.len();
+                    segments
+                        .try_reserve(segment_len)
+                        .map_err(|_| CodestreamError::allocation_failed())?;
                     segments.extend_from_slice(&encoded.segment);
                     (
                         true,
@@ -28880,7 +28891,9 @@ fn code_block_segment_for_decode<'a>(
     }
 
     segment_scratch.clear();
-    segment_scratch.reserve(contribution.codeword_len);
+    segment_scratch
+        .try_reserve(contribution.codeword_len)
+        .map_err(|_| CodestreamError::allocation_failed())?;
     for range in &contribution.segment_ranges {
         let segment = checked_slice(payload, range.payload_offset, range.codeword_len)?;
         segment_scratch.extend_from_slice(segment);
@@ -28903,7 +28916,9 @@ fn code_block_segment_from_source<'a>(
     }
 
     segment_scratch.clear();
-    segment_scratch.reserve(contribution.codeword_len);
+    segment_scratch
+        .try_reserve(contribution.codeword_len)
+        .map_err(|_| CodestreamError::allocation_failed())?;
     if contribution.segment_ranges.is_empty() {
         payload.append_range(
             contribution.payload_offset,
@@ -29760,6 +29775,9 @@ fn tile_payload_spans_from_tile_parts<'a>(
 }
 
 fn map_tier1_error(error: tier1::Tier1Error) -> CodestreamError {
+    if error.is_allocation_failure() {
+        return CodestreamError::allocation_failed();
+    }
     if let tier1::Tier1Error::MalformedBitstream { reason } = error {
         return CodestreamError::InvalidMarker {
             offset: None,
@@ -31229,7 +31247,10 @@ struct HtCleanupQuadAccumulator {
 /// The HT refusal of a code-block that the workload profile traces, as the
 /// profile reports it.
 #[cfg(feature = "std")]
-fn ht_cleanup_trace_error(_error: ht::HtSetDecodeError) -> CodestreamError {
+fn ht_cleanup_trace_error(error: ht::HtSetDecodeError) -> CodestreamError {
+    if error.is_allocation_failure() {
+        return CodestreamError::allocation_failed();
+    }
     ht_cleanup_pass_segment_layout_error(ht::HtLayoutError::SizeOverflow)
 }
 
@@ -31247,10 +31268,16 @@ fn accumulate_ht_cleanup_octet_workload(
     let line_pair_count = usize::from(height).div_ceil(2);
     let quad_columns = usize::from(width).div_ceil(2);
     let octet_columns = usize::from(width).div_ceil(4);
-    let mut octets = vec![HtCleanupOctetAccumulator::default(); line_pair_count * octet_columns];
+    let mut octets = filled(
+        line_pair_count * octet_columns,
+        HtCleanupOctetAccumulator::default(),
+    )?;
     let predictor_count = quad_columns + 1;
-    let mut quads = vec![HtCleanupQuadAccumulator::default(); line_pair_count * quad_columns];
-    let mut south_predictors = vec![0_u32; line_pair_count * predictor_count];
+    let mut quads = filled(
+        line_pair_count * quad_columns,
+        HtCleanupQuadAccumulator::default(),
+    )?;
+    let mut south_predictors = filled(line_pair_count * predictor_count, 0_u32)?;
     for sample in samples {
         let (x, y) = (usize::from(sample.x), usize::from(sample.y));
         let (line_pair, quad_column) = (y / 2, x / 2);
@@ -31501,6 +31528,9 @@ pub fn htj2k_lossless_no_decomp_workload_profile(
                 ht::HtCodeBlockDimensions::new(contribution.width, contribution.height)
                     .map_err(ht_cleanup_pass_segment_layout_error)?;
             cleanup_samples.clear();
+            cleanup_samples
+                .try_reserve(active_dimensions.coefficient_count())
+                .map_err(|_| CodestreamError::allocation_failed())?;
             let end = ht::trace_ht_cleanup(
                 active_dimensions.width(),
                 active_dimensions.height(),

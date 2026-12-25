@@ -314,6 +314,8 @@ impl<'a> RawDecoder<'a> {
 
 pub(super) struct Encoder<'a> {
     bytes: &'a mut Vec<u8>,
+    block_start: usize,
+    refused: bool,
     segment_start: usize,
     contexts: [Context; CONTEXT_COUNT],
     interval: u32,
@@ -399,6 +401,8 @@ impl<'a> Encoder<'a> {
         let segment_start = bytes.len();
         Self {
             bytes,
+            block_start: segment_start,
+            refused: false,
             segment_start,
             contexts: initial_contexts(),
             interval: 0x8000,
@@ -545,7 +549,7 @@ impl<'a> Encoder<'a> {
             }
         }
         self.emit_raw_byte();
-        debug_assert_ne!(self.bytes.last().copied(), Some(0xff));
+        debug_assert!(self.refused || self.bytes.last().copied() != Some(0xff));
     }
 
     pub(super) fn reset_contexts(&mut self) {
@@ -642,7 +646,7 @@ impl<'a> Encoder<'a> {
 
     fn emit_raw_byte(&mut self) {
         let byte = self.raw_byte;
-        self.bytes.push(byte);
+        self.commit_byte(byte);
         self.raw_capacity = if byte == 0xff { 7 } else { 8 };
         self.raw_free = self.raw_capacity;
         self.raw_byte = 0;
@@ -654,8 +658,27 @@ impl<'a> Encoder<'a> {
         }
     }
 
+    // Keep a refusal until the end of this pass or its termination. The
+    // bit coder can finish its register updates without branching on every
+    // decision. Once refused the vector stays full, so no further byte
+    // can be written.
     fn commit_byte(&mut self, byte: u8) {
+        if self.bytes.len() == self.bytes.capacity()
+            && (self.refused || self.bytes.try_reserve(1).is_err())
+        {
+            self.refused = true;
+            return;
+        }
         self.bytes.push(byte);
+    }
+
+    pub(super) fn check_output(&mut self) -> Result<()> {
+        if self.refused {
+            let bytes = self.bytes.len() + 1;
+            self.bytes.truncate(self.block_start);
+            return Err(Tier1Error::allocation_failed(bytes));
+        }
+        Ok(())
     }
 }
 

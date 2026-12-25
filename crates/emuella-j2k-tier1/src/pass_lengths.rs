@@ -208,7 +208,7 @@ impl<'a> PassLengths<'a> {
             cuts,
             start: output,
             predictable,
-            tail: Vec::with_capacity(1 + MOST_TAIL),
+            tail: Vec::new(),
         })
     }
 
@@ -217,6 +217,25 @@ impl<'a> PassLengths<'a> {
         match self {
             Self::Passes(_, _, most) => all.min(*most),
             Self::None | Self::Segments(_) | Self::Cuts(_) => all,
+        }
+    }
+
+    /// One entry per pass at most. Termination of a copy also looks
+    /// back at the preceding byte.
+    pub(super) fn prepare(&mut self, count: u16, style: super::CodeBlockStyle) -> Result<()> {
+        let count = usize::from(count);
+        match self {
+            Self::None => Ok(()),
+            Self::Segments(lengths) => {
+                let multiple =
+                    style.terminates_each_pass() || style.uses_selective_arithmetic_bypass();
+                super::reserve(lengths, if multiple { count } else { 1 })
+            }
+            Self::Passes(passes, _, _) => super::reserve(passes, count),
+            Self::Cuts(cuts) => {
+                super::reserve(cuts.cuts, count)?;
+                super::reserve(&mut cuts.tail, 1 + MOST_TAIL)
+            }
         }
     }
 

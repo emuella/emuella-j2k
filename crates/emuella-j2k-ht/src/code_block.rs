@@ -53,7 +53,8 @@ pub enum HtSetDecodeErrorKind {
     Unsupported,
 }
 
-/// A refusal from [`decode_ht_set`].
+/// A refusal from [`decode_ht_set`]. Check [`Self::is_allocation_failure`]
+/// before interpreting the kind as a property of the block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HtSetDecodeError {
     pub kind: HtSetDecodeErrorKind,
@@ -61,6 +62,18 @@ pub struct HtSetDecodeError {
 }
 
 impl HtSetDecodeError {
+    // Keep the exhaustive kind and the public fields. All unsupported
+    // blocks have a reason, so an empty reason is reserved for storage.
+    const fn allocation_failed() -> Self {
+        Self::unsupported("")
+    }
+
+    /// Whether the system refused storage for an HT code-block.
+    #[must_use]
+    pub const fn is_allocation_failure(&self) -> bool {
+        matches!(self.kind, HtSetDecodeErrorKind::Unsupported) && self.message.is_empty()
+    }
+
     const fn invalid(message: &'static str) -> Self {
         Self {
             kind: HtSetDecodeErrorKind::Invalid,
@@ -78,6 +91,9 @@ impl HtSetDecodeError {
 
 impl fmt::Display for HtSetDecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_allocation_failure() {
+            return f.write_str("could not allocate storage for an HT code-block");
+        }
         f.write_str(self.message)
     }
 }
@@ -120,6 +136,17 @@ pub struct HtSetScratch {
 impl HtSetScratch {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn reserve_samples(&mut self, samples: usize) -> Result<(), HtSetDecodeError> {
+        self.magnitudes.clear();
+        self.flags.clear();
+        self.magnitudes
+            .try_reserve(samples)
+            .map_err(|_| HtSetDecodeError::allocation_failed())?;
+        self.flags
+            .try_reserve(samples)
+            .map_err(|_| HtSetDecodeError::allocation_failed())
     }
 
     /// Capacity-based heap bytes this scratch keeps between sets: the
@@ -327,11 +354,12 @@ fn decode_ht_set_with(
     // The sample state's storage is reserved first, as resizing it would
     // reserve it, so the scratch retains the same bytes on every path.
     let samples = grid.stride * quad_height * 2;
-    scratch.magnitudes.clear();
-    scratch.magnitudes.reserve(samples);
-    scratch.flags.clear();
-    scratch.flags.reserve(samples);
+    scratch.reserve_samples(samples)?;
     let prefix_len = cleanup_prefix_len(request.cleanup).inspect_err(|_| output.fill(0))?;
+    #[cfg(feature = "std")]
+    if matches!(decoder, CleanupDecoder::Native(_)) {
+        scratch.native.reserve_prefix(prefix_len)?;
+    }
     // A cleanup pass alone that the native kernel decodes needs no sample
     // state: its coefficients become the doubled form in place. Where the
     // kernel's result is not accepted, it would not be accepted below either,
@@ -1235,9 +1263,8 @@ pub fn trace_ht_cleanup(
         stride: quad_width * 2,
     };
     let samples = grid.stride * quad_height * 2;
-    scratch.magnitudes.clear();
+    scratch.reserve_samples(samples)?;
     scratch.magnitudes.resize(samples, 0);
-    scratch.flags.clear();
     scratch.flags.resize(samples, 0);
     let state = &mut SampleState {
         grid,
@@ -1454,6 +1481,15 @@ mod native {
     }
 
     impl NativeCleanupScratch {
+        // The prefix excludes the suffix of at least two bytes. One
+        // appended byte still fits within the segment length.
+        pub(super) fn reserve_prefix(&mut self, len: usize) -> Result<(), super::HtSetDecodeError> {
+            self.magnitude_sign.clear();
+            self.magnitude_sign
+                .try_reserve(len + 1)
+                .map_err(|_| super::HtSetDecodeError::allocation_failed())
+        }
+
         pub(super) fn retained_heap_bytes(&self) -> usize {
             self.magnitude_sign.capacity()
         }
@@ -1600,7 +1636,6 @@ mod native {
         if stuffing_bit_after_ff(prefix) {
             return None;
         }
-        scratch.magnitude_sign.clear();
         scratch.magnitude_sign.extend_from_slice(prefix);
         scratch.magnitude_sign.push(0xff);
         let views = HtCleanupPassSegmentViews {
