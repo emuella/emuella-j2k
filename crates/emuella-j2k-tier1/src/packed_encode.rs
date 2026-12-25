@@ -77,21 +77,21 @@ impl Scratch {
         coefficients: &[i32],
         row_stride: usize,
         spec: CodeBlockEncodeSpec,
-    ) -> (Context<'_>, u32) {
+    ) -> Result<(Context<'_>, u32)> {
         let width = usize::from(spec.dimensions.width());
         let height = usize::from(spec.dimensions.height());
         let stride = width + 2;
         let len = stride * (height + 2);
         // Exact reservation bounds each retained capacity by the largest padded
         // shape seen, without relying on amortised vector growth for this state.
-        prepare_buffer(&mut self.states, len);
-        prepare_buffer(&mut self.signs, len);
-        prepare_buffer(&mut self.magnitudes, len);
+        prepare_buffer(&mut self.states, len)?;
+        prepare_buffer(&mut self.signs, len)?;
+        prepare_buffer(&mut self.magnitudes, len)?;
         self.states.fill(0);
         let chunks = width.div_ceil(16);
-        prepare_buffer(&mut self.words, height.div_ceil(4) * chunks);
+        prepare_buffer(&mut self.words, height.div_ceil(4) * chunks)?;
         self.words.fill(Word::default());
-        prepare_buffer(&mut self.origins, height.div_ceil(4) * chunks);
+        prepare_buffer(&mut self.origins, height.div_ceil(4) * chunks)?;
         for (word, origin) in self.origins.iter_mut().enumerate() {
             // At most 64 by 64 samples: both fit a byte.
             *origin = (((word % chunks) * 16) as u8, ((word / chunks) * 4) as u8);
@@ -121,7 +121,7 @@ impl Scratch {
                 maximum = maximum.max(magnitude);
             }
         }
-        (
+        Ok((
             Context {
                 states: &mut self.states,
                 signs: &self.signs,
@@ -140,7 +140,7 @@ impl Scratch {
                 trace: &mut self.trace,
             },
             maximum,
-        )
+        ))
     }
 
     #[cfg(test)]
@@ -154,11 +154,14 @@ impl Scratch {
     }
 }
 
-fn prepare_buffer<T: Default + Clone>(buffer: &mut Vec<T>, len: usize) {
+fn prepare_buffer<T: Default + Clone>(buffer: &mut Vec<T>, len: usize) -> Result<()> {
     if buffer.capacity() < len {
-        buffer.reserve_exact(len - buffer.len());
+        buffer
+            .try_reserve_exact(len - buffer.len())
+            .map_err(|_| Tier1Error::allocation_failed(len * core::mem::size_of::<T>()))?;
     }
     buffer.resize(len, T::default());
+    Ok(())
 }
 
 struct Context<'a> {
@@ -313,7 +316,7 @@ pub(super) fn encode(
     scratch: &mut Scratch,
 ) -> Result<CodeBlockEncode> {
     debug_assert!(eligible(spec));
-    let (mut context, observed_maximum) = scratch.prepare(coefficients, row_stride, spec);
+    let (mut context, observed_maximum) = scratch.prepare(coefficients, row_stride, spec)?;
     let maximum = known_maximum.unwrap_or(observed_maximum);
     if maximum == 0 {
         return Ok(CodeBlockEncode {
@@ -339,6 +342,7 @@ pub(super) fn encode(
             byte_len: 0,
         });
     }
+    lengths.prepare(pass_count, style)?;
     let start = output.len();
     let mut encoder = ArithmeticEncoder::new(output);
     #[cfg(test)]
@@ -368,6 +372,7 @@ pub(super) fn encode(
                 }
             }
         }
+        encoder.check_output()?;
         lengths.pass_ends(&encoder, raw);
         if coding_segment_ends_after(style, pass, pass_count) {
             if raw {
@@ -375,6 +380,7 @@ pub(super) fn encode(
             } else {
                 encoder.finish();
             }
+            encoder.check_output()?;
             lengths.segment_ends(&encoder);
             if pass + 1 < pass_count {
                 if is_raw_coding_pass(style, pass + 1) {
@@ -559,7 +565,7 @@ mod tests {
                     code_block_style: 0,
                 };
                 let source = alloc::vec![0; usize::from(width) * usize::from(height)];
-                let (context, _) = scratch.prepare(&source, usize::from(width), spec);
+                let (context, _) = scratch.prepare(&source, usize::from(width), spec).unwrap();
                 assert!(context.words.len() <= 64);
                 assert_eq!(
                     context
@@ -601,9 +607,11 @@ mod tests {
         let source = alloc::vec![1; 33 * 5];
         for raw in [false, true] {
             let mut packed_scratch = Scratch::default();
-            let (mut packed, _) = packed_scratch.prepare(&source, 33, spec);
+            let (mut packed, _) = packed_scratch.prepare(&source, 33, spec).unwrap();
             let mut reference_scratch = CodeBlockEncodeScratch::new();
-            let mut reference = reference_scratch.prepare(33, 5, spec.subband, &source);
+            let mut reference = reference_scratch
+                .prepare(33, 5, spec.subband, &source)
+                .unwrap();
             let seed = packed.index(2, 1);
             let (word, mask) = packed.word_position(2, 1);
             packed.set_significant(seed, word, mask.trailing_zeros() as usize);
@@ -681,9 +689,11 @@ mod tests {
                 .collect::<Vec<_>>();
             for reverse in [false, true] {
                 let mut scratch = Scratch::default();
-                let (mut packed, _) = scratch.prepare(&source, width, spec);
+                let (mut packed, _) = scratch.prepare(&source, width, spec).unwrap();
                 let mut reference_scratch = CodeBlockEncodeScratch::new();
-                let mut reference = reference_scratch.prepare(width, height, spec.subband, &source);
+                let mut reference = reference_scratch
+                    .prepare(width, height, spec.subband, &source)
+                    .unwrap();
                 for step in 0..source.len() {
                     let sample = if reverse {
                         source.len() - 1 - step

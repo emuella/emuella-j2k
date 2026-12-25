@@ -5,8 +5,9 @@
 //! was the cause, and succeed again once the storage is there.
 //!
 //! It also refuses one allocation after another, so that no step between takes
-//! the refusal for a property of the input. An allocation that the codec does
-//! not check ends the process, so each of those calls has a process of its own.
+//! the refusal for a property of the input. All header checks run in this
+//! process, so an unchecked allocation fails the test outright. The broader
+//! sweeps use child processes for paths with known unchecked allocations.
 #![allow(unsafe_code)]
 
 use emuella_j2k::{
@@ -25,21 +26,27 @@ use emuella_j2k::{
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
+#[path = "failed_allocations/lines.rs"]
+mod lines;
+
 struct Refusing;
 
 /// The least number of bytes that is refused, and the most that was asked for.
 static REFUSED: AtomicUsize = AtomicUsize::new(usize::MAX);
 static LARGEST: AtomicUsize = AtomicUsize::new(0);
 
-/// The least number of bytes that is counted, the allocations counted, and the
-/// one of them that is refused.
+/// Inclusive byte range, allocations counted, and the one to refuse.
 static COUNTED: AtomicUsize = AtomicUsize::new(usize::MAX);
+static COUNTED_MAX: AtomicUsize = AtomicUsize::new(usize::MAX);
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static TURN: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 fn refuses(bytes: usize) -> bool {
     LARGEST.fetch_max(bytes, SeqCst);
-    let turn = bytes >= COUNTED.load(SeqCst) && COUNT.fetch_add(1, SeqCst) == TURN.load(SeqCst);
+    let turn = bytes >= COUNTED.load(SeqCst)
+        && bytes <= COUNTED_MAX.load(SeqCst)
+        && lines::counts(bytes)
+        && COUNT.fetch_add(1, SeqCst) == TURN.load(SeqCst);
     turn || bytes >= REFUSED.load(SeqCst)
 }
 
@@ -78,6 +85,9 @@ unsafe impl GlobalAlloc for Refusing {
 
 #[global_allocator]
 static ALLOCATOR: Refusing = Refusing;
+
+#[path = "failed_allocations/blocks.rs"]
+mod blocks;
 
 const SIDE: u32 = 300;
 
@@ -215,13 +225,224 @@ fn frame(file: &[u8], track: u32, options: &DecodeOptions) -> Result<Image, J2kE
     frame.decode(Mj2Picture::Frame, options)
 }
 
+/// Each tile has two components and two parts with one empty packet apiece.
+/// Tile-part order differs from tile order. Both headers give overrides.
+fn tiled_header() -> Vec<u8> {
+    fn segment(bytes: &mut Vec<u8>, marker: u8, data: &[u8]) {
+        bytes.extend([0xff, marker]);
+        bytes.extend((2 + data.len() as u16).to_be_bytes());
+        bytes.extend(data);
+    }
+
+    let mut bytes = vec![0xff, 0x4f];
+    let mut siz = vec![0, 0];
+    for word in [4_u32, 2, 0, 0, 2, 2, 0, 0] {
+        siz.extend(word.to_be_bytes());
+    }
+    siz.extend([0, 2, 7, 1, 1, 7, 1, 1]);
+    segment(&mut bytes, 0x51, &siz);
+    segment(&mut bytes, 0x52, &[0, 0, 0, 1, 0, 0, 4, 4, 0, 1]);
+    segment(&mut bytes, 0x5c, &[0x40, 64]);
+    let overrides = |bytes: &mut Vec<u8>, component| {
+        segment(bytes, 0x53, &[component, 0, 0, 4, 4, 0, 1]);
+        segment(bytes, 0x5d, &[component, 0x40, 64]);
+    };
+    overrides(&mut bytes, 0);
+    segment(&mut bytes, 0x5e, &[0, 0, 1]);
+    segment(&mut bytes, 0x5f, &[0, 0, 0, 1, 1, 2, 0]);
+    segment(&mut bytes, 0x57, &[0, 1, 1, 1, 1, 1, 1, 1, 1]);
+    let mut tlm = vec![0, 0x10];
+    let mut parts = Vec::new();
+    for part in 0..2 {
+        for tile in [1, 0] {
+            let start = parts.len();
+            segment(&mut parts, 0x90, &[0, tile, 0, 0, 0, 0, part, 2]);
+            if part == 0 {
+                overrides(&mut parts, 1);
+                segment(&mut parts, 0x5e, &[1, 0, 2]);
+            }
+            segment(&mut parts, 0x58, &[0, 1]);
+            parts.extend([0xff, 0x93, 0]);
+            let len = (parts.len() - start) as u32;
+            parts[start + 6..start + 10].copy_from_slice(&len.to_be_bytes());
+            tlm.push(tile);
+            tlm.extend((len as u16).to_be_bytes());
+        }
+    }
+    segment(&mut bytes, 0x55, &tlm);
+    bytes.extend(parts);
+    bytes.extend([0xff, 0xd9]);
+    bytes
+}
+
+/// Refuse each counted allocation in turn. Any abort fails the test outright.
+fn every_reservation<T: PartialEq, E: std::fmt::Debug>(
+    name: &str,
+    call: impl Fn() -> Result<T, E>,
+    allocation_failed: impl Fn(&E) -> bool,
+) {
+    COUNT.store(0, SeqCst);
+    COUNTED.store(0, SeqCst);
+    let expected = call();
+    COUNTED.store(usize::MAX, SeqCst);
+    let expected = expected.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    let count = COUNT.load(SeqCst);
+    assert_ne!(count, 0, "{name}");
+    for turn in 0..count {
+        COUNT.store(0, SeqCst);
+        TURN.store(turn, SeqCst);
+        COUNTED.store(0, SeqCst);
+        let result = call();
+        COUNTED.store(usize::MAX, SeqCst);
+        TURN.store(usize::MAX, SeqCst);
+        match result {
+            Err(error) if allocation_failed(&error) => {}
+            Err(error) => panic!("{name}, allocation {turn}: {error:?}"),
+            Ok(_) => panic!("{name}, allocation {turn} succeeded"),
+        }
+    }
+    assert!(call().is_ok_and(|again| again == expected), "{name}");
+    eprintln!("{name} checked {count} individual refusals");
+}
+
+fn check_unchanged_output(bytes: &[u8]) {
+    use emuella_j2k::{ImageViewMut, decode_into};
+    let info = ImageInfo::new(
+        8,
+        8,
+        2,
+        SampleFormat::U8,
+        ColorModel::Unknown,
+        ComponentLayout::Interleaved,
+    )
+    .unwrap();
+    let options = DecodeOptions::default().with_mode(DecodeMode::Components);
+    let decode = |samples: &mut [u8]| {
+        decode_into(
+            bytes,
+            &mut ImageViewMut::Interleaved {
+                info: &info,
+                samples,
+                stride_bytes: 16,
+            },
+            &options,
+        )
+    };
+    let mut samples = [0xa5; 128];
+    COUNT.store(0, SeqCst);
+    TURN.store(0, SeqCst);
+    COUNTED.store(0, SeqCst);
+    let result = decode(&mut samples);
+    COUNTED.store(usize::MAX, SeqCst);
+    TURN.store(usize::MAX, SeqCst);
+    assert!(matches!(result, Err(J2kError::AllocationFailed { .. })));
+    assert_eq!(samples, [0xa5; 128]);
+    decode(&mut samples).unwrap();
+    assert_eq!(samples, [128; 128]);
+}
+
+fn check_header() {
+    use emuella_j2k::{GeneralEncodePacketHeaders, GeneralEncodeTileParts, Part1SourceIndex};
+    use emuella_j2k_codestream::{CodestreamError, parse, part2::parse_part2_signalling};
+
+    let bytes = tiled_header();
+    let refused = |error: &J2kError| matches!(error, J2kError::AllocationFailed { .. });
+    every_reservation(
+        "slice header",
+        || parse(&bytes),
+        CodestreamError::is_allocation_failure,
+    );
+    every_reservation(
+        "positioned header",
+        || SourceDecoder::open(SliceSource::new(&bytes)).map(|source| source.header_bytes()),
+        refused,
+    );
+    every_reservation(
+        "source index",
+        || Part1SourceIndex::new(SliceSource::new(&bytes))?.inspect(),
+        refused,
+    );
+    let components = [GeneralEncodeComponent::new(8, false, &[128; 64], 8); 2];
+    let image = GeneralEncodeImage::new(8, 8, &components);
+    let options = GeneralEncodeOptions::default()
+        .with_tile_size(4, 4)
+        .with_decomposition_levels(1)
+        .with_tile_parts(GeneralEncodeTileParts::ByResolution);
+    for headers in [
+        GeneralEncodePacketHeaders::MainHeader,
+        GeneralEncodePacketHeaders::TilePartHeaders,
+    ] {
+        let markers = GeneralEncodeMarkers::default()
+            .with_tile_part_lengths(true)
+            .with_packet_lengths(true)
+            .with_packet_headers(headers);
+        let raw = encode_general_with(
+            &image,
+            &options,
+            &markers,
+            &GeneralEncodeControl::default().with_max_threads(1),
+        )
+        .unwrap();
+        check_unchanged_output(&raw);
+        every_reservation(
+            if headers == GeneralEncodePacketHeaders::MainHeader {
+                "PPM headers"
+            } else {
+                "PPT headers"
+            },
+            || parse(&raw),
+            CodestreamError::is_allocation_failure,
+        );
+    }
+    let ht = options.with_block_coder(GeneralEncodeBlockCoder::HighThroughput(
+        GeneralEncodeHtPasses::Cleanup,
+    ));
+    let raw = encode_general_with(
+        &image,
+        &ht,
+        &GeneralEncodeMarkers::default(),
+        &GeneralEncodeControl::default().with_max_threads(1),
+    )
+    .unwrap();
+    every_reservation(
+        "HT headers",
+        || parse(&raw),
+        CodestreamError::is_allocation_failure,
+    );
+    let mut part2 = bytes;
+    part2[6] = 0x80;
+    part2[7] = 0x20;
+    // A DFS definition the Part 1 styles do not select.
+    let sot = part2
+        .windows(2)
+        .position(|pair| pair == [0xff, 0x90])
+        .unwrap();
+    part2.splice(sot..sot, [0xff, 0x72, 0, 5, 1, 1, 0x80]);
+    every_reservation(
+        "Part 2 signalling",
+        || parse_part2_signalling(&part2),
+        CodestreamError::is_allocation_failure,
+    );
+    every_reservation(
+        "Part 2 index",
+        || Part1SourceIndex::new(SliceSource::new(&part2))?.inspect(),
+        refused,
+    );
+}
+
 // One test, because the allocator serves the whole process.
 #[test]
 fn storage_that_is_refused_is_told_from_damage() {
+    if std::env::var_os(blocks::CHILD).is_some() {
+        return blocks::check_prepared();
+    }
     #[cfg(unix)]
     if let Ok(turn) = std::env::var(in_turn::VARIABLE) {
         return in_turn::child(&turn);
     }
+    check_header();
+    blocks::check();
+    lines::check();
     let samples: Vec<u8> = (0..SIDE * SIDE)
         .map(|index| (index.wrapping_mul(2_654_435_761) >> 21) as u8)
         .collect();
@@ -379,7 +600,7 @@ mod in_turn {
     /// One flat tile whose packets are empty, so that a larger image and tile
     /// in SIZ still agree with them. Comments keep the state of the packets in
     /// proportion to the bytes.
-    fn enlarged(
+    pub(super) fn enlarged(
         side: u32,
         count: usize,
         comments: usize,

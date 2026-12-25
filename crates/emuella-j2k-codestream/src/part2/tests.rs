@@ -1,6 +1,7 @@
 //! Hand-built headers for every marker segment and extended field of Annex A
 //! of ISO/IEC 15444-2, and hostile variants of them.
 
+use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
 

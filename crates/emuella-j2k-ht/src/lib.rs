@@ -32,7 +32,10 @@ mod refinement_encoder;
 #[cfg(feature = "std")]
 use openjph_decoder::cleanup_bitplane_from_missing_msbs;
 
-pub use block_encoder::{HtCleanupEncodeError, HtCleanupEncodedBlock, encode_ht_cleanup_block};
+pub use block_encoder::{
+    HtCleanupBlockError, HtCleanupEncodeError, HtCleanupEncodedBlock, encode_ht_cleanup_block,
+    try_encode_ht_cleanup_block,
+};
 #[cfg(feature = "std")]
 pub use code_block::trace_ht_cleanup;
 pub use code_block::{
@@ -321,6 +324,8 @@ pub enum HtLayoutError {
     /// passes that require refinement handling.
     UnsupportedCodingPassCount { coding_passes: u16 },
     /// A caller-provided scratch or stream buffer is too small for the layout.
+    /// Both fields zero denote refused storage, which can also be tested
+    /// with [`Self::is_allocation_failure`].
     BufferTooSmall { required: usize, actual: usize },
     /// A caller-provided cleanup symbol slice does not match block geometry.
     SymbolCountMismatch { required: usize, actual: usize },
@@ -399,9 +404,35 @@ pub enum HtCleanupStreamKind {
     Vlc,
 }
 
+impl HtLayoutError {
+    #[cfg(feature = "std")]
+    const fn allocation_failed() -> Self {
+        Self::BufferTooSmall {
+            required: 0,
+            actual: 0,
+        }
+    }
+
+    /// The system refused storage. A short buffer always requires more
+    /// than was supplied, so the two cases are distinct.
+    #[must_use]
+    pub const fn is_allocation_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::BufferTooSmall {
+                required: 0,
+                actual: 0
+            }
+        )
+    }
+}
+
 impl fmt::Display for HtLayoutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            error if error.is_allocation_failure() => {
+                f.write_str("could not allocate HT cleanup reader storage")
+            }
             Self::InvalidCodeBlock { width, height } => {
                 write!(f, "invalid HTJ2K code-block dimensions {width}x{height}")
             }

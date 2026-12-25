@@ -14,6 +14,7 @@
 //! The readings chosen where Annex J misprints an equation or is silent are
 //! recorded in `docs/part2-component-transforms.md`.
 
+use crate::{HeaderItems, HeaderMap};
 use alloc::collections::BTreeMap;
 use alloc::collections::btree_map::Entry;
 use alloc::sync::Arc;
@@ -197,17 +198,17 @@ fn malformed(offset: usize, marker: Marker, message: &'static str) -> Codestream
 /// its marker segment's offset, which also identifies it.
 #[derive(Default)]
 struct Definitions<'a> {
-    arrays: BTreeMap<(u8, u8), (usize, &'a Part2Elements)>,
-    collections: BTreeMap<u8, (usize, &'a [Part2McCollection])>,
+    arrays: HeaderMap<(u8, u8), (usize, &'a Part2Elements)>,
+    collections: HeaderMap<u8, (usize, &'a [Part2McCollection])>,
     /// Whether a wavelet-based transform names a kernel that ATK defines.
     names_kernel: bool,
-    kernels: BTreeMap<u8, (usize, &'a Part2Kernel)>,
+    kernels: HeaderMap<u8, (usize, &'a Part2Kernel)>,
     order: Option<(usize, &'a [u8])>,
     coding: Option<(usize, Part2ComponentTransform)>,
 }
 
 impl<'a> Definitions<'a> {
-    fn new(header: &'a Part2Header) -> Self {
+    fn new(header: &'a Part2Header) -> Result<Self> {
         let mut definitions = Self::default();
         for segment in &header.segments {
             match &segment.content {
@@ -218,12 +219,12 @@ impl<'a> Definitions<'a> {
                 } => {
                     definitions
                         .arrays
-                        .insert((*kind as u8, *index), (segment.offset, elements));
+                        .set((*kind as u8, *index), (segment.offset, elements))?;
                 }
                 Part2SegmentContent::Kernel(kernel) => {
                     definitions
                         .kernels
-                        .insert(kernel.index, (segment.offset, kernel));
+                        .set(kernel.index, (segment.offset, kernel))?;
                 }
                 Part2SegmentContent::ComponentCollections { index, collections } => {
                     definitions.names_kernel |= collections.iter().any(|collection| {
@@ -237,7 +238,7 @@ impl<'a> Definitions<'a> {
                     });
                     definitions
                         .collections
-                        .insert(*index, (segment.offset, collections));
+                        .set(*index, (segment.offset, collections))?;
                 }
                 Part2SegmentContent::ComponentTransformOrder(order) => {
                     definitions.order = Some((segment.offset, order));
@@ -250,7 +251,7 @@ impl<'a> Definitions<'a> {
                 _ => {}
             }
         }
-        definitions
+        Ok(definitions)
     }
 
     /// Whether the header replaces any part of a transformation.
@@ -304,7 +305,7 @@ enum FilterSource {
 pub(crate) struct Resolver<'a> {
     siz: &'a SizMarker,
     main: Definitions<'a>,
-    tiles: BTreeMap<u16, Definitions<'a>>,
+    tiles: HeaderMap<u16, Option<Definitions<'a>>>,
     image_siz: SizMarker,
     /// The sampling factors of every codestream component, when they agree.
     common_sampling: Sampling,
@@ -341,8 +342,7 @@ impl<'a> Resolver<'a> {
             .iter()
             .all(|component| factors(component) == factors(first))
             .then(|| factors(first));
-        let mut image_siz = siz.clone();
-        image_siz.components = depths
+        let components = depths
             .iter()
             .map(|depth| ComponentParameters {
                 bits_per_sample: depth.bits_per_sample,
@@ -350,7 +350,8 @@ impl<'a> Resolver<'a> {
                 horizontal_separation: first.horizontal_separation,
                 vertical_separation: first.vertical_separation,
             })
-            .collect();
+            .collect_header()?;
+        let image_siz = SizMarker { components, ..*siz };
         if depths.iter().any(|depth| depth.bits_per_sample > 32) {
             return Err(unsupported(
                 None,
@@ -367,15 +368,18 @@ impl<'a> Resolver<'a> {
                     depth.bits_per_sample == component.bits_per_sample
                         && depth.signed == component.signed
                 });
+        let mut tiles = HeaderMap::default();
+        for header in &signalling.tile_parts {
+            if let Some(tile) = header.tile_index
+                && header.tile_part_index == 0
+            {
+                tiles.set(tile, Some(Definitions::new(header)?))?;
+            }
+        }
         Ok(Self {
             siz,
-            main: Definitions::new(&signalling.main),
-            tiles: signalling
-                .tile_parts
-                .iter()
-                .filter(|header| header.tile_part_index == 0)
-                .filter_map(|header| Some((header.tile_index?, Definitions::new(header))))
-                .collect(),
+            main: Definitions::new(&signalling.main)?,
+            tiles,
             image_siz,
             common_sampling,
             image_is_coded,
@@ -391,7 +395,7 @@ impl<'a> Resolver<'a> {
     /// wavelet coefficients where `irreversible[n]`. `None` leaves the tile to
     /// Part 1, whose component transform its COD may still select.
     pub(crate) fn tile(&mut self, tile_index: u16, irreversible: &[bool]) -> Result<Option<u32>> {
-        let own = self.tiles.remove(&tile_index);
+        let own = self.tiles.get_mut(&tile_index).and_then(Option::take);
         let in_force = InForce {
             tile: own.as_ref(),
             main: &self.main,

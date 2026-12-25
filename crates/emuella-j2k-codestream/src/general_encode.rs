@@ -66,8 +66,8 @@ use core::ops::{Range, RangeInclusive};
 
 use crate::ProgressionOrder;
 use crate::ht::{
-    HtCleanupEncodeError, HtRefinementEncodeError, HtRefinementEncodeRequest,
-    encode_ht_cleanup_block, encode_ht_refinement_segment,
+    HtCleanupBlockError, HtCleanupEncodeError, HtRefinementEncodeError, HtRefinementEncodeRequest,
+    encode_ht_refinement_segment, try_encode_ht_cleanup_block,
 };
 use crate::tier1::{
     CodeBlockDimensions, CodeBlockDistortionScratch, CodeBlockEncodeCut, CodeBlockEncodeDetail,
@@ -995,9 +995,24 @@ impl From<TransformError> for GeneralEncodeError {
 }
 
 impl From<Tier1Error> for GeneralEncodeError {
-    fn from(_error: Tier1Error) -> Self {
+    fn from(error: Tier1Error) -> Self {
+        if let Some(bytes) = error.allocation_bytes() {
+            return Self::AllocationFailed { bytes };
+        }
         Self::Internal {
             message: "Tier-1 refused an admitted code-block",
+        }
+    }
+}
+
+impl From<HtCleanupBlockError> for GeneralEncodeError {
+    fn from(error: HtCleanupBlockError) -> Self {
+        match error {
+            HtCleanupBlockError::AllocationFailed { bytes } => Self::AllocationFailed { bytes },
+            HtCleanupBlockError::Coding(error) => error.into(),
+            _ => Self::Internal {
+                message: "unexpected HT cleanup refusal",
+            },
         }
     }
 }
@@ -1011,7 +1026,10 @@ impl From<HtCleanupEncodeError> for GeneralEncodeError {
 }
 
 impl From<HtRefinementEncodeError> for GeneralEncodeError {
-    fn from(_error: HtRefinementEncodeError) -> Self {
+    fn from(error: HtRefinementEncodeError) -> Self {
+        if let HtRefinementEncodeError::AllocationFailed { bytes } = error {
+            return Self::AllocationFailed { bytes };
+        }
         Self::Internal {
             message: "the HT refinement passes refused an admitted code-block",
         }
@@ -3314,7 +3332,7 @@ impl BlockToCode {
         // its bytes.
         let cleanup = |coefficients: &[i32], stride, bitplanes: u8| {
             let block =
-                encode_ht_cleanup_block(coefficients, width, height, stride, bitplanes.max(2))?;
+                try_encode_ht_cleanup_block(coefficients, width, height, stride, bitplanes.max(2))?;
             Ok::<_, GeneralEncodeError>(block.map(|block| block.segment))
         };
 

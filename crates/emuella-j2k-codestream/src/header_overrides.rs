@@ -12,7 +12,7 @@ use super::{
     EffectiveHeaderState, MainHeaderState, QuantizationDeclaration, Result, TileHeaderState,
     coding_style_subband_count, invalid, transform,
 };
-use alloc::collections::{BTreeMap, BTreeSet};
+use super::{HeaderItems, HeaderList, HeaderMap};
 use alloc::vec::Vec;
 use core::ops::Deref;
 
@@ -39,28 +39,28 @@ impl ForComponent for ComponentQuantizationDeclaration {
 pub(super) struct ComponentOverrides<T> {
     segments: Vec<T>,
     /// Where in `segments` that of each component is.
-    places: BTreeMap<u16, usize>,
+    places: HeaderMap<u16, usize>,
 }
 
 impl<T> Default for ComponentOverrides<T> {
     fn default() -> Self {
         Self {
             segments: Vec::new(),
-            places: BTreeMap::new(),
+            places: HeaderMap::default(),
         }
     }
 }
 
 impl<T: ForComponent> ComponentOverrides<T> {
     /// Add `segment`, or return `false` when its component has one.
-    pub(super) fn insert(&mut self, segment: T) -> bool {
+    pub(super) fn insert(&mut self, segment: T) -> Result<bool> {
         let component = segment.component();
         if self.overrides(component) {
-            return false;
+            return Ok(false);
         }
-        self.places.insert(component, self.segments.len());
-        self.segments.push(segment);
-        true
+        self.places.insert_once(component, self.segments.len())?;
+        self.segments.try_append_one(segment)?;
+        Ok(true)
     }
 
     pub(super) fn get(&self, component: u16) -> Option<&T> {
@@ -74,7 +74,7 @@ impl<T: ForComponent> ComponentOverrides<T> {
     }
 
     pub(super) fn overrides(&self, component: u16) -> bool {
-        self.places.contains_key(&component)
+        self.places.get(&component).is_some()
     }
 }
 
@@ -107,11 +107,11 @@ impl TileHeaderState {
 #[derive(Default)]
 pub(super) struct Served {
     /// The most of those looked at so far, by the offset of the marker segment.
-    most: BTreeMap<usize, usize>,
+    most: HeaderMap<usize, usize>,
     /// The tiles whose components were checked together and that have no QCD.
     /// Under `Some`, those whose COD gives that many sub-bands, and under
     /// `None` those without a COD.
-    tiles: BTreeMap<Option<usize>, Tiles>,
+    tiles: HeaderMap<Option<usize>, Tiles>,
 }
 
 /// Tiles that leave the same style to the components that they do not name.
@@ -119,25 +119,27 @@ pub(super) struct Served {
 struct Tiles {
     count: usize,
     /// How many of them name each component.
-    naming: BTreeMap<u16, usize>,
+    naming: HeaderMap<u16, usize>,
 }
 
 impl Served {
     /// Raise what `declaration` serves to `subbands`.
-    fn raise(&mut self, declaration: &QuantizationDeclaration, subbands: usize) {
+    fn raise(&mut self, declaration: &QuantizationDeclaration, subbands: usize) -> Result<()> {
         if declaration.serves_tiles {
-            let most = self.most.entry(declaration.marker_offset).or_insert(0);
+            let most = self.most.get_or_default(declaration.marker_offset)?;
             *most = subbands.max(*most);
         }
+        Ok(())
     }
 
     /// Count a tile with the components that it names.
-    fn count(&mut self, style: Option<usize>, named: impl Iterator<Item = u16>) {
-        let tiles = self.tiles.entry(style).or_default();
+    fn count(&mut self, style: Option<usize>, named: impl Iterator<Item = u16>) -> Result<()> {
+        let tiles = self.tiles.get_or_default(style)?;
         tiles.count += 1;
         for component in named {
-            *tiles.naming.entry(component).or_insert(0) += 1;
+            *tiles.naming.get_or_default(component)? += 1;
         }
+        Ok(())
     }
 
     /// The most sub-bands that each declaration serves, once every tile is
@@ -146,20 +148,21 @@ impl Served {
         mut self,
         main: &MainHeaderState,
         inherited: &InheritedComponents,
-    ) -> BTreeMap<usize, usize> {
+    ) -> Result<HeaderMap<usize, usize>> {
         let tiles = core::mem::take(&mut self.tiles);
         for qcc in main.qcc.iter().filter(|qcc| qcc.declaration.serves_tiles) {
             let component = qcc.component_index;
-            for (style, tiles) in &tiles {
-                let looked_at = style.is_none() && inherited.decomposed.contains(&component);
+            for (style, tiles) in tiles.entries() {
+                let looked_at =
+                    style.is_none() && inherited.decomposed.binary_search(&component).is_ok();
                 let naming = tiles.naming.get(&component).copied().unwrap_or(0);
                 if !looked_at && naming < tiles.count {
                     let subbands = inherited.subbands[usize::from(component)];
-                    self.raise(&qcc.declaration, style.unwrap_or(subbands));
+                    self.raise(&qcc.declaration, style.unwrap_or(subbands))?;
                 }
             }
         }
-        self.most
+        Ok(self.most)
     }
 }
 
@@ -182,17 +185,17 @@ pub(super) struct InheritedComponents {
     components: u16,
     /// Those with an arbitrary decomposition by the main header, which they
     /// have in every tile without a COD.
-    decomposed: BTreeSet<u16>,
+    decomposed: Vec<u16>,
     /// Sub-bands of each component by the main header.
     subbands: Vec<usize>,
     /// How many of those that are not in `decomposed` have each number of
     /// sub-bands, and how many of them without a main QCC do.
-    by_subbands: BTreeMap<usize, usize>,
-    by_subbands_under_qcd: BTreeMap<usize, usize>,
+    by_subbands: Vec<(usize, usize)>,
+    by_subbands_under_qcd: Vec<(usize, usize)>,
     /// Those of them that have fewer steps than sub-bands.
-    short: BTreeSet<u16>,
+    short: Vec<u16>,
     /// How many of all components have each number of steps.
-    by_steps: BTreeMap<usize, usize>,
+    by_steps: Vec<(usize, usize)>,
 }
 
 /// Which components a tile looks at one by one, besides those that it names,
@@ -207,48 +210,67 @@ enum Unnamed {
     AsMain,
 }
 
-fn add_one(counts: &mut BTreeMap<usize, usize>, number: usize) {
-    *counts.entry(number).or_insert(0) += 1;
+fn add_one(counts: &mut HeaderMap<usize, usize>, number: usize) -> Result<()> {
+    *counts.get_or_default(number)? += 1;
+    Ok(())
+}
+
+// Keep the main totals in order so a tile need only skip the counts it exhausts.
+fn sorted_counts(counts: HeaderMap<usize, usize>) -> Result<Vec<(usize, usize)>> {
+    let mut entries = counts
+        .entries()
+        .map(|(&key, &value)| (key, value))
+        .collect_header()?;
+    entries.sort_unstable();
+    Ok(entries)
 }
 
 /// The first of `counts` that is not only of components counted in `without`.
 fn first_left<'a>(
-    mut counts: impl Iterator<Item = (&'a usize, &'a usize)>,
-    without: &BTreeMap<usize, usize>,
+    mut counts: impl Iterator<Item = &'a (usize, usize)>,
+    without: &HeaderMap<usize, usize>,
 ) -> Option<usize> {
     counts
-        .find(|(number, count)| without.get(number).copied().unwrap_or(0) < **count)
+        .find(|(number, count)| without.get(number).copied().unwrap_or(0) < *count)
         .map(|(number, _)| *number)
 }
 
 impl InheritedComponents {
     /// `subbands` has the number of each component by the main header.
-    pub(super) fn new(main: &MainHeaderState, counter: &Counter<'_>, subbands: Vec<usize>) -> Self {
-        let mut inherited = Self {
-            components: subbands.len() as u16,
-            decomposed: BTreeSet::new(),
-            by_subbands: BTreeMap::new(),
-            by_subbands_under_qcd: BTreeMap::new(),
-            short: BTreeSet::new(),
-            by_steps: BTreeMap::new(),
-            subbands,
-        };
-        for (component, subbands) in (0..).zip(&inherited.subbands) {
+    pub(super) fn new(
+        main: &MainHeaderState,
+        counter: &Counter<'_>,
+        subbands: Vec<usize>,
+    ) -> Result<Self> {
+        let mut decomposed = Vec::new();
+        let mut short = Vec::new();
+        let mut by_subbands = HeaderMap::default();
+        let mut by_subbands_under_qcd = HeaderMap::default();
+        let mut by_steps = HeaderMap::default();
+        for (component, subbands) in (0..).zip(&subbands) {
             let steps = main.quantization(component).subband_count();
-            add_one(&mut inherited.by_steps, steps);
+            add_one(&mut by_steps, steps)?;
             if counter.structure(None, Some(component)).is_some() {
-                inherited.decomposed.insert(component);
+                decomposed.try_append_one(component)?;
                 continue;
             }
-            add_one(&mut inherited.by_subbands, *subbands);
+            add_one(&mut by_subbands, *subbands)?;
             if !main.qcc.overrides(component) {
-                add_one(&mut inherited.by_subbands_under_qcd, *subbands);
+                add_one(&mut by_subbands_under_qcd, *subbands)?;
             }
             if steps < *subbands {
-                inherited.short.insert(component);
+                short.try_append_one(component)?;
             }
         }
-        inherited
+        Ok(Self {
+            components: subbands.len() as u16,
+            decomposed,
+            by_subbands: sorted_counts(by_subbands)?,
+            by_subbands_under_qcd: sorted_counts(by_subbands_under_qcd)?,
+            short,
+            by_steps: sorted_counts(by_steps)?,
+            subbands,
+        })
     }
 
     fn unnamed(tile_index: u16, tile: &TileHeaderState, counter: &Counter<'_>) -> Result<Unnamed> {
@@ -279,24 +301,24 @@ impl InheritedComponents {
     /// it has no COD.
     fn part1_named<'a>(&'a self, tile: &'a TileHeaderState) -> impl Iterator<Item = u16> + 'a {
         tile.named()
-            .filter(|component| !self.decomposed.contains(component))
+            .filter(|component| self.decomposed.binary_search(component).is_err())
     }
 
     /// The most sub-bands of a component that `tile` does not look at singly.
-    fn most_subbands(&self, tile: &TileHeaderState, unnamed: Unnamed) -> Option<usize> {
-        match unnamed {
+    fn most_subbands(&self, tile: &TileHeaderState, unnamed: Unnamed) -> Result<Option<usize>> {
+        Ok(match unnamed {
             Unnamed::Single => None,
             Unnamed::Alike(subbands) => {
                 (tile.named().count() < self.subbands.len()).then_some(subbands)
             }
             Unnamed::AsMain => {
-                let mut named = BTreeMap::new();
+                let mut named = HeaderMap::default();
                 for component in self.part1_named(tile) {
-                    add_one(&mut named, self.subbands[usize::from(component)]);
+                    add_one(&mut named, self.subbands[usize::from(component)])?;
                 }
                 first_left(self.by_subbands.iter().rev(), &named)
             }
-        }
+        })
     }
 
     /// The most sub-bands of a component of `tile` that has no QCC there, or
@@ -309,7 +331,7 @@ impl InheritedComponents {
         subbands: impl Fn(u16) -> Result<usize>,
     ) -> Result<Option<usize>> {
         let unnamed = Self::unnamed(tile_index, tile, counter)?;
-        let mut most = self.most_subbands(tile, unnamed);
+        let mut most = self.most_subbands(tile, unnamed)?;
         for component in self.singles(tile, unnamed) {
             if !tile.qcc.overrides(component) {
                 most = most.max(Some(subbands(component)?));
@@ -329,6 +351,9 @@ impl InheritedComponents {
         let remaining = counter.remaining();
         self.check_tile_together(state, counter, tile_index, served)
             .or_else(|error| {
+                if error.is_allocation_failure() {
+                    return Err(error);
+                }
                 // Report what the first component that fails does.
                 counter.restore(remaining);
                 for component in 0..self.components {
@@ -352,7 +377,7 @@ impl InheritedComponents {
         for component in self.singles(tile, unnamed) {
             check_tile_component(state, counter, tile_index, component, served)?;
         }
-        let Some(most) = self.most_subbands(tile, unnamed) else {
+        let Some(most) = self.most_subbands(tile, unnamed)? else {
             return Ok(());
         };
         if let Some(declaration) = &tile.qcd {
@@ -364,27 +389,27 @@ impl InheritedComponents {
         }
         let main = &state.main;
         let (short, under_qcd) = if let Unnamed::Alike(subbands) = unnamed {
-            let mut steps = BTreeMap::new();
+            let mut steps = HeaderMap::default();
             let mut under_qcd = self.subbands.len() - main.qcc.len();
             for component in tile.named() {
                 let declaration = main.quantization(component);
-                add_one(&mut steps, declaration.subband_count());
+                add_one(&mut steps, declaration.subband_count())?;
                 under_qcd -= usize::from(!main.qcc.overrides(component));
             }
-            served.count(Some(subbands), tile.named());
+            served.count(Some(subbands), tile.named())?;
             let least = first_left(self.by_steps.iter(), &steps);
             (
                 least.is_some_and(|least| least < subbands),
                 (under_qcd > 0).then_some(subbands),
             )
         } else {
-            let mut named = BTreeMap::new();
+            let mut named = HeaderMap::default();
             for component in self.part1_named(tile) {
                 if !main.qcc.overrides(component) {
-                    add_one(&mut named, self.subbands[usize::from(component)]);
+                    add_one(&mut named, self.subbands[usize::from(component)])?;
                 }
             }
-            served.count(None, tile.named());
+            served.count(None, tile.named())?;
             (
                 self.short.iter().any(|component| !tile.names(*component)),
                 first_left(self.by_subbands_under_qcd.iter().rev(), &named),
@@ -394,7 +419,7 @@ impl InheritedComponents {
             return Err(too_few_steps(&main.qcd));
         }
         if let Some(subbands) = under_qcd {
-            served.raise(&main.qcd, subbands);
+            served.raise(&main.qcd, subbands)?;
         }
         Ok(())
     }
@@ -418,7 +443,7 @@ fn check_tile_component(
     if !derived && declaration.subband_count() < subbands {
         return Err(too_few_steps(declaration));
     }
-    served.raise(declaration, subbands);
+    served.raise(declaration, subbands)?;
     Ok(())
 }
 

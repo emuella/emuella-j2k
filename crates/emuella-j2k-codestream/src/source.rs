@@ -229,6 +229,18 @@ impl<'a> BufferedSourceCursor<'a> {
         })
     }
 
+    /// Reserve the entire small marker window up front, while a refusal
+    /// can still be distinguished from an error returned by the source.
+    pub(crate) fn for_header(
+        source: &'a dyn CodestreamSource,
+        logical_position: u64,
+        window_capacity: usize,
+    ) -> super::Result<Self> {
+        let mut cursor = Self::new(source, logical_position, window_capacity)?;
+        cursor.window.bytes = super::header_vec(window_capacity)?;
+        Ok(cursor)
+    }
+
     pub const fn position(&self) -> u64 {
         self.logical_position
     }

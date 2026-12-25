@@ -178,8 +178,8 @@ pub(crate) struct GeneralPart1Tile {
 /// tile-header RGN overrides it for its component in that tile.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Maxshifts {
-    main: BTreeMap<u16, u8>,
-    tiles: BTreeMap<(u16, u16), u8>,
+    main: HeaderMap<u16, u8>,
+    tiles: HeaderMap<(u16, u16), u8>,
 }
 
 impl Maxshifts {
@@ -212,7 +212,7 @@ impl Maxshifts {
                     }
                     let component = declaration.component_index;
                     let repeated = if main_header {
-                        shifts.main.insert(component, declaration.shift).is_some()
+                        !shifts.main.insert_once(component, declaration.shift)?
                     } else {
                         let Some(tile_part) = tile_part.as_ref() else {
                             return Err(invalid(
@@ -228,10 +228,9 @@ impl Maxshifts {
                                 "a tile-header RGN belongs in the first tile-part header of its tile",
                             ));
                         }
-                        shifts
+                        !shifts
                             .tiles
-                            .insert((tile_part.tile_index, component), declaration.shift)
-                            .is_some()
+                            .insert_once((tile_part.tile_index, component), declaration.shift)?
                     };
                     if repeated {
                         return Err(invalid(
@@ -396,14 +395,15 @@ pub(crate) fn plan_with_part2(
     codestream: &Codestream,
     part2: Option<&Part2Signalling>,
 ) -> Result<GeneralPart1Admission> {
-    admit_with_part2(Some(input), codestream, part2).map(|admitted| GeneralPart1Admission {
+    let admitted = admit_with_part2(Some(input), codestream, part2)?;
+    Ok(GeneralPart1Admission {
         tiles: admitted.tiles,
         transforms: admitted.transforms.map(Arc::new),
         points: admitted.points.map(Arc::new),
         offsets: admitted.offsets.map(Arc::new),
         quantisers: admitted.quantisers.map(Arc::new),
         masks: admitted.masks.map(Arc::new),
-        siz: codestream.siz.clone(),
+        siz: codestream.siz.try_copy()?,
         input_len: input.len(),
         marker_segments: codestream.markers.len(),
         header_digest: header_digest(input, codestream),
@@ -799,7 +799,7 @@ pub(crate) enum TilePayloads<'a> {
     Source {
         source: &'a dyn source::CodestreamSource,
         /// Each tile's tile-part payloads in codestream order.
-        spans: &'a BTreeMap<u16, Vec<SourcePayloadSpan>>,
+        spans: &'a HeaderMap<u16, Vec<SourcePayloadSpan>>,
     },
 }
 
@@ -1421,7 +1421,7 @@ fn admit_with_part2(
     let main_styles = match resolved {
         Some(_) => Vec::new(),
         None => {
-            let styles = codestream.effective_coding_styles().ok_or_else(|| {
+            let styles = codestream.try_effective_coding_styles()?.ok_or_else(|| {
                 invalid(
                     None,
                     Some(Marker::Cod),
@@ -1437,12 +1437,13 @@ fn admit_with_part2(
     let mut unplaced = resolved
         .as_ref()
         .and_then(|(headers, _)| headers.state.precinct_quantisers.as_ref())
-        .map(PrecinctQuantisers::unplaced);
+        .map(PrecinctQuantisers::unplaced)
+        .transpose()?;
     let mut transforms = part2
         .filter(|part2| part2.uses_component_transforms())
         .map(component_transform::Resolver::new)
         .transpose()?;
-    let masks = part2.and_then(VisualMasks::resolve);
+    let masks = part2.map(VisualMasks::resolve).transpose()?.flatten();
     let mut tiles = Vec::new();
     tiles
         .try_reserve_exact(rects.len())
@@ -1497,7 +1498,7 @@ fn admit_with_part2(
                 let irreversible = styles
                     .iter()
                     .map(|style| style.transform == WaveletTransform::Irreversible97)
-                    .collect::<Vec<_>>();
+                    .collect_header()?;
                 resolver.tile(rect.tile_index, &irreversible)?
             }
             None => None,
@@ -1530,7 +1531,7 @@ fn admit_with_part2(
         transforms,
         points,
         offsets: part2.map(DcOffsets::resolve).transpose()?.flatten(),
-        quantisers: part2.and_then(Quantisers::resolve),
+        quantisers: part2.map(Quantisers::resolve).transpose()?.flatten(),
         masks,
     })
 }
@@ -1928,7 +1929,7 @@ fn validate_tile_parts(codestream: &Codestream, rects: &[TileRect]) -> Result<()
             ));
         }
     }
-    let groups = RetainedTilePartGroups::new(&codestream.tiles);
+    let groups = RetainedTilePartGroups::new(&codestream.tiles)?;
     for rect in rects {
         let mut count = 0_usize;
         for (position, tile_part) in groups
@@ -2134,9 +2135,11 @@ fn derived_quantization(
     let steps = decomposition
         .bands()
         .iter()
-        .map(|band| transform::IrreversibleQuantizationStep::new(exponent(band), base.mantissa))
-        .collect::<core::result::Result<Vec<_>, _>>()
-        .map_err(|_| refusal("derived quantisation gives a sub-band an exponent above 31"))?;
+        .map(|band| {
+            transform::IrreversibleQuantizationStep::new(exponent(band), base.mantissa)
+                .map_err(|_| refusal("derived quantisation gives a sub-band an exponent above 31"))
+        })
+        .try_collect_header()?;
     let quantization = ComponentQuantization {
         steps,
         ..declaration.quantization
@@ -3505,13 +3508,13 @@ impl SourceTilePayload {
     pub(crate) fn read(
         scope: &CodestreamPacketScope<'_>,
         source: &dyn source::CodestreamSource,
-        spans: &BTreeMap<u16, Vec<SourcePayloadSpan>>,
+        spans: &HeaderMap<u16, Vec<SourcePayloadSpan>>,
         tile_index: u16,
     ) -> Result<Self> {
         let spans = spans
             .get(&tile_index)
             .ok_or(CodestreamError::SizeOverflow)?;
-        let mut retained = scope.retained_tile_parts(tile_index);
+        let mut retained = scope.retained_tile_parts(tile_index)?;
         for span in spans {
             if retained.next().map(|tile_part| tile_part.payload_len) != Some(Some(span.len)) {
                 return Err(CodestreamError::SizeOverflow);
@@ -3542,7 +3545,7 @@ impl SourceTilePayload {
         Ok(Self { bytes, ends })
     }
 
-    pub(crate) fn payload(&self) -> TilePartPayload<'_> {
+    pub(crate) fn payload(&self) -> Result<TilePartPayload<'_>> {
         let mut start = 0;
         let spans = self
             .ends
@@ -3555,11 +3558,11 @@ impl SourceTilePayload {
                 start = *end;
                 span
             })
-            .collect();
-        TilePartPayload {
+            .collect_header()?;
+        Ok(TilePartPayload {
             spans,
             len: self.bytes.len(),
-        }
+        })
     }
 }
 
@@ -3769,7 +3772,7 @@ fn decode_tile(
         TilePayloads::Input => scope.tile_payload_spans(tile.rect)?,
         TilePayloads::Source { source, spans } => {
             source_payload = SourceTilePayload::read(scope, source, spans, tile.rect.tile_index)?;
-            source_payload.payload()
+            source_payload.payload()?
         }
     };
     let plan = match kept {
@@ -5201,17 +5204,6 @@ impl ComponentGeometry<'_> {
         wide_irreversible: bool,
         contributions: &[PacketCodeBlockContribution],
     ) -> Result<TileLayout> {
-        let plans = self.window_plans(|slot| {
-            Ok(match self.style(slot)?.transform {
-                // Components above 16 bits synthesise whole: their checked
-                // synthesis refuses an overflow that the bounded synthesis
-                // has no checked form to report.
-                WaveletTransform::Reversible53 => !self.wide(siz, slot)?,
-                // The transform crate has bounded 9-7 synthesis in `f32`
-                // alone.
-                WaveletTransform::Irreversible97 => !wide_irreversible,
-            })
-        })?;
         let mut planes = Vec::new();
         planes
             .try_reserve_exact(self.decode_set.len())
@@ -5228,6 +5220,17 @@ impl ComponentGeometry<'_> {
             })
         };
         let whole_planes_fit = weighted(&planes)? <= MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES;
+        let plans = self.window_plans(whole_planes_fit, |slot| {
+            Ok(match self.style(slot)?.transform {
+                // Components above 16 bits synthesise whole: their checked
+                // synthesis refuses an overflow that the bounded synthesis
+                // has no checked form to report.
+                WaveletTransform::Reversible53 => !self.wide(siz, slot)?,
+                // The transform crate has bounded 9-7 synthesis in `f32`
+                // alone.
+                WaveletTransform::Irreversible97 => !wide_irreversible,
+            })
+        })?;
         let together = self.windows_are_smaller_together(&plans, &planes)?;
         // Found for the first slot that asks.
         let mut declared = None;
@@ -5480,6 +5483,7 @@ impl ComponentGeometry<'_> {
     /// retained tile-component.
     fn window_plans(
         &self,
+        whole_planes_fit: bool,
         eligible: impl Fn(usize) -> Result<bool>,
     ) -> Result<Vec<Option<transform::WindowSynthesisPlan>>> {
         let mut plans = Vec::new();
@@ -5488,7 +5492,15 @@ impl ComponentGeometry<'_> {
             .map_err(|_| CodestreamError::allocation_failed())?;
         for slot in 0..self.decode_set.len() {
             plans.push(if eligible(slot)? {
-                self.window_plan(slot, self.style(slot)?.transform)
+                match self.window_plan(slot, self.style(slot)?.transform) {
+                    Some(Ok(plan)) => Some(plan),
+                    // A failed plan may leave the whole plane to synthesise,
+                    // but cannot make an admitted tile appear too large.
+                    Some(Err(error)) if !whole_planes_fit && error.is_allocation_failure() => {
+                        return Err(CodestreamError::allocation_failed());
+                    }
+                    _ => None,
+                }
             } else {
                 None
             });
@@ -5513,7 +5525,8 @@ impl ComponentGeometry<'_> {
         &self,
         slot: usize,
         transform: WaveletTransform,
-    ) -> Option<transform::WindowSynthesisPlan> {
+    ) -> Option<core::result::Result<transform::WindowSynthesisPlan, transform::TransformError>>
+    {
         let output = self.windows.get(slot)?.output?;
         let retained = self.retained_resolution(slot).ok()?;
         if retained == 0
@@ -5556,10 +5569,11 @@ impl ComponentGeometry<'_> {
                 WaveletTransform::Reversible53 => transform::WaveletTransform::Reversible53,
                 WaveletTransform::Irreversible97 => transform::WaveletTransform::Irreversible97,
             },
-        )
-        .ok()?;
+        );
         #[cfg(test)]
-        self.windows.get(slot)?.assert_within(&plan);
+        if let Ok(plan) = &plan {
+            self.windows.get(slot)?.assert_within(plan);
+        }
         Some(plan)
     }
 
@@ -5572,23 +5586,34 @@ impl ComponentGeometry<'_> {
             .get(slot)
             .ok_or(CodestreamError::SizeOverflow)?;
         let retained = self.retained_resolution(slot)?;
+        let mut levels = Vec::new();
         if let Some(decomposition) = &topology.decomposition {
-            return decomposition
-                .nodes(retained)
-                .map(|node| {
-                    let resolution = topology.resolution(node.resolution)?;
-                    let (bounds, x, y) = node.path.project(resolution.bounds);
-                    SynthesisLevel::new(bounds, (x, y), node.split)
-                })
-                .collect();
+            levels
+                .try_reserve_exact(decomposition.nodes(retained).count())
+                .map_err(|_| CodestreamError::allocation_failed())?;
+            for node in decomposition.nodes(retained) {
+                let resolution = topology.resolution(node.resolution)?;
+                let (bounds, x, y) = node.path.project(resolution.bounds);
+                levels.push(SynthesisLevel::new(bounds, (x, y), node.split)?);
+            }
+        } else {
+            levels
+                .try_reserve_exact(usize::from(retained))
+                .map_err(|_| CodestreamError::allocation_failed())?;
+            for resolution in topology
+                .resolutions
+                .iter()
+                .skip(1)
+                .take(usize::from(retained))
+            {
+                levels.push(SynthesisLevel::new(
+                    resolution.bounds,
+                    (0, 0),
+                    Split::Joint,
+                )?);
+            }
         }
-        topology
-            .resolutions
-            .iter()
-            .skip(1)
-            .take(usize::from(retained))
-            .map(|resolution| SynthesisLevel::new(resolution.bounds, (0, 0), Split::Joint))
-            .collect()
+        Ok(levels)
     }
 }
 
@@ -5698,6 +5723,9 @@ fn decode_code_block_with_peak(
     };
     let coefficients = &mut workspace.coefficient_scratch;
     coefficients.clear();
+    coefficients
+        .try_reserve(decode_spec.dimensions.coefficient_count())
+        .map_err(|_| CodestreamError::allocation_failed())?;
     coefficients.resize(decode_spec.dimensions.coefficient_count(), 0);
     if segment.is_empty() {
         #[cfg(test)]
@@ -5778,6 +5806,10 @@ fn decode_ht_code_block(
     let count = usize::from(contribution.width) * usize::from(contribution.height);
     // The HT decoder writes every coefficient of a set it decodes, so only a
     // code-block without one needs its coefficients cleared here.
+    workspace
+        .coefficient_scratch
+        .try_reserve(count.saturating_sub(workspace.coefficient_scratch.len()))
+        .map_err(|_| CodestreamError::allocation_failed())?;
     workspace.coefficient_scratch.resize(count, 0);
     let magnitude_bitplanes = contribution.available_bitplanes;
     let Some(set) = decoded_ht_set(contribution) else {
@@ -5830,6 +5862,7 @@ fn decode_ht_code_block(
     #[cfg(not(all(test, feature = "std")))]
     let decoded = ht::decode_ht_set_as(&request, coefficients, &mut workspace.ht_scratch, form);
     decoded.map_err(|error| match error.kind {
+        _ if error.is_allocation_failure() => CodestreamError::allocation_failed(),
         ht::HtSetDecodeErrorKind::Invalid => invalid(None, None, error.message),
         ht::HtSetDecodeErrorKind::Unsupported => {
             general_unsupported(None, UnsupportedConstruct::HtBlockDecode, error.message)
@@ -5868,6 +5901,19 @@ fn pack_as_placed() -> bool {
 #[cfg(test)]
 fn pack_as_placed() -> bool {
     PACK_AS_PLACED.with(core::cell::Cell::get)
+}
+
+/// Keep storage and size errors separate from the sample failure that each
+/// synthesis reports in its own terms.
+fn synthesis_error(
+    error: transform::TransformError,
+    samples: impl FnOnce() -> CodestreamError,
+) -> CodestreamError {
+    if error.is_allocation_failure() || error == transform::TransformError::SizeOverflow {
+        error.into()
+    } else {
+        samples()
+    }
 }
 
 /// Decode and synthesise the slots coded with the reversible 5-3 transform.
@@ -6180,7 +6226,7 @@ fn reconstruct_reversible(
                         .unwrap_or_else(|| {
                             let scratch = &mut storage.transform_scratch;
                             scratch.clear();
-                            scratch.resize(config.scratch_len(), 0);
+                            resize_transform_scratch(scratch, config.scratch_len())?;
                             synthesise_plane(plane, config, scratch)
                         })
                 } else {
@@ -6194,16 +6240,18 @@ fn reconstruct_reversible(
                         &mut storage.transform_scratch,
                     )
                 };
-                synthesised.map_err(|_| {
-                    if wide {
-                        wide_reconstruction_unsupported()
-                    } else {
-                        invalid(
-                            None,
-                            Some(Marker::Cod),
-                            "inverse reversible 5-3 synthesis overflowed",
-                        )
-                    }
+                synthesised.map_err(|error| {
+                    synthesis_error(error, || {
+                        if wide {
+                            wide_reconstruction_unsupported()
+                        } else {
+                            invalid(
+                                None,
+                                Some(Marker::Cod),
+                                "inverse reversible 5-3 synthesis overflowed",
+                            )
+                        }
+                    })
                 })?;
                 if height == 1 && odd_y && split == Split::Joint {
                     for sample in &mut plane[..width] {
@@ -6495,7 +6543,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                         .synthesise_level(plane, level, T::synthesise_line, Some(T::is_finite))
                         .unwrap_or_else(|| {
                             scratch.clear();
-                            scratch.resize(config.scratch_len(), T::ZERO);
+                            resize_transform_scratch(scratch, config.scratch_len())?;
                             T::synthesise(plane, config, scratch)
                         })
                 } else {
@@ -6509,12 +6557,14 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                         scratch,
                     )
                 };
-                synthesised.map_err(|_| {
-                    invalid(
-                        None,
-                        Some(Marker::Cod),
-                        "inverse irreversible 9-7 synthesis produced a non-finite sample",
-                    )
+                synthesised.map_err(|error| {
+                    synthesis_error(error, || {
+                        invalid(
+                            None,
+                            Some(Marker::Cod),
+                            "inverse irreversible 9-7 synthesis produced a non-finite sample",
+                        )
+                    })
                 })?;
                 if height == 1 && odd_y && split == Split::Joint {
                     for sample in &mut plane[..width] {

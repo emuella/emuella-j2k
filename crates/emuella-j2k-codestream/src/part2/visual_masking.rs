@@ -11,7 +11,7 @@
 //! The readings chosen where Annex E misprints a field or is silent are
 //! recorded in `docs/part2-visual-masking.md`.
 
-use alloc::collections::BTreeMap;
+use crate::HeaderMap;
 
 use super::point_transform::power::power;
 use super::segments::{Part2SegmentContent, Part2VisualMasking, VMS};
@@ -25,31 +25,31 @@ const EXPONENT_PARTS: f64 = 128.0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VisualMasks {
     main: Segments,
-    tiles: BTreeMap<u16, Segments>,
+    tiles: HeaderMap<u16, Segments>,
 }
 
 /// The VMS segments of one header, each with its offset.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Segments {
     default: Option<(usize, Part2VisualMasking)>,
-    components: BTreeMap<u16, (usize, Part2VisualMasking)>,
+    components: HeaderMap<u16, (usize, Part2VisualMasking)>,
 }
 
 impl Segments {
-    fn new(header: &Part2Header) -> Self {
+    fn new(header: &Part2Header) -> Result<Self> {
         let mut segments = Self::default();
         for segment in &header.segments {
             if let Part2SegmentContent::VisualMasking(masking) = segment.content {
                 let entry = (segment.offset, masking);
                 match masking.component {
                     Some(index) => {
-                        segments.components.insert(index, entry);
+                        segments.components.set(index, entry)?;
                     }
                     None => segments.default = Some(entry),
                 }
             }
         }
-        segments
+        Ok(segments)
     }
 
     fn get(&self, component: u16) -> Option<&(usize, Part2VisualMasking)> {
@@ -63,15 +63,18 @@ impl Segments {
 
 impl VisualMasks {
     /// The masking of `signalling`, or `None` when it has no VMS segment.
-    pub(crate) fn resolve(signalling: &Part2Signalling) -> Option<Self> {
-        let main = Segments::new(&signalling.main);
-        let tiles = signalling
-            .tile_parts
-            .iter()
-            .filter_map(|header| Some((header.tile_index?, Segments::new(header))))
-            .filter(|(_, segments)| !segments.is_empty())
-            .collect::<BTreeMap<_, _>>();
-        (!main.is_empty() || !tiles.is_empty()).then_some(Self { main, tiles })
+    pub(crate) fn resolve(signalling: &Part2Signalling) -> Result<Option<Self>> {
+        let main = Segments::new(&signalling.main)?;
+        let mut tiles = HeaderMap::default();
+        for header in &signalling.tile_parts {
+            if let Some(tile) = header.tile_index {
+                let segments = Segments::new(header)?;
+                if !segments.is_empty() {
+                    tiles.set(tile, segments)?;
+                }
+            }
+        }
+        Ok((!main.is_empty() || !tiles.is_empty()).then_some(Self { main, tiles }))
     }
 
     /// The segment in force: that of the component in the tile's header, that

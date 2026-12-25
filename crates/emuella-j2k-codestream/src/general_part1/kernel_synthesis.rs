@@ -106,7 +106,7 @@ fn synthesise<T: Copy + Default + Send + Sync>(
         } else {
             along(plane, band.split)
         };
-        synthesised.map_err(&failure)?;
+        synthesised.map_err(|error| super::synthesis_error(error, || failure(error)))?;
     }
     Ok(())
 }

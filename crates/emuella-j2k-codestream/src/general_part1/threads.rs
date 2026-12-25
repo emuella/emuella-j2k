@@ -446,8 +446,9 @@ impl Threads {
     /// groups. Each line's result depends on that line alone, so the samples
     /// equal the plane form's whatever thread synthesises each line. With
     /// `finite`, every sample must satisfy it before and after the
-    /// synthesis, as the 9-7 plane forms require. Any failure returns an
-    /// error; the caller reports every failure of one level alike.
+    /// synthesis, as the 9-7 plane forms require. Once synthesis starts,
+    /// storage failures are errors too, as a retry would transform some
+    /// rows twice.
     #[cfg(feature = "std")]
     pub(super) fn synthesise_level<T: Copy + Default + Send + Sync>(
         &self,
@@ -556,8 +557,9 @@ where
     let rows = threads_of.run(
         helpers,
         plane.chunks_mut(height.div_ceil(threads) * stride),
-        || vec![T::default(); width],
+        Vec::new,
         |read, _, band| {
+            resize_transform_scratch(read, width)?;
             for row in band.chunks_mut(stride) {
                 let row = &mut row[..width];
                 if finite.is_some_and(|finite| !row.iter().all(finite)) {
@@ -584,8 +586,10 @@ where
     let columns = threads_of.run(
         helpers,
         groups.into_iter(),
-        || (vec![T::default(); height], vec![T::default(); height]),
+        || (Vec::new(), Vec::new()),
         |(column, work), _, mut group| {
+            resize_transform_scratch(column, height)?;
+            resize_transform_scratch(work, height)?;
             for x in 0..group.first().map_or(0, |part| part.len()) {
                 for (sample, part) in column.iter_mut().zip(&group) {
                     *sample = part[x];

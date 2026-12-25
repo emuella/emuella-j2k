@@ -1806,7 +1806,7 @@ fn coded_block(
 #[test]
 fn refinement_passes_code_only_what_they_can_reach() {
     let cleanup = |row: &[i32]| {
-        let block = encode_ht_cleanup_block(row, row.len() as u16, 1, row.len(), 14);
+        let block = try_encode_ht_cleanup_block(row, row.len() as u16, 1, row.len(), 14);
         (1, block.unwrap().unwrap().segment)
     };
     let coded = |row: &[i32], bitplanes, coder| {

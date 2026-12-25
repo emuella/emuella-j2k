@@ -11,7 +11,7 @@ use core::mem::size_of;
 use super::{
     Irreversible97Edges, Reversible53Edges, TransformBand, TransformError, WaveletTransform,
     floor_div2_sum_bounded, floor_div4_sum_plus_two_bounded, inverse_irreversible_9_7_line,
-    transform_line_inverse_bounded,
+    reserve_to, resize_fallibly, transform_line_inverse_bounded,
 };
 
 /// Checked half-open rectangle in one component or subband coordinate grid.
@@ -727,28 +727,6 @@ impl<T: Copy + Default> WindowSynthesisWorkspace<T> {
     }
 }
 
-fn reserve_to<T>(values: &mut Vec<T>, capacity: usize) -> Result<(), TransformError> {
-    if values.capacity() < capacity {
-        values
-            .try_reserve_exact(capacity - values.len())
-            .map_err(|_| TransformError::allocation_failed())?;
-    }
-    Ok(())
-}
-
-fn resize_fallibly<T: Copy + Default>(
-    values: &mut Vec<T>,
-    len: usize,
-) -> Result<(), TransformError> {
-    if values.len() < len {
-        values
-            .try_reserve_exact(len - values.len())
-            .map_err(|_| TransformError::allocation_failed())?;
-    }
-    values.resize(len, T::default());
-    Ok(())
-}
-
 fn validate_plan<T>(
     coefficients: &WindowCoefficientPlane<T>,
     plan: &WindowSynthesisPlan,
@@ -758,6 +736,7 @@ fn validate_plan<T>(
         || plan.levels.len() != usize::from(plan.decomposition_levels)
         || coefficients.levels.len() != plan.levels.len()
         || coefficients.lowest_low_low.region != plan.lowest_low_low
+        || coefficients.lowest_low_low.values.len() != region_len(plan.lowest_low_low)?
     {
         return Err(TransformError::InvalidWindow);
     }
@@ -766,6 +745,9 @@ fn validate_plan<T>(
             || planned.high_low != actual.high_low.region
             || planned.low_high != actual.low_high.region
             || planned.high_high != actual.high_high.region
+            || actual.high_low.values.len() != region_len(planned.high_low)?
+            || actual.low_high.values.len() != region_len(planned.low_high)?
+            || actual.high_high.values.len() != region_len(planned.high_high)?
         {
             return Err(TransformError::InvalidWindow);
         }
@@ -1049,7 +1031,7 @@ impl ParallelWindowSample for i32 {
             .map_err(|_| TransformError::SizeOverflow)?;
             let mut plane_remainder = Some(plane_root);
             let mut output_remainder = Some(output_root);
-            let mut jobs = Vec::with_capacity(active_workers);
+            let mut jobs = super::worker_jobs(active_workers)?;
             for worker_index in 0..active_workers {
                 let plane_token = plane_remainder.take().ok_or(TransformError::SizeOverflow)?;
                 let output_token = output_remainder
@@ -1252,20 +1234,20 @@ fn parallel_horizontal_phase<T: ParallelWindowSample>(
     {
         return Err(TransformError::InvalidWindow);
     }
-    output.resize(
+    resize_fallibly(
+        output,
         row_count
             .checked_mul(output_width)
             .ok_or(TransformError::SizeOverflow)?,
-        T::default(),
-    );
+    )?;
     let phase_len = row_count
         .checked_mul(line_len)
         .ok_or(TransformError::SizeOverflow)?;
     if phase_lines.len() < phase_len {
-        phase_lines.resize(phase_len, T::default());
+        resize_fallibly(phase_lines, phase_len)?;
     }
     if phase_line_work.len() < phase_len {
-        phase_line_work.resize(phase_len, T::default());
+        resize_fallibly(phase_line_work, phase_len)?;
     }
     if row_count == 0 {
         return Ok((0, 0, 0));
@@ -1380,7 +1362,7 @@ fn parallel_vertical_phase<T: ParallelWindowSample>(
         .checked_mul(line_len)
         .ok_or(TransformError::SizeOverflow)?;
     if phase_lines.len() < phase_len {
-        phase_lines.resize(phase_len, T::default());
+        resize_fallibly(phase_lines, phase_len)?;
     }
     if output_width == 0 {
         return Ok((0, 0, 0));
@@ -1406,7 +1388,7 @@ fn parallel_vertical_phase<T: ParallelWindowSample>(
         let output_samples = output_width
             .checked_mul(output_height)
             .ok_or(TransformError::SizeOverflow)?;
-        next.resize(output_samples, T::default());
+        resize_fallibly(next, output_samples)?;
         let direct_kernel_ns = if worker_count == 1 {
             let started = stage_start(collect_stage_timings);
             T::inverse_vertical_to_row_major(
@@ -1445,7 +1427,7 @@ fn parallel_vertical_phase<T: ParallelWindowSample>(
         }
     }
     if phase_line_work.len() < phase_len {
-        phase_line_work.resize(phase_len, T::default());
+        resize_fallibly(phase_line_work, phase_len)?;
     }
     let task_count = bounded_phase_task_count(worker_count);
     let chunk_columns = output_width.div_ceil(task_count.max(1).min(output_width));
@@ -1500,12 +1482,12 @@ fn parallel_vertical_phase<T: ParallelWindowSample>(
             record_maximum_task_ns(&lifting_maximum, started);
             Ok::<(), TransformError>(())
         })?;
-    next.resize(
+    resize_fallibly(
+        next,
         output_width
             .checked_mul(output_height)
             .ok_or(TransformError::SizeOverflow)?,
-        T::default(),
-    );
+    )?;
     let task_count = bounded_phase_task_count(worker_count);
     let chunk_rows = output_height.div_ceil(task_count.max(1).min(output_height));
     let output_maximum = core::sync::atomic::AtomicU64::new(0);
@@ -1816,12 +1798,12 @@ fn inverse_reversible_5_3_rows(
     }
     let [before, after] = spare;
     if !offset.is_multiple_of(2) {
-        before.resize(width, 0);
+        resize_fallibly(before, width)?;
         even_row(offset / 2, before);
     }
     // The row after the last odd one, where the signal has it.
     let after = if end.is_multiple_of(2) && end / 2 < low_rows {
-        after.resize(width, 0);
+        resize_fallibly(after, width)?;
         even_row(end / 2, after);
         Some(&*after)
     } else {
@@ -2298,6 +2280,29 @@ pub fn inverse_irreversible_9_7_window(
 #[cfg(test)]
 mod vertical_row_tests {
     use super::*;
+
+    #[test]
+    fn inconsistent_coefficient_storage_is_rejected_before_reserving_lines() {
+        let region = AxisAlignedRegion {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 4,
+        };
+        let plan = plan_window_synthesis(8, 4, 1, region, WaveletTransform::Reversible53).unwrap();
+        let mut coefficients = WindowCoefficientPlane::new(&plan).unwrap();
+        coefficients
+            .band_mut(0, WindowSubband::LowLow)
+            .unwrap()
+            .values
+            .push(0);
+        let mut workspace = WindowSynthesisWorkspace::new();
+        assert_eq!(
+            inverse_reversible_5_3_window(&coefficients, &plan, &mut workspace, false),
+            Err(TransformError::InvalidWindow)
+        );
+        assert_eq!(workspace.retained_heap_bytes(), 0);
+    }
 
     /// Every window of every signal up to nine samples long, with values
     /// whose sums wrap, as the line kernel synthesises each column.

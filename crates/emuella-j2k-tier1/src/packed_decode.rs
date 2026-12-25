@@ -153,20 +153,20 @@ impl PackedDecodeScratch {
     fn prepare<const SPARSE: bool, const VERTICAL_CAUSAL: bool>(
         &mut self,
         spec: CodeBlockDecodeSpec,
-    ) -> PackedDecodeContext<'_, SPARSE, VERTICAL_CAUSAL> {
+    ) -> Result<PackedDecodeContext<'_, SPARSE, VERTICAL_CAUSAL>> {
         let width = usize::from(spec.dimensions.width());
         let height = usize::from(spec.dimensions.height());
         let chunks_per_stripe = width.div_ceil(16);
         let stripe_word_count = height.div_ceil(4) * chunks_per_stripe;
         let context_stride = width + 2;
-        self.stripe_significant.resize(stripe_word_count, 0);
-        self.stripe_neighbor.resize(stripe_word_count, 0);
-        self.stripe_visited.resize(stripe_word_count, 0);
-        self.stripe_refined.resize(stripe_word_count, 0);
+        super::resize(&mut self.stripe_significant, stripe_word_count, 0)?;
+        super::resize(&mut self.stripe_neighbor, stripe_word_count, 0)?;
+        super::resize(&mut self.stripe_visited, stripe_word_count, 0)?;
+        super::resize(&mut self.stripe_refined, stripe_word_count, 0)?;
         if SPARSE {
-            self.stripe_negative.resize(stripe_word_count, 0);
+            super::resize(&mut self.stripe_negative, stripe_word_count, 0)?;
             for direction in &mut self.stripe_directional_neighbors {
-                direction.resize(stripe_word_count, 0);
+                super::resize(direction, stripe_word_count, 0)?;
             }
             self.dense_neighborhoods.clear();
             self.dense_cardinal_signs.clear();
@@ -175,13 +175,22 @@ impl PackedDecodeScratch {
             for direction in &mut self.stripe_directional_neighbors {
                 direction.clear();
             }
-            self.dense_neighborhoods
-                .resize(context_stride * (height + 2), Neighborhood::default());
-            self.dense_cardinal_signs
-                .resize(context_stride * (height + 2), CardinalSigns::default());
+            super::resize(
+                &mut self.dense_neighborhoods,
+                context_stride * (height + 2),
+                Neighborhood::default(),
+            )?;
+            super::resize(
+                &mut self.dense_cardinal_signs,
+                context_stride * (height + 2),
+                CardinalSigns::default(),
+            )?;
         }
-        self.coefficients
-            .resize(stripe_word_count * 64, PackedCoefficient::default());
+        super::resize(
+            &mut self.coefficients,
+            stripe_word_count * 64,
+            PackedCoefficient::default(),
+        )?;
         self.stripe_significant.fill(0);
         self.stripe_neighbor.fill(0);
         self.stripe_visited.fill(0);
@@ -214,7 +223,7 @@ impl PackedDecodeScratch {
             current_bit_position: 0,
         };
         context.reset_contexts();
-        context
+        Ok(context)
     }
 }
 
@@ -319,7 +328,7 @@ fn decode_with_policy<
     scratch: &mut PackedDecodeScratch,
     reconstruction: CoefficientReconstruction,
 ) -> Result<()> {
-    let mut context = scratch.prepare::<SPARSE, VERTICAL_CAUSAL>(spec);
+    let mut context = scratch.prepare::<SPARSE, VERTICAL_CAUSAL>(spec)?;
     let mut byte_offset = 0usize;
     let mut coding_pass = 0u16;
     let final_segment_index = coding_segments.len().saturating_sub(1);

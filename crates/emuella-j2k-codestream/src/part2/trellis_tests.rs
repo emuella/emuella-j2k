@@ -340,7 +340,7 @@ fn the_segment_of_the_step_selects_the_quantiser() {
     let input = encode(&spec, &components);
     assert_eq!(input[6..8], [0x80, 0x06]);
     let signalling = parse_part2_signalling(&input).unwrap().unwrap();
-    let quantisers = Quantisers::resolve(&signalling).unwrap();
+    let quantisers = Quantisers::resolve(&signalling).unwrap().unwrap();
     let selected = [0, 1, 2].map(|component| [0, 1].map(|tile| quantisers.get(tile, component, 0)));
     assert_eq!(
         selected,

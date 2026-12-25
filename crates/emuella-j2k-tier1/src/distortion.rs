@@ -127,6 +127,9 @@ pub fn code_block_pass_squared_errors_by(
             error += squared_error((y * row_stride + x, magnitude), None);
         }
     }
+    let planes = 32 - maximum.leading_zeros() as u16;
+    let passes = super::maximum_coding_passes(planes as u8);
+    super::reserve(errors, 1 + usize::from(passes))?;
     errors.push(error);
     if maximum == 0 {
         return Ok(());
@@ -135,10 +138,9 @@ pub fn code_block_pass_squared_errors_by(
     let causal = CodeBlockStyle::from_bits(spec.code_block_style).is_vertically_causal();
     let padded = width + 2;
     scratch.flags.clear();
-    scratch.flags.resize(padded * (height + 2), 0);
+    super::resize(&mut scratch.flags, padded * (height + 2), 0)?;
     let flags = &mut scratch.flags;
-    let planes = 32 - maximum.leading_zeros() as u16;
-    for pass in 0..1 + 3 * (planes - 1) {
+    for pass in 0..passes {
         let kind = coding_pass_for_index(pass);
         let plane = u32::from(planes - 1 - pass.div_ceil(3));
         for stripe in (0..height).step_by(4) {

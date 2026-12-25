@@ -7,7 +7,7 @@
 //! of coding styles that every codestream takes, and [`BypassStarts`] keeps
 //! the other half. The readings are recorded in `docs/part2-block-coder.md`.
 
-use alloc::collections::BTreeMap;
+use crate::{HeaderItems, HeaderMap};
 use alloc::vec::Vec;
 
 use super::{PART2_RSIZ_BIT, headers};
@@ -31,11 +31,13 @@ fn split(rsiz: u16, payload: &[u8]) -> Option<(&[u8], u8)> {
 
 /// The Part 1 payload of a COD segment that ends with SXcod, or `None` for one
 /// that stands as it is.
-pub(crate) fn part1_payload(rsiz: u16, payload: &[u8]) -> Option<Vec<u8>> {
-    let (part1, _) = split(rsiz, payload)?;
-    let mut part1 = part1.to_vec();
+pub(crate) fn part1_payload(rsiz: u16, payload: &[u8]) -> Result<Option<Vec<u8>>> {
+    let Some((part1, _)) = split(rsiz, payload) else {
+        return Ok(None);
+    };
+    let mut part1 = part1.iter().copied().collect_header()?;
     part1[0] &= !EXTENDED_STYLE;
-    Some(part1)
+    Ok(Some(part1))
 }
 
 /// The bit-plane that starts the bypass by SXcod: the second to the fourth for
@@ -52,7 +54,7 @@ pub(super) fn bitplane(extension: u8) -> u8 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BypassStarts {
     main: u8,
-    tiles: BTreeMap<u16, u8>,
+    tiles: HeaderMap<u16, u8>,
 }
 
 impl BypassStarts {
@@ -68,7 +70,7 @@ impl BypassStarts {
         }
         let mut starts = Self {
             main: PART1_BYPASS_BITPLANE,
-            tiles: BTreeMap::new(),
+            tiles: HeaderMap::default(),
         };
         let mut moved = false;
         for header in headers(input, markers) {
@@ -83,7 +85,7 @@ impl BypassStarts {
                 moved |= start != PART1_BYPASS_BITPLANE;
                 match &tile_part {
                     Some(tile_part) => {
-                        starts.tiles.insert(tile_part.tile_index, start);
+                        starts.tiles.set(tile_part.tile_index, start)?;
                     }
                     None => starts.main = start,
                 }

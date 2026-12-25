@@ -60,7 +60,10 @@ pub enum CodingPass {
     Cleanup,
 }
 
-/// Errors reported by classic tier-1 block decode primitives.
+/// Errors reported by classic tier-1 block coding primitives.
+///
+/// Check [`Self::is_allocation_failure`] before interpreting a refusal as a
+/// problem with the block or the caller's buffers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tier1Error {
     /// Code-block dimensions are invalid for the narrow baseline decoder.
@@ -98,8 +101,60 @@ pub enum Tier1Error {
     },
 }
 
+impl Tier1Error {
+    // This exhaustive enum has no storage variant. A real coefficient
+    // shortage always requires at least one coefficient.
+    const fn allocation_failed(bytes: usize) -> Self {
+        Self::CoefficientBufferTooSmall {
+            required: 0,
+            actual: bytes,
+        }
+    }
+
+    /// Whether the system refused storage for a code-block.
+    #[must_use]
+    pub const fn is_allocation_failure(&self) -> bool {
+        self.allocation_bytes().is_some()
+    }
+
+    /// The requested storage in bytes on allocation failure, or `None` for
+    /// every other refusal, including a short caller buffer.
+    #[must_use]
+    pub const fn allocation_bytes(&self) -> Option<usize> {
+        match *self {
+            Self::CoefficientBufferTooSmall {
+                required: 0,
+                actual,
+            } => Some(actual),
+            _ => None,
+        }
+    }
+}
+
+// Scratch sizes follow the validated block dimensions and pass counts.
+fn reserve<T>(buffer: &mut Vec<T>, len: usize) -> Result<()> {
+    if buffer.capacity() < len {
+        buffer
+            .try_reserve(len - buffer.len())
+            .map_err(|_| Tier1Error::allocation_failed(len * core::mem::size_of::<T>()))?;
+    }
+    Ok(())
+}
+
+fn resize<T: Clone>(buffer: &mut Vec<T>, len: usize, value: T) -> Result<()> {
+    reserve(buffer, len)?;
+    buffer.resize(len, value);
+    Ok(())
+}
+
 impl fmt::Display for Tier1Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(bytes) = self.allocation_bytes() {
+            return write!(
+                f,
+                "could not allocate {bytes} bytes for a classic code-block"
+            );
+        }
         match self {
             Self::InvalidCodeBlock { width, height } => {
                 write!(
@@ -472,13 +527,16 @@ impl CodeBlockDecodeScratch {
         width: usize,
         height: usize,
         subband: Subband,
-    ) -> BitPlaneDecodeContext<'_> {
+    ) -> Result<BitPlaneDecodeContext<'_>> {
         let padded_width = width + COEFFICIENTS_PADDING * 2;
         let padded_height = height + COEFFICIENTS_PADDING * 2;
         let len = padded_width * padded_height;
-        self.coefficient_states
-            .resize(len, CoefficientState::default());
-        self.coefficients.resize(len, Coefficient::default());
+        resize(
+            &mut self.coefficient_states,
+            len,
+            CoefficientState::default(),
+        )?;
+        resize(&mut self.coefficients, len, Coefficient::default())?;
         self.coefficient_states[..len].fill(CoefficientState::default());
         self.coefficients[..len].fill(Coefficient::default());
 
@@ -493,7 +551,7 @@ impl CodeBlockDecodeScratch {
             current_bit_position: 0,
         };
         ctx.reset_contexts();
-        ctx
+        Ok(ctx)
     }
 }
 
@@ -607,9 +665,10 @@ pub fn baseline_pass_prefix_lengths_test_fixture(
         usize::from(spec.dimensions.width()),
         usize::from(spec.dimensions.height()),
         spec.subband,
-    );
+    )?;
     let mut decoder = ArithmeticDecoder::new(segment);
-    let mut lengths = Vec::with_capacity(usize::from(spec.coding_passes));
+    let mut lengths = Vec::new();
+    reserve(&mut lengths, usize::from(spec.coding_passes))?;
     for pass in 0..spec.coding_passes {
         set_decode_bit_position(&mut ctx, bitplanes, pass)?;
         match coding_pass_for_index(pass) {
@@ -1395,7 +1454,7 @@ pub fn encode_baseline_code_block_with_scratch(
             &mut scratch.packed,
         );
     }
-    let mut ctx = scratch.prepare(width, height, spec.subband, coefficients);
+    let mut ctx = scratch.prepare(width, height, spec.subband, coefficients)?;
     let style = CodeBlockStyle::from_bits(spec.code_block_style);
     encode_prepared_baseline_code_block(
         &mut ctx,
@@ -1460,7 +1519,7 @@ pub fn encode_baseline_code_block_segments_with_scratch(
             &mut scratch.packed,
         );
     }
-    let mut ctx = scratch.prepare(width, height, spec.subband, coefficients);
+    let mut ctx = scratch.prepare(width, height, spec.subband, coefficients)?;
     let style = CodeBlockStyle::from_bits(spec.code_block_style);
     encode_prepared_baseline_code_block(
         &mut ctx,
@@ -1587,7 +1646,7 @@ pub fn encode_baseline_code_block_with_known_max_scratch(
             &mut scratch.packed,
         );
     }
-    let mut ctx = scratch.prepare(width, height, spec.subband, coefficients);
+    let mut ctx = scratch.prepare(width, height, spec.subband, coefficients)?;
     let style = CodeBlockStyle::from_bits(spec.code_block_style);
     encode_prepared_baseline_code_block(
         &mut ctx,
@@ -1645,7 +1704,7 @@ pub fn encode_baseline_code_block_with_strided_scratch(
         );
     }
     let (mut ctx, max_magnitude) =
-        scratch.prepare_strided_with_max(width, height, spec.subband, coefficients, row_stride);
+        scratch.prepare_strided_with_max(width, height, spec.subband, coefficients, row_stride)?;
     if max_magnitude == 0 {
         return Ok(CodeBlockEncode {
             pass_count: 0,
@@ -1800,7 +1859,7 @@ fn encode_strided(
         );
     }
     let (mut ctx, max_magnitude) =
-        scratch.prepare_strided_with_max(width, height, spec.subband, coefficients, row_stride);
+        scratch.prepare_strided_with_max(width, height, spec.subband, coefficients, row_stride)?;
     if max_magnitude == 0 {
         return Ok(CodeBlockEncode {
             pass_count: 0,
@@ -1843,6 +1902,7 @@ fn encode_prepared_baseline_code_block(
         });
     }
 
+    lengths.prepare(pass_count, style)?;
     let start_len = output.len();
     let byte_len = {
         let mut encoder = ArithmeticEncoder::new(output);
@@ -1944,6 +2004,7 @@ fn encode_coding_passes<const RESET_CONTEXTS: bool, const VERTICAL_CAUSAL: bool>
         if RESET_CONTEXTS {
             encoder.reset_contexts();
         }
+        encoder.check_output()?;
         lengths.pass_ends(encoder, raw_pass);
         if coding_segment_ends_after(style, coding_pass, pass_count) {
             if raw_pass {
@@ -1951,6 +2012,7 @@ fn encode_coding_passes<const RESET_CONTEXTS: bool, const VERTICAL_CAUSAL: bool>
             } else {
                 terminate_arithmetic_segment(encoder, style);
             }
+            encoder.check_output()?;
             lengths.segment_ends(encoder);
             if coding_pass + 1 < pass_count {
                 if is_raw_coding_pass(style, coding_pass + 1) {
@@ -2338,7 +2400,7 @@ fn decode_normal_bitplanes_with_scratch_policy<
         usize::from(spec.dimensions.width()),
         usize::from(spec.dimensions.height()),
         spec.subband,
-    );
+    )?;
     let mut byte_offset = 0usize;
     let mut coding_pass = 0u16;
     let final_segment_index = coding_segments.len().saturating_sub(1);
@@ -2643,14 +2705,17 @@ impl CodeBlockEncodeScratch {
         height: usize,
         subband: Subband,
         coefficients: &[i32],
-    ) -> BitPlaneEncodeContext<'a> {
+    ) -> Result<BitPlaneEncodeContext<'a>> {
         let padded_width = width + COEFFICIENTS_PADDING * 2;
         let padded_height = height + COEFFICIENTS_PADDING * 2;
         let len = padded_width * padded_height;
-        self.coefficient_states
-            .resize(len, CoefficientState::default());
-        self.signs.resize(len, 0);
-        self.magnitudes.resize(len, 0);
+        resize(
+            &mut self.coefficient_states,
+            len,
+            CoefficientState::default(),
+        )?;
+        resize(&mut self.signs, len, 0)?;
+        resize(&mut self.magnitudes, len, 0)?;
         self.coefficient_states[..len].fill(CoefficientState::default());
 
         for y in 0..height {
@@ -2665,7 +2730,7 @@ impl CodeBlockEncodeScratch {
             }
         }
 
-        BitPlaneEncodeContext {
+        Ok(BitPlaneEncodeContext {
             #[cfg(test)]
             trace: &mut self.trace,
             coefficient_states: &mut self.coefficient_states[..len],
@@ -2676,7 +2741,7 @@ impl CodeBlockEncodeScratch {
             height,
             subband,
             current_bit_position: 0,
-        }
+        })
     }
 
     fn prepare_strided_with_max<'a>(
@@ -2686,14 +2751,17 @@ impl CodeBlockEncodeScratch {
         subband: Subband,
         coefficients: &[i32],
         row_stride: usize,
-    ) -> (BitPlaneEncodeContext<'a>, u32) {
+    ) -> Result<(BitPlaneEncodeContext<'a>, u32)> {
         let padded_width = width + COEFFICIENTS_PADDING * 2;
         let padded_height = height + COEFFICIENTS_PADDING * 2;
         let len = padded_width * padded_height;
-        self.coefficient_states
-            .resize(len, CoefficientState::default());
-        self.signs.resize(len, 0);
-        self.magnitudes.resize(len, 0);
+        resize(
+            &mut self.coefficient_states,
+            len,
+            CoefficientState::default(),
+        )?;
+        resize(&mut self.signs, len, 0)?;
+        resize(&mut self.magnitudes, len, 0)?;
         self.coefficient_states[..len].fill(CoefficientState::default());
 
         let mut max_magnitude = 0_u32;
@@ -2711,7 +2779,7 @@ impl CodeBlockEncodeScratch {
             }
         }
 
-        (
+        Ok((
             BitPlaneEncodeContext {
                 #[cfg(test)]
                 trace: &mut self.trace,
@@ -2725,7 +2793,7 @@ impl CodeBlockEncodeScratch {
                 current_bit_position: 0,
             },
             max_magnitude,
-        )
+        ))
     }
 }
 
@@ -4566,7 +4634,9 @@ mod tests {
         let coded_bitplanes = u8::try_from(32 - max_magnitude.leading_zeros()).unwrap();
         assert!(coded_bitplanes <= available_bitplanes);
         let mut scratch = CodeBlockEncodeScratch::new();
-        let mut ctx = scratch.prepare(width, height, subband, coefficients);
+        let mut ctx = scratch
+            .prepare(width, height, subband, coefficients)
+            .unwrap();
         let mut bytes = Vec::new();
         let mut segment_lengths = Vec::new();
         {

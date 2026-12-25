@@ -8,6 +8,7 @@ use super::super::{
     resolve_effective_header_state, retain_tile_part_header_markers,
 };
 use super::*;
+use alloc::collections::BTreeMap;
 use alloc::vec;
 
 fn segment(bytes: &mut Vec<u8>, code: u16, payload: &[u8]) -> usize {
@@ -506,7 +507,7 @@ fn components_that_a_tile_looks_at_singly_are_bounded() {
         let (siz, markers) = scan(&bytes).unwrap();
         let decompositions = Decompositions::resolve(&bytes, &siz, &markers).unwrap();
         let counter = Counter::new(decompositions.as_ref());
-        let inherited = InheritedComponents::new(&state.main, &counter, vec![2, 4, 1, 1]);
+        let inherited = InheritedComponents::new(&state.main, &counter, vec![2, 4, 1, 1]).unwrap();
         let check = |left| {
             counter.restore(left);
             inherited.check_tile(&state, &counter, 0, &mut Served::default())
@@ -573,7 +574,17 @@ fn the_main_styles_of_all_components_are_those_of_each() {
     for coc in &mut codestream.component_coding_styles {
         coc.coding_style = style;
     }
+    codestream
+        .component_coding_styles
+        .last_mut()
+        .unwrap()
+        .coding_style
+        .decomposition_levels = 5;
     assert_eq!(codestream.uniform_effective_coding_style(), Some(style));
+    assert_eq!(
+        codestream.try_effective_coding_styles().unwrap(),
+        codestream.effective_coding_styles()
+    );
 
     codestream.coding_style = None;
     assert_eq!(codestream.effective_coding_styles(), None);

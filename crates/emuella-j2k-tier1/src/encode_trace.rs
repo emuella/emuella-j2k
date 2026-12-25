@@ -94,6 +94,10 @@ impl<'a> Encoder<'a> {
         self.inner.write_raw_bit(bit);
     }
 
+    pub(super) fn check_output(&mut self) -> super::Result<()> {
+        self.inner.check_output()
+    }
+
     pub(super) fn len(&self) -> usize {
         self.inner.len()
     }

@@ -109,14 +109,35 @@ reason for the failure.
 
 The codec checks the allocations that hold a decoded picture: its samples and
 coefficients, the state of its precincts and code-blocks, and the coded data,
-headers and contents of boxes that it copies. The
+headers and contents of boxes that it copies. When reading a codestream from a
+slice or a positioned source it also checks storage for marker segments and
+their payloads, the lists of tiles and tile-parts, and the indexes used to
+resolve header overrides. The
 [general encoder](general-encode.md) checks those for its samples, coefficients
 and output, and the writers of JPX files and movies check those for the file.
+For each code-block, the codec checks the storage of assembled codewords,
+coefficients, classic Tier 1 coding state, pass lengths and distortion
+estimates. It also checks HT sample state, the copy of the MagSgn prefix,
+the native decoder's prepared MagSgn bytes and stuffing offsets, and the
+HT cleanup and refinement encoders' storage. A refusal reaches the application
+as `AllocationFailed`. The working buffers can be reused after a refusal.
+
+In the low-level `emuella-j2k-ht` crate, use `try_encode_ht_cleanup_block`
+to distinguish `HtCleanupBlockError::AllocationFailed` from a coding error.
+The original `encode_ht_cleanup_block` keeps its exhaustive error type and
+returns `HtCleanupEncodeError::UvlcValueTooLarge` for refused storage.
+No admitted coefficient can produce a U-VLC residual that large.
+
+Encoders and decoders check the working storage for wavelet transform lines,
+including each worker's scratch. If the decoder cannot reserve a window plan
+or its scratch, it can still synthesise from a whole coefficient plane where
+one is available. A request that needs the window reports `AllocationFailed`
+when that storage is refused.
+
 The main allocations that are not checked are:
 
-- the working storage of one code-block or of one line of a transform;
-- the lists of the markers, tiles and tile-parts of a header, which grow with
-  the number of tiles;
+- copies made with `Clone` and lists returned by convenience methods such as
+  `Codestream::effective_coding_styles`;
 - the lists that describe the boxes of a file, which grow with the number of
   its boxes, tracks, edits and other entries, and which are all that opening a
   movie in Rust allocates;

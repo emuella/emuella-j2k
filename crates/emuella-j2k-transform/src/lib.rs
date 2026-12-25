@@ -7,6 +7,7 @@
 
 extern crate alloc;
 
+use alloc::vec::Vec;
 use core::fmt;
 
 #[cfg(feature = "classic-execution-diagnostics")]
@@ -24,6 +25,31 @@ pub use analysis53::{
 
 mod full;
 mod window;
+
+fn reserve_to<T>(values: &mut Vec<T>, capacity: usize) -> Result<(), TransformError> {
+    if values.capacity() < capacity {
+        values
+            .try_reserve_exact(capacity - values.len())
+            .map_err(|_| TransformError::allocation_failed())?;
+    }
+    Ok(())
+}
+
+fn resize_fallibly<T: Copy + Default>(
+    values: &mut Vec<T>,
+    len: usize,
+) -> Result<(), TransformError> {
+    reserve_to(values, len)?;
+    values.resize(len, T::default());
+    Ok(())
+}
+
+#[cfg(feature = "parallel")]
+fn worker_jobs<T>(count: usize) -> Result<Vec<T>, TransformError> {
+    let mut jobs = Vec::new();
+    reserve_to(&mut jobs, count)?;
+    Ok(jobs)
+}
 
 pub use full::{
     FullSynthesisBackend, FullSynthesisEstimate, FullSynthesisLevel, FullSynthesisPlan,
