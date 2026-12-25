@@ -5204,17 +5204,6 @@ impl ComponentGeometry<'_> {
         wide_irreversible: bool,
         contributions: &[PacketCodeBlockContribution],
     ) -> Result<TileLayout> {
-        let plans = self.window_plans(|slot| {
-            Ok(match self.style(slot)?.transform {
-                // Components above 16 bits synthesise whole: their checked
-                // synthesis refuses an overflow that the bounded synthesis
-                // has no checked form to report.
-                WaveletTransform::Reversible53 => !self.wide(siz, slot)?,
-                // The transform crate has bounded 9-7 synthesis in `f32`
-                // alone.
-                WaveletTransform::Irreversible97 => !wide_irreversible,
-            })
-        })?;
         let mut planes = Vec::new();
         planes
             .try_reserve_exact(self.decode_set.len())
@@ -5231,6 +5220,17 @@ impl ComponentGeometry<'_> {
             })
         };
         let whole_planes_fit = weighted(&planes)? <= MAX_GENERAL_PART1_AGGREGATE_DECODE_SAMPLES;
+        let plans = self.window_plans(whole_planes_fit, |slot| {
+            Ok(match self.style(slot)?.transform {
+                // Components above 16 bits synthesise whole: their checked
+                // synthesis refuses an overflow that the bounded synthesis
+                // has no checked form to report.
+                WaveletTransform::Reversible53 => !self.wide(siz, slot)?,
+                // The transform crate has bounded 9-7 synthesis in `f32`
+                // alone.
+                WaveletTransform::Irreversible97 => !wide_irreversible,
+            })
+        })?;
         let together = self.windows_are_smaller_together(&plans, &planes)?;
         // Found for the first slot that asks.
         let mut declared = None;
@@ -5483,6 +5483,7 @@ impl ComponentGeometry<'_> {
     /// retained tile-component.
     fn window_plans(
         &self,
+        whole_planes_fit: bool,
         eligible: impl Fn(usize) -> Result<bool>,
     ) -> Result<Vec<Option<transform::WindowSynthesisPlan>>> {
         let mut plans = Vec::new();
@@ -5491,7 +5492,15 @@ impl ComponentGeometry<'_> {
             .map_err(|_| CodestreamError::allocation_failed())?;
         for slot in 0..self.decode_set.len() {
             plans.push(if eligible(slot)? {
-                self.window_plan(slot, self.style(slot)?.transform)
+                match self.window_plan(slot, self.style(slot)?.transform) {
+                    Some(Ok(plan)) => Some(plan),
+                    // A failed plan may leave the whole plane to synthesise,
+                    // but cannot make an admitted tile appear too large.
+                    Some(Err(error)) if !whole_planes_fit && error.is_allocation_failure() => {
+                        return Err(CodestreamError::allocation_failed());
+                    }
+                    _ => None,
+                }
             } else {
                 None
             });
@@ -5516,7 +5525,8 @@ impl ComponentGeometry<'_> {
         &self,
         slot: usize,
         transform: WaveletTransform,
-    ) -> Option<transform::WindowSynthesisPlan> {
+    ) -> Option<core::result::Result<transform::WindowSynthesisPlan, transform::TransformError>>
+    {
         let output = self.windows.get(slot)?.output?;
         let retained = self.retained_resolution(slot).ok()?;
         if retained == 0
@@ -5559,10 +5569,11 @@ impl ComponentGeometry<'_> {
                 WaveletTransform::Reversible53 => transform::WaveletTransform::Reversible53,
                 WaveletTransform::Irreversible97 => transform::WaveletTransform::Irreversible97,
             },
-        )
-        .ok()?;
+        );
         #[cfg(test)]
-        self.windows.get(slot)?.assert_within(&plan);
+        if let Ok(plan) = &plan {
+            self.windows.get(slot)?.assert_within(plan);
+        }
         Some(plan)
     }
 
@@ -5575,23 +5586,34 @@ impl ComponentGeometry<'_> {
             .get(slot)
             .ok_or(CodestreamError::SizeOverflow)?;
         let retained = self.retained_resolution(slot)?;
+        let mut levels = Vec::new();
         if let Some(decomposition) = &topology.decomposition {
-            return decomposition
-                .nodes(retained)
-                .map(|node| {
-                    let resolution = topology.resolution(node.resolution)?;
-                    let (bounds, x, y) = node.path.project(resolution.bounds);
-                    SynthesisLevel::new(bounds, (x, y), node.split)
-                })
-                .collect();
+            levels
+                .try_reserve_exact(decomposition.nodes(retained).count())
+                .map_err(|_| CodestreamError::allocation_failed())?;
+            for node in decomposition.nodes(retained) {
+                let resolution = topology.resolution(node.resolution)?;
+                let (bounds, x, y) = node.path.project(resolution.bounds);
+                levels.push(SynthesisLevel::new(bounds, (x, y), node.split)?);
+            }
+        } else {
+            levels
+                .try_reserve_exact(usize::from(retained))
+                .map_err(|_| CodestreamError::allocation_failed())?;
+            for resolution in topology
+                .resolutions
+                .iter()
+                .skip(1)
+                .take(usize::from(retained))
+            {
+                levels.push(SynthesisLevel::new(
+                    resolution.bounds,
+                    (0, 0),
+                    Split::Joint,
+                )?);
+            }
         }
-        topology
-            .resolutions
-            .iter()
-            .skip(1)
-            .take(usize::from(retained))
-            .map(|resolution| SynthesisLevel::new(resolution.bounds, (0, 0), Split::Joint))
-            .collect()
+        Ok(levels)
     }
 }
 
@@ -5879,6 +5901,19 @@ fn pack_as_placed() -> bool {
 #[cfg(test)]
 fn pack_as_placed() -> bool {
     PACK_AS_PLACED.with(core::cell::Cell::get)
+}
+
+/// Keep storage and size errors separate from the sample failure that each
+/// synthesis reports in its own terms.
+fn synthesis_error(
+    error: transform::TransformError,
+    samples: impl FnOnce() -> CodestreamError,
+) -> CodestreamError {
+    if error.is_allocation_failure() || error == transform::TransformError::SizeOverflow {
+        error.into()
+    } else {
+        samples()
+    }
 }
 
 /// Decode and synthesise the slots coded with the reversible 5-3 transform.
@@ -6191,7 +6226,7 @@ fn reconstruct_reversible(
                         .unwrap_or_else(|| {
                             let scratch = &mut storage.transform_scratch;
                             scratch.clear();
-                            scratch.resize(config.scratch_len(), 0);
+                            resize_transform_scratch(scratch, config.scratch_len())?;
                             synthesise_plane(plane, config, scratch)
                         })
                 } else {
@@ -6205,16 +6240,18 @@ fn reconstruct_reversible(
                         &mut storage.transform_scratch,
                     )
                 };
-                synthesised.map_err(|_| {
-                    if wide {
-                        wide_reconstruction_unsupported()
-                    } else {
-                        invalid(
-                            None,
-                            Some(Marker::Cod),
-                            "inverse reversible 5-3 synthesis overflowed",
-                        )
-                    }
+                synthesised.map_err(|error| {
+                    synthesis_error(error, || {
+                        if wide {
+                            wide_reconstruction_unsupported()
+                        } else {
+                            invalid(
+                                None,
+                                Some(Marker::Cod),
+                                "inverse reversible 5-3 synthesis overflowed",
+                            )
+                        }
+                    })
                 })?;
                 if height == 1 && odd_y && split == Split::Joint {
                     for sample in &mut plane[..width] {
@@ -6506,7 +6543,7 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                         .synthesise_level(plane, level, T::synthesise_line, Some(T::is_finite))
                         .unwrap_or_else(|| {
                             scratch.clear();
-                            scratch.resize(config.scratch_len(), T::ZERO);
+                            resize_transform_scratch(scratch, config.scratch_len())?;
                             T::synthesise(plane, config, scratch)
                         })
                 } else {
@@ -6520,12 +6557,14 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                         scratch,
                     )
                 };
-                synthesised.map_err(|_| {
-                    invalid(
-                        None,
-                        Some(Marker::Cod),
-                        "inverse irreversible 9-7 synthesis produced a non-finite sample",
-                    )
+                synthesised.map_err(|error| {
+                    synthesis_error(error, || {
+                        invalid(
+                            None,
+                            Some(Marker::Cod),
+                            "inverse irreversible 9-7 synthesis produced a non-finite sample",
+                        )
+                    })
                 })?;
                 if height == 1 && odd_y && split == Split::Joint {
                     for sample in &mut plane[..width] {

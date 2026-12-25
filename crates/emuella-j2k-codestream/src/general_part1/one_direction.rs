@@ -57,13 +57,16 @@ pub(super) fn synthesise<T: Copy + Default>(
     };
     scratch.clear();
     if split == Split::Horizontal {
-        scratch.resize(length, T::default());
+        crate::resize_transform_scratch(scratch, length)?;
         return plane
             .chunks_mut(stride)
             .take(height)
             .try_for_each(|row| run(&mut row[..width], scratch));
     }
-    scratch.resize(length * (COLUMNS + 1), T::default());
+    let samples = length
+        .checked_mul(COLUMNS + 1)
+        .ok_or(TransformError::SizeOverflow)?;
+    crate::resize_transform_scratch(scratch, samples)?;
     let (work, columns) = scratch.split_at_mut(length);
     for left in (0..width).step_by(COLUMNS) {
         let count = COLUMNS.min(width - left);

@@ -26,6 +26,9 @@ use emuella_j2k::{
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
+#[path = "failed_allocations/lines.rs"]
+mod lines;
+
 struct Refusing;
 
 /// The least number of bytes that is refused, and the most that was asked for.
@@ -42,6 +45,7 @@ fn refuses(bytes: usize) -> bool {
     LARGEST.fetch_max(bytes, SeqCst);
     let turn = bytes >= COUNTED.load(SeqCst)
         && bytes <= COUNTED_MAX.load(SeqCst)
+        && lines::counts(bytes)
         && COUNT.fetch_add(1, SeqCst) == TURN.load(SeqCst);
     turn || bytes >= REFUSED.load(SeqCst)
 }
@@ -271,8 +275,7 @@ fn tiled_header() -> Vec<u8> {
     bytes
 }
 
-/// Strict sweep of a small header. Every allocation must be refused in turn,
-/// including those of only a few bytes. Any abort fails the test outright.
+/// Refuse each counted allocation in turn. Any abort fails the test outright.
 fn every_reservation<T: PartialEq, E: std::fmt::Debug>(
     name: &str,
     call: impl Fn() -> Result<T, E>,
@@ -436,6 +439,7 @@ fn storage_that_is_refused_is_told_from_damage() {
     }
     check_header();
     blocks::check();
+    lines::check();
     let samples: Vec<u8> = (0..SIDE * SIDE)
         .map(|index| (index.wrapping_mul(2_654_435_761) >> 21) as u8)
         .collect();
@@ -593,7 +597,7 @@ mod in_turn {
     /// One flat tile whose packets are empty, so that a larger image and tile
     /// in SIZ still agree with them. Comments keep the state of the packets in
     /// proportion to the bytes.
-    fn enlarged(
+    pub(super) fn enlarged(
         side: u32,
         count: usize,
         comments: usize,

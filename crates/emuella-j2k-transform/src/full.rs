@@ -6,7 +6,7 @@ use core::mem::size_of;
 #[cfg(feature = "parallel")]
 use super::{
     AxisAlignedRegion, inverse_irreversible_9_7_line, inverse_irreversible_9_7_line_from_read,
-    transform_line_inverse_from_read_bounded,
+    reserve_to, resize_fallibly, transform_line_inverse_from_read_bounded, worker_jobs,
 };
 use super::{
     Irreversible97Edges, Reversible53Edges, TransformBand, TransformError, WaveletTransform,
@@ -295,6 +295,16 @@ impl<T> FullSynthesisWorkspace<T> {
     }
 }
 
+/// Release larger scratch from a different plan or backend so it does not
+/// count against this execution's ceiling. Reuse matching buffers.
+#[cfg(feature = "parallel")]
+fn fit<T: Copy + Default>(values: &mut Vec<T>, len: usize) -> Result<(), TransformError> {
+    if values.capacity() > len {
+        *values = Vec::new();
+    }
+    resize_fallibly(values, len)
+}
+
 #[cfg(feature = "parallel")]
 impl<T: Copy + Default> FullSynthesisWorkspace<T> {
     fn reserve(
@@ -308,56 +318,35 @@ impl<T: Copy + Default> FullSynthesisWorkspace<T> {
             FullSynthesisBackend::ParallelStriped => workers.max(1),
             FullSynthesisBackend::ParallelTranspose => workers.max(1),
         };
-        self.workers.truncate(worker_count);
+        let final_level = plan.levels.last().ok_or(TransformError::EmptyPlane)?;
+        let max_axis = plan.max_axis();
+        let (line_width, stripe_width, transpose_width) = match backend {
+            FullSynthesisBackend::LegacyScalar => (1, 0, 0),
+            FullSynthesisBackend::ParallelStriped => {
+                (1, final_level.width.min(DEFAULT_STRIPE_WIDTH), 0)
+            }
+            FullSynthesisBackend::ParallelTranspose => (TRANSPOSE_BLOCK, 0, final_level.width),
+        };
+        let line_samples = max_axis
+            .checked_mul(line_width)
+            .ok_or(TransformError::SizeOverflow)?;
+        let plane_samples = |width: usize| {
+            width
+                .checked_mul(final_level.height)
+                .ok_or(TransformError::SizeOverflow)
+        };
+        let stripe_samples = plane_samples(stripe_width)?;
+        let transpose_samples = plane_samples(transpose_width)?;
+
+        reserve_to(&mut self.workers, worker_count)?;
         self.workers
             .resize_with(worker_count, FullWorkerWorkspace::default);
-        let max_axis = plan.max_axis();
-        for worker in &mut self.workers[..worker_count] {
-            let line_samples = if backend == FullSynthesisBackend::ParallelTranspose {
-                max_axis
-                    .checked_mul(TRANSPOSE_BLOCK)
-                    .ok_or(TransformError::SizeOverflow)?
-            } else {
-                max_axis
-            };
-            if worker.line.capacity() > line_samples {
-                worker.line = Vec::new();
-            }
-            if worker.work.capacity() > max_axis {
-                worker.work = Vec::new();
-            }
-            worker.line.resize(line_samples, T::default());
-            worker.work.resize(max_axis, T::default());
+        for worker in &mut self.workers {
+            fit(&mut worker.line, line_samples)?;
+            fit(&mut worker.work, max_axis)?;
         }
-        let final_level = plan.levels.last().ok_or(TransformError::EmptyPlane)?;
-        match backend {
-            FullSynthesisBackend::LegacyScalar => {
-                self.stripe = Vec::new();
-                self.transpose = Vec::new();
-            }
-            FullSynthesisBackend::ParallelStriped => {
-                let stripe_width = final_level.width.min(DEFAULT_STRIPE_WIDTH);
-                let stripe_samples = stripe_width
-                    .checked_mul(final_level.height)
-                    .ok_or(TransformError::SizeOverflow)?;
-                if self.stripe.capacity() > stripe_samples {
-                    self.stripe = Vec::new();
-                }
-                self.stripe.resize(stripe_samples, T::default());
-                self.transpose = Vec::new();
-            }
-            FullSynthesisBackend::ParallelTranspose => {
-                let transpose_samples = final_level
-                    .width
-                    .checked_mul(final_level.height)
-                    .ok_or(TransformError::SizeOverflow)?;
-                if self.transpose.capacity() > transpose_samples {
-                    self.transpose = Vec::new();
-                }
-                self.transpose.resize(transpose_samples, T::default());
-                self.stripe = Vec::new();
-            }
-        }
+        fit(&mut self.stripe, stripe_samples)?;
+        fit(&mut self.transpose, transpose_samples)?;
         Ok(())
     }
 
@@ -377,6 +366,7 @@ impl<T: Copy + Default> FullSynthesisWorkspace<T> {
         if workers == 0 {
             return Err(TransformError::InvalidWindow);
         }
+        plan.validate_geometry()?;
         self.reserve(plan, backend, workers)?;
         Ok(self.retained_heap_bytes())
     }
@@ -639,7 +629,7 @@ impl FullSample for i32 {
             .map_err(|_| TransformError::SizeOverflow)?;
             let mut plane_remainder = Some(plane_root);
             let mut output_remainder = Some(output_root);
-            let mut jobs = Vec::with_capacity(active_workers);
+            let mut jobs = worker_jobs(active_workers)?;
             for worker_index in 0..active_workers {
                 let plane_token = plane_remainder.take().ok_or(TransformError::SizeOverflow)?;
                 let output_token = output_remainder
@@ -742,7 +732,7 @@ impl FullSample for i32 {
             .map_err(|_| TransformError::SizeOverflow)?;
             let mut plane_remainder = Some(plane_root);
             let mut output_remainder = Some(output_root);
-            let mut jobs = Vec::with_capacity(active_workers);
+            let mut jobs = worker_jobs(active_workers)?;
             for worker_index in 0..active_workers {
                 let plane_token = plane_remainder.take().ok_or(TransformError::SizeOverflow)?;
                 let output_token = output_remainder
@@ -1337,7 +1327,7 @@ fn transpose_vertical<T: FullSample>(
             level.height,
         )
         .map_err(|_| TransformError::SizeOverflow)?;
-        let mut output_stripes = Vec::with_capacity(active_workers);
+        let mut output_stripes = worker_jobs(active_workers)?;
         let mut remainder = Some(root);
         for worker_index in 0..active_workers {
             let token = remainder.take().ok_or(TransformError::SizeOverflow)?;
@@ -1351,7 +1341,7 @@ fn transpose_vertical<T: FullSample>(
                 remainder = Some(right);
             }
         }
-        let mut scratch_stripes = Vec::with_capacity(active_workers);
+        let mut scratch_stripes = worker_jobs(active_workers)?;
         let mut scratch_remainder = &mut transposed[..];
         for worker_index in 0..active_workers {
             let first_column = worker_index * chunk_columns;
@@ -2294,6 +2284,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn preparation_checks_geometry_and_lengths_before_reserving_workers() {
+        let mut workspace = FullSynthesisWorkspace::<i32>::default();
+        let mut malformed = plan(WaveletTransform::Reversible53, 8, 4, 8);
+        malformed.stride = 7;
+        let backend = FullSynthesisBackend::ParallelTranspose;
+        assert_eq!(
+            workspace.prepare_for_execution(&malformed, backend, 2),
+            Err(TransformError::StrideTooSmall)
+        );
+        let overflow = plan(WaveletTransform::Reversible53, usize::MAX, 1, usize::MAX);
+        assert_eq!(
+            workspace.prepare_for_execution(&overflow, backend, 2),
+            Err(TransformError::SizeOverflow)
+        );
+        assert_eq!(workspace.workers.capacity(), 0);
     }
 
     #[test]

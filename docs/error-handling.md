@@ -121,10 +121,16 @@ estimates. It also checks HT sample state, the copy of the MagSgn prefix
 and the HT refinement encoder's storage. A refusal reaches the application
 as `AllocationFailed`. The working buffers can be reused after a refusal.
 
+Encoders and decoders check the working storage for wavelet transform lines,
+including each worker's scratch. If the decoder cannot reserve a window plan
+or its scratch, it can still synthesise from a whole coefficient plane where
+one is available. A request that needs the window reports `AllocationFailed`
+when that storage is refused.
+
 The main allocations that are not checked are:
 
 - internal buffers of the HT cleanup encoder and the native decoder's
-  prepared MagSgn backends, and the working storage of one transform line;
+  prepared MagSgn backends;
 - copies made with `Clone` and lists returned by convenience methods such as
   `Codestream::effective_coding_styles`;
 - the lists that describe the boxes of a file, which grow with the number of

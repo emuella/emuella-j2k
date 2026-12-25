@@ -7342,6 +7342,20 @@ fn forward_reversible_5_3_rgb_components_parallel(
     dr_result
 }
 
+/// Resize a transform's scratch without discarding the room kept for it.
+fn resize_transform_scratch<T: Copy + Default>(
+    scratch: &mut Vec<T>,
+    len: usize,
+) -> core::result::Result<(), transform::TransformError> {
+    if scratch.capacity() < len {
+        scratch
+            .try_reserve_exact(len - scratch.len())
+            .map_err(|_| transform::TransformError::allocation_failed())?;
+    }
+    scratch.resize(len, T::default());
+    Ok(())
+}
+
 fn forward_reversible_5_3_levels_with_scratch(
     width: u32,
     height: u32,
@@ -7372,7 +7386,7 @@ fn forward_reversible_5_3_levels_with_scratch(
         )?;
         #[cfg(feature = "classic-execution-diagnostics")]
         let resize = scalable_lossless::EncodeClock::start::<true>();
-        scratch.resize(config.scratch_len(), 0);
+        resize_transform_scratch(scratch, config.scratch_len())?;
         #[cfg(feature = "classic-execution-diagnostics")]
         {
             let ns = resize.ns();
@@ -7477,7 +7491,7 @@ fn encode_irreversible_target_rate(
                     active_height,
                 ),
             };
-            scratch.resize(config.scratch_len(), 0.0);
+            resize_transform_scratch(&mut scratch, config.scratch_len())?;
             transform::forward_irreversible_9_7(plane, config, &mut scratch)
                 .map_err(|_| CodestreamError::SizeOverflow)?;
         }
