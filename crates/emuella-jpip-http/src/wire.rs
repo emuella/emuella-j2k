@@ -234,11 +234,8 @@ impl Stop<'_> {
 /// Whether a read or a write ended because its time was up. What that looks like
 /// depends on the system.
 fn is_over(error: &io::Error) -> bool {
-    match error.kind() {
-        ErrorKind::WouldBlock => true,
-        ErrorKind::TimedOut => cfg!(windows),
-        _ => false,
-    }
+    let kind = error.kind();
+    kind == ErrorKind::WouldBlock || (cfg!(windows) && kind == ErrorKind::TimedOut)
 }
 
 impl Connection {

@@ -684,6 +684,9 @@ class Endings(JpipTest):
             self.assertEqual(client.bytes_received, 0)
 
     def test_an_interrupt_ends_a_fetch(self):
+        # A shell starts its background jobs with the signal ignored.
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
         interrupts = [_thread.interrupt_main]
         if os.name == "posix":
             interrupts.append(lambda: os.kill(os.getpid(), signal.SIGINT))
