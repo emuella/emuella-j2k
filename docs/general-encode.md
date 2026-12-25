@@ -120,7 +120,13 @@ values without a lifetime.
 Steps are the exponents and mantissas of the marker segment rather than sizes
 in sample units, so nothing is rounded unseen. A caller that has a size takes
 `GeneralEncodeStep::derived_for_size`, which gives the nearest step for scalar
-derived quantisation and refuses a size that no exponent reaches. It takes the
+derived quantisation and refuses a size that no exponent reaches. The size is
+that of the finest level, before the gain of the sub-bands there, and each coarser
+level has half the size of the one before. Without decomposition it is that of LL.
+The step that is given, and written, is that of LL: a size of 0.5 for 8 bits and 5
+levels gives exponent 13 and mantissa 0. The C interface, the Python binding, the
+command line and the WebAssembly package [take a size
+too](adapters.md#icc-profiles-and-step-sizes). It takes the
 [coded depth](part2-encoding.md#the-model) of the component: that of the samples
 unless a point transform makes another, and with component stages the one that
 `general_encode_component_depths` gives. There is no default step: what loss is
@@ -993,7 +999,8 @@ The facade reports `InvalidParameter`, without the component,
 `LayerTargetTooSmall`, `LayerTargetTooHigh`, `LimitExceeded`, `Cancelled` and
 `SampleOutOfRange` as the `J2kError` of the same name. `MagnitudeOverflow`
 becomes an `InvalidParameter` that names `guard_bits`, storage that cannot be
-had `InvalidInput`, and `Internal` `InternalInvariant`.
+had `AllocationFailed`, `SizeOverflow` `InvalidInput`, and `Internal`
+`InternalInvariant`.
 
 The room that TLM, PPM and PPT need depends on the coded data, so those refusals
 come after coding. A packed header of under 64 KiB is about 1600 code-blocks at

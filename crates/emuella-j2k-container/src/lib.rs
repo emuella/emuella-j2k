@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 mod file_metadata;
+mod icc_profiles;
 pub mod jpx;
 pub mod mj2;
 
@@ -21,6 +22,7 @@ pub use file_metadata::{
     FileMetadata, FileMetadataBox, FileMetadataError, FileMetadataLimits, FileMetadataPlace,
     file_metadata_size, read_file_metadata, write_file_metadata,
 };
+pub use icc_profiles::{FileIccProfile, read_file_icc_profiles};
 
 /// JPEG 2000 family container kind identified from the file signature and brand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

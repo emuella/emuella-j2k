@@ -218,7 +218,11 @@ impl Found<'_, '_> {
     }
 }
 
-fn check_limit(limit: &'static str, requested: u64, maximum: u64) -> Result<(), FileMetadataError> {
+pub(crate) fn check_limit(
+    limit: &'static str,
+    requested: u64,
+    maximum: u64,
+) -> Result<(), FileMetadataError> {
     if requested <= maximum {
         return Ok(());
     }

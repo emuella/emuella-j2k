@@ -185,7 +185,7 @@ impl ContainerDecoderState {
 /// # Safety
 /// The caller supplies null, or a readable limits structure of the size that
 /// its prefix states.
-unsafe fn box_limits(
+pub(crate) unsafe fn box_limits(
     limits: *const EmuellaJ2kBoxLimitsV0,
 ) -> Result<FileMetadataLimits, AbiFailure> {
     let mut boxes = FileMetadataLimits::default();

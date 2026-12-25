@@ -134,6 +134,62 @@ class Reads(io.BytesIO):
         return data
 
 
+class IccProfiles(unittest.TestCase):
+    """A profile is what the file has, whatever its bytes are."""
+
+    READERS = (
+        emuella_j2k.read_file_icc_profiles,
+        lambda data, **limits: emuella_j2k.read_source_file_icc_profiles(
+            io.BytesIO(data), **limits
+        ),
+    )
+
+    def test_profiles_of_every_box(self):
+        self.assertEqual([read(file()) for read in self.READERS], [[], []])
+        added = [
+            box(b"colr", method + b"\0\0" + profile)
+            for method, profile in ((b"\x02", b"nonsense"), (b"\x05", b"no"), (b"\x03", b""))
+        ]
+        data = in_header(file(METADATA), b"".join(added))
+        expected = [
+            {"specification": 1, "method": "restricted_icc", "profile": b"nonsense"},
+            {"specification": 3, "method": "any_icc", "profile": b""},
+        ]
+        for read in self.READERS:
+            self.assertEqual(read(data), expected)
+            # Neither the codestream nor any other box is judged.
+            start = data.index(b"jp2c") + 4
+            self.assertEqual(read(data[:start] + bytes(len(data) - start)), expected)
+
+    def test_refusals(self):
+        data = in_header(file(), box(b"colr", b"\x02\0\0" + bytes(100)))
+        for read in self.READERS:
+            with self.assertRaises(emuella_j2k.UnsupportedError) as raised:
+                read(codestream())
+            self.assertEqual(raised.exception.feature, "input_format")
+            for damaged in (b"", data[:20], data[:100], in_header(file(), box(b"colr", b"\x02"))):
+                with self.subTest(length=len(damaged)):
+                    with self.assertRaises(emuella_j2k.InvalidInputError):
+                        read(damaged)
+            for limits in ({"max_boxes": 0}, {"max_bytes": 102}):
+                with self.subTest(**limits):
+                    with self.assertRaises(emuella_j2k.ResourceLimitError):
+                        read(data, **limits)
+            self.assertEqual(len(read(data, max_boxes=1000, max_bytes=len(data))), 1)
+            with self.assertRaises(TypeError):
+                read(data, 5)
+
+    def test_what_a_source_reads(self):
+        data = in_header(file(METADATA), box(b"colr", b"\x03\0\0profile"))
+        data += box(b"free", bytes(1 << 16)) + box(b"jp2c", bytes(1 << 16))
+        source = Reads(data)
+        (found,) = emuella_j2k.read_source_file_icc_profiles(source)
+        self.assertEqual(found["profile"], b"profile")
+        self.assertLess(source.total, 1000)
+        with self.assertRaises(emuella_j2k.SourceError):
+            emuella_j2k.read_source_file_icc_profiles("/nonexistent/image.jp2")
+
+
 class SourceMetadata(unittest.TestCase):
     """`read_source_file_metadata` answers as `read_file_metadata` does."""
 

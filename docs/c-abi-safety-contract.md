@@ -382,6 +382,18 @@ by the existing bounded copy, whole or not at all. They are the file's bytes and
 are not to be trusted: the library does not parse XML, resolve an address or
 follow a link.
 
+## ICC profiles of files
+
+This amendment authorises reading the ICC profiles of a JP2 or JPH file's Colour
+Specification boxes through the facade's `read_source_file_icc_profiles`.
+`emuella_j2k_file_icc_profiles_read` returns an immutable handle that owns their
+bytes. Its source, its two limits, what `max_boxes` counts, the memory that the
+call briefly holds and the bounded copy are those of [metadata](#metadata), and
+`max_bytes` counts the bytes of the signature, File Type and JP2 Header boxes. Each
+profile says which Colour Specification box has it and by which of the methods that
+the encoder takes. The bytes are the file's and are not to be trusted: this call
+does not parse them.
+
 ## Cinema profiles and regions of interest
 
 This amendment authorises the encoder's digital cinema profiles and its regions
@@ -413,7 +425,9 @@ The adapter calls the facade's `general_encode_component_depths`,
 `general_encode_decorrelation` and `GeneralEncodeDecomposition::sub_band_gains`
 besides, for the three functions that help to describe an encode:
 `emuella_j2k_encode_component_depths`, `emuella_j2k_encode_decorrelation` and
-`emuella_j2k_encode_sub_band_gains`. What an extension means, which go together
+`emuella_j2k_encode_sub_band_gains`. `emuella_j2k_encode_step_derived_for_size` calls
+`GeneralEncodeStep::derived_for_size` for any encode, takes three numbers and writes
+one step, which is zero after a failure. What an extension means, which go together
 and every refusal are the facade's. A refusal has the facade's name for the
 parameter and its words.
 

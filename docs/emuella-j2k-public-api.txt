@@ -603,6 +603,20 @@ impl core::marker::Sync for emuella_j2k::FileFormat
 impl core::marker::Unpin for emuella_j2k::FileFormat
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileFormat
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileFormat
+#[non_exhaustive] pub struct emuella_j2k::FileIccProfile<'a>
+pub emuella_j2k::FileIccProfile::specification: usize
+pub emuella_j2k::FileIccProfile::restricted: bool
+pub emuella_j2k::FileIccProfile::profile: &'a [u8]
+impl<'a> core::clone::Clone for emuella_j2k::FileIccProfile<'a>
+impl<'a> core::cmp::Eq for emuella_j2k::FileIccProfile<'a>
+impl<'a> core::cmp::PartialEq for emuella_j2k::FileIccProfile<'a>
+impl<'a> core::fmt::Debug for emuella_j2k::FileIccProfile<'a>
+impl<'a> core::marker::Copy for emuella_j2k::FileIccProfile<'a>
+impl<'a> core::marker::Send for emuella_j2k::FileIccProfile<'a>
+impl<'a> core::marker::Sync for emuella_j2k::FileIccProfile<'a>
+impl<'a> core::marker::Unpin for emuella_j2k::FileIccProfile<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::FileIccProfile<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for emuella_j2k::FileIccProfile<'a>
 #[non_exhaustive] pub struct emuella_j2k::FileImageHeader<'a>
 pub emuella_j2k::FileImageHeader::width: u32
 pub emuella_j2k::FileImageHeader::height: u32
@@ -3563,6 +3577,14 @@ impl<S> core::marker::Sync for emuella_j2k::SourceFileDecoder<S> where S: core::
 impl<S> core::marker::Unpin for emuella_j2k::SourceFileDecoder<S> where S: core::marker::Unpin
 impl<S> core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::SourceFileDecoder<S> where S: core::panic::unwind_safe::RefUnwindSafe
 impl<S> core::panic::unwind_safe::UnwindSafe for emuella_j2k::SourceFileDecoder<S> where S: core::panic::unwind_safe::UnwindSafe
+pub struct emuella_j2k::SourceFileIccProfiles
+emuella_j2k::SourceFileIccProfiles: private fields
+impl core::marker::Send for emuella_j2k::SourceFileIccProfiles
+impl core::marker::Sync for emuella_j2k::SourceFileIccProfiles
+impl core::marker::Unpin for emuella_j2k::SourceFileIccProfiles
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::SourceFileIccProfiles
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::SourceFileIccProfiles
+pub fn emuella_j2k::SourceFileIccProfiles::profiles(&self) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::FileIccProfile<'_>>>
 #[non_exhaustive] pub struct emuella_j2k::SourceFileLimits
 pub emuella_j2k::SourceFileLimits::boxes: emuella_j2k::FileMetadataLimits
 pub emuella_j2k::SourceFileLimits::codestream: emuella_j2k::Part1SourceIndexLimits
@@ -3805,9 +3827,11 @@ pub fn emuella_j2k::lossless_bypass_encode_requirements(info: &emuella_j2k::Imag
 pub fn emuella_j2k::lossless_encode_requirements(info: &emuella_j2k::ImageInfo, options: &emuella_j2k::EncodeOptions, limits: &emuella_j2k::LosslessEncodeLimits) -> emuella_j2k::Result<emuella_j2k::LosslessEncodeRequirements>
 pub fn emuella_j2k::prepare_part1_decode<'a>(input: &'a [u8], options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::PreparedPart1Decode<'a>>
 pub fn emuella_j2k::prepare_part1_decode_from_source<'a>(source: &'a dyn emuella_j2k::CodestreamSource, request: emuella_j2k::Part1ComponentDecodeRequest<'_>) -> emuella_j2k::Result<emuella_j2k::PreparedPart1Decode<'a>>
+pub fn emuella_j2k::read_file_icc_profiles<'a>(input: &'a [u8], limits: &emuella_j2k::FileMetadataLimits) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::FileIccProfile<'a>>>
 pub fn emuella_j2k::read_file_metadata<'a>(input: &'a [u8], limits: &emuella_j2k::FileMetadataLimits) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::FileMetadataBox<'a>>>
 pub fn emuella_j2k::read_jpx<'a>(input: &'a [u8], limits: &emuella_j2k::JpxLimits) -> emuella_j2k::Result<emuella_j2k::JpxFile<'a>>
 pub fn emuella_j2k::read_jpx_codestream<'a>(file: &emuella_j2k::JpxFile<'a>, index: usize) -> emuella_j2k::Result<alloc::borrow::Cow<'a, [u8]>>
+pub fn emuella_j2k::read_source_file_icc_profiles(source: &dyn emuella_j2k::CodestreamSource, limits: &emuella_j2k::FileMetadataLimits) -> emuella_j2k::Result<emuella_j2k::SourceFileIccProfiles>
 pub fn emuella_j2k::read_source_file_metadata(source: &dyn emuella_j2k::CodestreamSource, limits: &emuella_j2k::FileMetadataLimits) -> emuella_j2k::Result<emuella_j2k::SourceFileMetadata>
 pub fn emuella_j2k::rebuild_codestream<'a>(held: &dyn core::ops::function::Fn(emuella_j2k::DataBin) -> core::option::Option<emuella_j2k::HeldDataBin<'a>>, form: emuella_j2k::DataBinForm, limits: &emuella_j2k::DataBinRebuildLimits) -> emuella_j2k::Result<emuella_j2k::DataBinRebuild>
 pub fn emuella_j2k::rebuild_file<'a>(held: &dyn core::ops::function::Fn(emuella_j2k::DataBin) -> core::option::Option<emuella_j2k::HeldDataBin<'a>>, form: emuella_j2k::DataBinForm, limits: &emuella_j2k::DataBinRebuildLimits) -> emuella_j2k::Result<emuella_j2k::DataBinRebuild>

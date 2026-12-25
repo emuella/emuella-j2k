@@ -80,6 +80,7 @@ bytes. The constructor copies the data and inspects it once.
 | `describe(options)` | `decode_partial_info` and `decode_partial_component_info` | what `decode` would return, without its samples |
 | `decode(options)` | `decode_partial`, `decode` or `decode_rendered_partial` | `width`, `height`, `colorModel`, `components` and `planes` |
 | `decodeRgba(options)` | `decode` or `decode_rendered_partial` | `width`, `height` and `data`, 8-bit pixels for a canvas |
+| `iccProfiles(options)` | `read_file_icc_profiles` | the ICC profiles of a JP2 or JPH file, as below |
 | `free()` | | releases the copy of the data |
 
 `describe` answers component requests only. For a rendered request it throws
@@ -89,6 +90,26 @@ decoded image.
 
 A raw codestream that uses [extensions of Part 2](part2-signalling.md) decodes as
 it does natively, with every option.
+
+### ICC profiles
+
+`iccProfiles` gives an array with one object for each ICC profile in the file's
+Colour Specification boxes, and an empty one for a file without a profile:
+
+| Property | Value |
+| --- | --- |
+| `specification` | the number of the box among the Colour Specification boxes, from 0, counting those without a profile. The colour of the file is that of box 0 |
+| `method` | `"restricted_icc"` or `"any_icc"`, as the `color` of [a file](#files) has it |
+| `profile` | its bytes as the file has them, in a `Uint8Array` of its own |
+
+Nothing parses a profile, so one that is damaged is given too. A raw codestream
+throws an `UnsupportedError`. A file whose boxes are damaged is refused before that,
+by `new Decoder`.
+
+`maxBoxes` and `maxBytes` in the options bound the boxes with a profile and the
+bytes of their contents, and are 65,536 and 268,435,456 without them. Past either, a
+`ResourceLimitError` is thrown. A `Decoder` holds its whole file, so there is no
+reading on demand here.
 
 ### Options
 
@@ -406,6 +427,7 @@ A browser limits reading much more than writing:
 | --- | --- | --- |
 | `encode(image, options)` | `encode_general_with` | a raw codestream |
 | `encodeFile(image, file, options)` | `encode_general_file` | a JP2 or JPH file |
+| `derivedStepForSize(size, bitsPerSample, decompositionLevels)` | `GeneralEncodeStep::derived_for_size` | the [step of a size](#a-step-by-its-size), as `{exponent, mantissa}` |
 | `subBandGains(decomposition)` | `GeneralEncodeDecomposition::sub_band_gains` | an array of the [gain](#extensions-of-part-2) of every sub-band |
 | `componentDepths(image, options)` | `general_encode_component_depths` | an array of the precision of every component of the codestream |
 | `decorrelation(image, components, kept, options)` | `general_encode_decorrelation` | `array`, `offsets` and `variances` for a component stage |
@@ -481,7 +503,7 @@ A component's own object has:
 | Property | Default | Meaning |
 | --- | --- | --- |
 | `coding` | `{}` | levels and code-blocks, of every component without its own |
-| `quantization` | `"reversible"` | `"reversible"`; one `{exponent, mantissa}` from which the others derive; or an array of them for LL, then HL, LH and HH of each level from the coarsest |
+| `quantization` | `"reversible"` | `"reversible"`; one `{exponent, mantissa}` from which the others derive, as `derivedStepForSize` gives it [by its size](#a-step-by-its-size); or an array of them for LL, then HL, LH and HH of each level from the coarsest |
 | `guardBits` | the encoder's choice | 0 to 7 |
 | `progression` | `"LRCP"` | `"LRCP"`, `"RLCP"`, `"RPCL"`, `"PCRL"` or `"CPRL"` |
 | `componentTransform` | `false` | transform components 0 to 2 |
@@ -515,6 +537,17 @@ A `profile` sets no other option. An image or option that breaks a constraint of
 the [profile](general-encode.md#digital-cinema-profiles) throws an
 `InvalidArgumentError`, and `layers: {kind: "bytes", values: [null]}` asks for
 the best frame that the profile has room for.
+
+### A step by its size
+
+`derivedStepForSize(size, bitsPerSample, decompositionLevels)` gives the
+`quantization` of a size in sample values. The size is that of the finest level,
+before the gain of the sub-bands there, and each coarser level has half the size of
+the one before. Without decomposition it is that of LL. The step that is given, and
+written, is that of LL, the nearest there is: `derivedStepForSize(0.5, 8, 5)` is
+`{exponent: 13, mantissa: 0}`. `bitsPerSample` is the precision of the component,
+or with extensions of Part 2 what `componentDepths` gives. A size that no exponent
+reaches, or that is not above zero, throws an `InvalidArgumentError`.
 
 ### Extensions of Part 2
 

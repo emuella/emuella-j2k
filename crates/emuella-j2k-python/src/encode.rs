@@ -45,6 +45,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<FileOptions>()?;
     module.add_class::<file::Palette>()?;
     part2::register(module)?;
+    module.add_function(wrap_pyfunction!(parameters::derived_step_for_size, module)?)?;
     module.add_function(wrap_pyfunction!(file::wrap_codestream, module)?)?;
     Ok(())
 }

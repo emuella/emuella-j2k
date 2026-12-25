@@ -287,6 +287,77 @@ fn any_icc_profile_is_rendered_when_an_intent_is_given() {
 }
 
 #[test]
+fn an_icc_profile_is_listed_and_written_as_it_is() {
+    let folder = folder("profile-bytes");
+    let profile = grey_profile();
+    let size = profile.len();
+    for (name, format, color, method) in [
+        (
+            "a.jp2",
+            FileFormat::Jp2,
+            FileColor::RestrictedIccProfile(&profile),
+            "restricted_icc",
+        ),
+        (
+            "a.jph",
+            FileFormat::Jph,
+            FileColor::AnyIccProfile(&profile),
+            "any_icc",
+        ),
+    ] {
+        let input = file(&[plane(0)], &FileWriteOptions::new(format, color));
+        fs::write(folder.join(name), &input).unwrap();
+        let line = format!("ICC profile 0   {method}, {size} bytes\n");
+        let text = succeed(&folder, &format!("info {name}"));
+        assert!(text.contains(&line), "{text}");
+        let json = succeed(&folder, &format!("info --json {name}"));
+        let member = format!(
+            "\"icc_profiles\": [\n    {{\n      \"specification\": 0,\n      \"method\": \"{method}\",\n      \"bytes\": {size}\n    }}\n  ],\n  \"icc_profiles_error\": null"
+        );
+        assert!(json.contains(&member), "{json}");
+        succeed(
+            &folder,
+            &format!("decode {name} {name}.icc --icc-profile 0"),
+        );
+        assert_eq!(
+            fs::read(folder.join(format!("{name}.icc"))).unwrap(),
+            profile
+        );
+    }
+    let error = fail(&folder, "decode a.jp2 a.jp2.icc --icc-profile 0");
+    assert!(error.contains("--force"), "{error}");
+    succeed(&folder, "decode a.jp2 a.jp2.icc --icc-profile 0 --force");
+
+    // Nothing is written for a file without the profile that is asked for, or
+    // for a damaged one.
+    let color = FileColor::Srgb;
+    let srgb = file(&[plane(0), plane(1), plane(2)], &{
+        FileWriteOptions::new(FileFormat::Jp2, color)
+    });
+    fs::write(folder.join("srgb.jp2"), srgb).unwrap();
+    let whole = fs::read(folder.join("a.jp2")).unwrap();
+    let start = whole.windows(4).position(|kind| kind == b"colr").unwrap();
+    fs::write(folder.join("cut.jp2"), &whole[..start + 100]).unwrap();
+    let codestream = whole.windows(4).position(|kind| kind == b"jp2c").unwrap();
+    fs::write(folder.join("raw.j2k"), &whole[codestream + 4..]).unwrap();
+    let before = names(&folder);
+    for (line, message) in [
+        ("srgb.jp2 b.icc --icc-profile 0", "it has none"),
+        (
+            "a.jp2 b.icc --icc-profile 1",
+            "box 1 holds none, and these do: 0",
+        ),
+        ("cut.jp2 b.icc --icc-profile 0", "truncated"),
+        ("raw.j2k b.icc --icc-profile 0", "unsupported"),
+    ] {
+        let error = fail(&folder, &format!("decode {line}"));
+        assert!(error.contains("cannot take the ICC profile of"), "{error}");
+        assert!(error.contains(message), "{error}");
+    }
+    assert_eq!(names(&folder), before);
+}
+
+#[test]
 fn no_file_is_replaced_without_being_told_to() {
     let folder = folder("overwriting");
     fs::write(folder.join("in.jp2"), srgb_file()).unwrap();

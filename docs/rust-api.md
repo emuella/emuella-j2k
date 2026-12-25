@@ -29,6 +29,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Encode by codestream structure: any tile grid, sampling, component count, precision to 27 bits, quantiser steps, progression, markers and classic or HT code-blocks, to a raw codestream | `encode_general`, `encode_general_with`, `encode_general_into`, `general_encode_requirements`, `general_encode_components`, `GeneralEncodeImage`, `GeneralEncodeComponent`, `GeneralEncodeOptions`, `GeneralEncodeMarkers`, `GeneralEncodeControl`, `GeneralEncodePart2` | [General encoding](general-encode.md), [choices below](#general-encoding) |
 | Write a JP2 or JPH file with its colour, channels, palette, resolution and metadata, round a codestream or an image | `wrap_codestream`, `wrap_codestream_into`, `encode_general_file`, `encode_general_file_into`, `FileWriteOptions`, `FileFormat`, `FileColor`, `FilePalette`, `FileChannelSource`, `FileChannelDefinition`, `FileChannelKind`, `FileChannelAssociation`, `ResolutionInfo`, `GridResolution`, `FileMetadata`, `FileImageHeader` | [Writing JP2 and JPH files](file-writing.md) |
 | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file, in memory or from a positioned source | `read_file_metadata`, `read_source_file_metadata`, `SourceFileMetadata`, `FileMetadataBox`, `FileMetadata`, `FileMetadataPlace`, `FileMetadataLimits` | [Reading metadata](file-writing.md#reading-metadata); payloads are borrowed and not parsed |
+| Take the ICC profiles of a JP2 or JPH file as it has them, in memory or from a positioned source | `read_file_icc_profiles`, `read_source_file_icc_profiles`, `SourceFileIccProfiles`, `FileIccProfile`, `FileMetadataLimits` | [Reading ICC profiles](file-writing.md#reading-icc-profiles); the bytes are borrowed and not parsed |
 | Describe a JPX file, and take any one of its codestreams to decode as a raw one | `read_jpx`, `read_jpx_codestream`, `JpxFile`, `JpxLimits`, `JpxRule`, `JpxDeparture` | [JPX files](jpx.md). `JpxFile::departures` lists [the rules that a file breaks](jpx.md#departures) |
 | Render one compositing layer of a JPX file | `decode_jpx_layer` | [Rendering a compositing layer](jpx.md#rendering-a-compositing-layer) |
 | Compose and animate the layers of a JPX file, one picture at a time | `compose_jpx`, `JpxFrames`, `JpxPausedFrames`, `JpxFrame`, `JpxFrameLimits`, `JpxComposition`, `JpxInstructionSet`, `JpxInstruction`, `JpxCrop`, `JpxRotation` | [Composing the layers](jpx.md#composing-the-layers) |
@@ -198,7 +199,9 @@ reference grid and a slice of `GeneralEncodeComponent`, and
 LRCP, no component transform and classic code-blocks, and
 `GeneralEncodeComponent::new` the reversible 5/3 transform, so the image decodes
 to the samples given. `general_encode_components` describes an `ImageView`.
-`GeneralEncodeQuantization` chooses the 9/7 transform with quantiser steps,
+`GeneralEncodeQuantization` chooses the 9/7 transform with quantiser steps, of
+which `GeneralEncodeStep::derived_for_size` gives the one [for a
+size](general-encode.md#parameter-model),
 `GeneralEncodeBlockCoder` classic or HT code-blocks or the shorter of the two,
 and `GeneralEncodeCoding` how one component differs from the rest.
 `GeneralEncodeComponent::with_region` marks samples, as a `GeneralEncodeRegion`,

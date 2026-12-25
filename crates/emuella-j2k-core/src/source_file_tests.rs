@@ -383,6 +383,12 @@ fn a_file_gives_what_it_gives_in_memory() {
             read_file_metadata(&file, &limits).unwrap(),
             "{name}"
         );
+        let read = read_source_file_icc_profiles(&SliceSource::new(&file), &limits).unwrap();
+        assert_eq!(
+            read.profiles().unwrap(),
+            read_file_icc_profiles(&file, &limits).unwrap(),
+            "{name}"
+        );
     }
 }
 
@@ -505,6 +511,16 @@ fn a_request_reads_only_the_tiles_it_needs() {
     let source = Watched::new(&file);
     read_source_file_metadata(&source, &FileMetadataLimits::default()).unwrap();
     assert!(source.read.load(Ordering::Relaxed) < 1_000);
+    let source = Watched::new(&file);
+    read_source_file_icc_profiles(&source, &FileMetadataLimits::default()).unwrap();
+    assert!(source.read.load(Ordering::Relaxed) < 1_000);
+    // A read that fails is the source's fault, wherever it comes.
+    for fail_at in 0..source.reads.load(Ordering::Relaxed) {
+        let mut source = Watched::new(&file);
+        source.fail_at = fail_at;
+        let failed = read_source_file_icc_profiles(&source, &FileMetadataLimits::default());
+        assert!(matches!(failed, Err(J2kError::Source { .. })), "{fail_at}");
+    }
 }
 
 /// Rendered parts at each quality that the files have, and in each layout.

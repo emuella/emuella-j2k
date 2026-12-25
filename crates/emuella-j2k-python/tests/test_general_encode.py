@@ -62,6 +62,8 @@ class Case:
             return tuple(self.value(item) for item in value)
         if isinstance(value, dict) and "file" in value:
             return (self.root / value["file"]).read_bytes()
+        if isinstance(value, dict) and "size" in value:
+            return emuella_j2k.derived_step_for_size(**value)
         return value
 
     def arguments(self, arguments):
@@ -169,6 +171,22 @@ class FacadeParity(unittest.TestCase):
         for case in self.cases:
             with self.subTest(case=case["name"]):
                 self.assert_answer(case["result"], Case(self.root, case).run)
+
+    def test_files_give_the_profile_they_were_written_with(self):
+        written = 0
+        for case in self.cases:
+            color = case.get("file", {}).get("color")
+            if not isinstance(color, list) or "file" not in case["result"]:
+                continue
+            written += 1
+            profile = (self.root / color[1]["file"]).read_bytes()
+            expected = [{"specification": 0, "method": color[0], "profile": profile}]
+            path = self.root / case["result"]["file"]
+            with self.subTest(case=case["name"]):
+                data = path.read_bytes()
+                self.assertEqual(emuella_j2k.read_file_icc_profiles(data), expected)
+                self.assertEqual(emuella_j2k.read_source_file_icc_profiles(path), expected)
+        self.assertGreater(written, 1)
 
     def test_requirements(self):
         for case in self.cases:
@@ -414,6 +432,26 @@ class Arguments(unittest.TestCase):
         for index, (parameter, call) in enumerate(cases):
             with self.subTest(case=index, parameter=parameter):
                 self.refuse(f"invalid parameter `{parameter}`", call)
+
+    def test_a_step_by_its_size(self):
+        step = emuella_j2k.derived_step_for_size
+        self.assertEqual(step(0.5, 8, 5), (13, 0))
+        self.assertEqual(step(size=0.75, bits_per_sample=8, decomposition_levels=0), (9, 1024))
+        for size in (0, -1, float("nan"), float("inf"), 1e-9, 1e9):
+            with self.subTest(size=size):
+                with self.assertRaisesRegex(
+                    emuella_j2k.InvalidArgumentError, "`size`: .*no exponent of 0 to 31"
+                ):
+                    step(size, 8, 5)
+        for name, arguments in (
+            ("bits_per_sample", (0.5, 256, 5)),
+            ("decomposition_levels", (0.5, 8, -1)),
+        ):
+            with self.assertRaisesRegex(emuella_j2k.InvalidArgumentError, name):
+                step(*arguments)
+        for arguments in (("0.5", 8, 5), (0.5, 8.5, 5), (0.5, 8, None)):
+            with self.assertRaises(TypeError):
+                step(*arguments)
 
     def test_wrong_types(self):
         name = "12345678-1234-5678-1234-567812345678"

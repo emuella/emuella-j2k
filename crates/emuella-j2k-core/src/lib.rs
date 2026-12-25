@@ -68,7 +68,7 @@ pub use emuella_j2k_container::jpx::{
     JpxVendorRequirement,
 };
 pub use emuella_j2k_container::{
-    FileMetadata, FileMetadataBox, FileMetadataLimits, FileMetadataPlace,
+    FileIccProfile, FileMetadata, FileMetadataBox, FileMetadataLimits, FileMetadataPlace,
 };
 pub use emuella_j2k_container::{
     GridResolution as JpxGridResolution, ResolutionBox as JpxResolution,
@@ -77,7 +77,8 @@ pub use emuella_j2k_icc::RenderingIntent as IccRenderingIntent;
 pub use file_writer::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
     FileFormat, FileImageHeader, FilePalette, FileWriteOptions, encode_general_file,
-    encode_general_file_into, read_file_metadata, wrap_codestream, wrap_codestream_into,
+    encode_general_file_into, read_file_icc_profiles, read_file_metadata, wrap_codestream,
+    wrap_codestream_into,
 };
 pub use general_encode::{
     GeneralEncodeArray, GeneralEncodeBlockCoder, GeneralEncodeBypassStart,
@@ -110,7 +111,8 @@ pub use mj2::{
     Mj2WriteOptions, Mj2Writer,
 };
 pub use source_file::{
-    SourceFileDecoder, SourceFileLimits, SourceFileMetadata, read_source_file_metadata,
+    SourceFileDecoder, SourceFileIccProfiles, SourceFileLimits, SourceFileMetadata,
+    read_source_file_icc_profiles, read_source_file_metadata,
 };
 
 #[cfg(test)]

@@ -61,12 +61,17 @@ function typedArray({ samples, format }) {
 /** The bits of an item of the `struct` format, where it implies a precision. */
 const implied = ({ format }) => (format === "?" ? 1 : undefined);
 
-const quantization = (given) =>
-  Array.isArray(given)
+function quantization(given) {
+  if (given?.size) {
+    const { size, bits_per_sample: bits, decomposition_levels: levels } = given;
+    return codec.derivedStepForSize(size, bits, levels);
+  }
+  return Array.isArray(given)
     ? Array.isArray(given[0])
       ? given.map(([exponent, mantissa]) => ({ exponent, mantissa }))
       : { exponent: given[0], mantissa: given[1] }
     : given;
+}
 
 function coding(given) {
   const { code_block_size: block, precincts, ...rest } = given ?? {};
@@ -240,6 +245,64 @@ await run({
     assert.ok(profiles > 3);
     const slow = { name: "cinema_2k", frameRate: { frames: 1, seconds: 2 ** 32 - 1 } };
     assert.deepEqual(codec.profileLimits(slow), { maxFrameBytes: null, maxComponentBytes: null });
+  },
+
+  "a step is given by its size"() {
+    assert.deepEqual(codec.derivedStepForSize(0.5, 8, 5), { exponent: 13, mantissa: 0 });
+    assert.deepEqual(codec.derivedStepForSize(0.75, 8n, 0), { exponent: 9, mantissa: 1024 });
+    for (const size of [0, -1, NaN, Infinity, 1e-9, 1e9]) {
+      const error = assertThrows(() => codec.derivedStepForSize(size, 8, 5), "InvalidArgumentError");
+      assert.match(error.message, /`size` .*: no exponent of 0 to 31/);
+    }
+    for (const [size, bits, levels, message] of [
+      ["0.5", 8, 5, /size/],
+      [0.5, 256, 5, /bitsPerSample/],
+      [0.5, -1, 5, /bitsPerSample/],
+      [0.5, 8, 1.5, /decompositionLevels/],
+      [0.5, 8, undefined, /decompositionLevels/],
+    ]) {
+      const call = () => codec.derivedStepForSize(size, bits, levels);
+      assert.match(assertThrows(call, "InvalidArgumentError").message, message);
+    }
+  },
+
+  "a file gives the profile it was written with"() {
+    const files = cases.filter(({ file, result }) => Array.isArray(file?.color) && result.file);
+    assert.ok(files.length > 1);
+    for (const { file, result, name } of files) {
+      withDecoder(codec, fixture(result.file), (decoder) => {
+        const [method, profile] = file.color;
+        const expected = [{ specification: 0, method, profile: value(profile) }];
+        assert.deepEqual(decoder.iccProfiles(), expected, name);
+        const bytes = expected[0].profile.length;
+        assert.deepEqual(decoder.iccProfiles({ maxBoxes: 1, maxBytes: bytes + 3 }), expected);
+        for (const limits of [{ maxBoxes: 0 }, { maxBytes: bytes + 2 }]) {
+          assertThrows(() => decoder.iccProfiles(limits), "ResourceLimitError");
+        }
+        assert.throws(() => decoder.iccProfiles({ maxBox: 1 }));
+      });
+    }
+    withDecoder(codec, codec.encodeFile(grey, jp2), (decoder) =>
+      assert.deepEqual(decoder.iccProfiles(), []),
+    );
+    withDecoder(codec, codec.encode(grey), (decoder) =>
+      assertThrows(() => decoder.iccProfiles(), "UnsupportedError", "input_format"),
+    );
+    // A second box, whose profile is not one.
+    const bytes = Buffer.from(codec.encodeFile(grey, jp2));
+    const start = bytes.indexOf("jp2h") - 4;
+    const end = start + bytes.readUInt32BE(start);
+    bytes.writeUInt32BE(end - start + 13, start);
+    const added = Buffer.from("0000000d636f6c720300000908", "hex");
+    const file = Buffer.concat([bytes.subarray(0, end), added, bytes.subarray(end)]);
+    withDecoder(codec, file, (decoder) =>
+      assert.deepEqual(decoder.iccProfiles(), [
+        { specification: 1, method: "any_icc", profile: Uint8Array.of(9, 8) },
+      ]),
+    );
+    // The same box, longer than the one that holds it.
+    file.writeUInt32BE(14, end);
+    assertThrows(() => new codec.Decoder(file), "InvalidInputError");
   },
 
   "regions of interest give the native bytes and refusals"() {

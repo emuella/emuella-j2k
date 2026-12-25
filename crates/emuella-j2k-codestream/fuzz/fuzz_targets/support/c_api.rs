@@ -11,7 +11,13 @@ use std::ptr;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::Relaxed};
 
 #[path = "../../../../emuella-j2k-capi/src/lib.rs"]
-#[allow(dead_code, private_bounds, private_interfaces, clippy::all)]
+#[allow(
+    dead_code,
+    unused_imports,
+    private_bounds,
+    private_interfaces,
+    clippy::all
+)]
 mod capi;
 pub use capi::*;
 

@@ -713,6 +713,78 @@ unsafe {
 ```
 
 ```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_file_icc_profiles_read;
+emuella_j2k_file_icc_profiles_read(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_file_icc_profiles_read;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_file_icc_profiles_read(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_file_icc_profiles_count;
+emuella_j2k_file_icc_profiles_count(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_file_icc_profiles_count;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_file_icc_profiles_count(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_file_icc_profiles_info;
+emuella_j2k_file_icc_profiles_info(std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_file_icc_profiles_info;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_file_icc_profiles_info(std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_file_icc_profiles_copy_data;
+emuella_j2k_file_icc_profiles_copy_data(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_file_icc_profiles_copy_data;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_file_icc_profiles_copy_data(std::ptr::null(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_file_icc_profiles_destroy;
+emuella_j2k_file_icc_profiles_destroy(std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_file_icc_profiles_destroy;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_file_icc_profiles_destroy(std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_encode_step_derived_for_size;
+emuella_j2k_encode_step_derived_for_size(0.5, 8, 5, std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_encode_step_derived_for_size;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_encode_step_derived_for_size(0.5, 8, 5, std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
 use emuella_j2k_capi::emuella_j2k_encode_cancellable;
 emuella_j2k_encode_cancellable(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
 ```

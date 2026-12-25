@@ -451,6 +451,7 @@ fn file_metadata(source: &Source, choices: &mut Choices<'_>) {
         limits.max_boxes = choices.byte().into();
         limits
     });
+    file_icc_profiles(source, limits.as_ref());
     let stated = source.stated();
     // SAFETY: As in `codestream_components`.
     let metadata = publish(emuella_j2k_file_metadata_destroy, |output, error| unsafe {
@@ -483,5 +484,44 @@ fn file_metadata(source: &Source, choices: &mut Choices<'_>) {
     let mut past: EmuellaJ2kFileMetadataInfoV0 = blank();
     refused(call(|error| unsafe {
         emuella_j2k_file_metadata_info(handle, count, &mut past, error)
+    }));
+}
+
+/// The ICC profiles of the same file, by the same limits.
+fn file_icc_profiles(source: &Source, limits: Option<&EmuellaJ2kBoxLimitsV0>) {
+    let stated = source.stated();
+    // SAFETY: As in `codestream_components`.
+    let profiles = publish(
+        emuella_j2k_file_icc_profiles_destroy,
+        |output, error| unsafe {
+            emuella_j2k_file_icc_profiles_read(&stated, or_null(limits), output, error)
+        },
+    );
+    let Ok(profiles) = profiles else {
+        return;
+    };
+    let handle = profiles.get();
+    let mut count = 0;
+    call(|error| unsafe { emuella_j2k_file_icc_profiles_count(handle, &mut count, error) })
+        .expect("a count");
+    let mut kept = 0;
+    for index in 0..count {
+        let mut info: EmuellaJ2kFileIccProfileInfoV0 = blank();
+        call(|error| unsafe {
+            emuella_j2k_file_icc_profiles_info(handle, index, &mut info, error)
+        })
+        .expect("a profile");
+        let data = copied(info.data_bytes, |to, size, error| unsafe {
+            emuella_j2k_file_icc_profiles_copy_data(handle, index, to, size, error)
+        });
+        kept += data.expect("the profile's bytes").len();
+    }
+    assert!(kept <= source.bytes().len());
+    if let Some(limits) = limits {
+        assert!(kept as u64 <= limits.max_bytes && count <= limits.max_boxes as usize);
+    }
+    let mut past: EmuellaJ2kFileIccProfileInfoV0 = blank();
+    refused(call(|error| unsafe {
+        emuella_j2k_file_icc_profiles_info(handle, count, &mut past, error)
     }));
 }

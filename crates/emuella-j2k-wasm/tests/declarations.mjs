@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  answers,
   declarations,
   fixture,
   load,
@@ -141,6 +142,13 @@ await run({
     });
     codec.encode(image, { ...lossy, part2: part2({ componentStages: [[collection]] }) });
     codec.subBandGains(decomposition);
+    const { result } = answers("encode.json").cases.find(({ name }) => name === "jph-profile");
+    const [iccProfile] = new codec.Decoder(fixture(result.file)).iccProfiles(nothing("FileBoxOptions"));
+    assert.deepEqual(Object.keys(iccProfile), optionNames("FileIccProfile"));
+    assert.deepEqual(
+      Object.keys(codec.derivedStepForSize(0.5, 8, 5)),
+      optionNames("QuantizationStep"),
+    );
     const found = codec.decorrelation(image, [0], 1);
     assert.deepEqual(Object.keys(found), optionNames("Decorrelation"));
     codec.encodeFile(

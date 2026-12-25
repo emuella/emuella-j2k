@@ -15,14 +15,15 @@ mod samples;
 
 use emuella_j2k::{
     GeneralEncodeControl, GeneralEncodeImage, GeneralEncodeMarkers, GeneralEncodeOptions,
-    GeneralEncodeRequirements, J2kError, encode_general_file, encode_general_with,
-    general_encode_component_depths, general_encode_decorrelation, general_encode_requirements,
+    GeneralEncodeRequirements, GeneralEncodeStep, J2kError, encode_general_file,
+    encode_general_with, general_encode_component_depths, general_encode_decorrelation,
+    general_encode_requirements,
 };
 use wasm_bindgen::prelude::*;
 
 use crate::description::{list, object};
 use crate::errors::{codec, invalid, number};
-use crate::fields::narrow;
+use crate::fields::{narrow, real};
 use crate::{guard, input, output};
 use file::File;
 use parameters::Encoding;
@@ -102,6 +103,36 @@ pub fn sub_band_gains(
         let gains = decomposition.describe().sub_band_gains();
         let gains = gains.ok_or_else(|| invalid("an encode refuses this decomposition"))?;
         numbers(&gains)
+    })
+}
+
+/// The step from which those of every sub-band derive, given alone as a
+/// `quantization`, that is nearest to `size` in sample values.
+///
+/// `size` is that of the finest level before the gain of its sub-bands, which
+/// multiplies it by 2 or 4, and each coarser level has half the size of the one
+/// before. Without decomposition, `size` is that of LL. The step that is
+/// returned, and written, is that of LL. `bitsPerSample` is the precision of the
+/// component, or what `componentDepths` gives with extensions of Part 2.
+#[wasm_bindgen(js_name = derivedStepForSize, unchecked_return_type = "{ exponent: number; mantissa: number }")]
+pub fn derived_step_for_size(
+    #[wasm_bindgen(unchecked_param_type = "number")] size: JsValue,
+    #[wasm_bindgen(js_name = bitsPerSample, unchecked_param_type = "Integer")]
+    bits_per_sample: JsValue,
+    #[wasm_bindgen(js_name = decompositionLevels, unchecked_param_type = "Integer")]
+    decomposition_levels: JsValue,
+) -> Result<JsValue, JsValue> {
+    guard::check()?;
+    let size = real("size", &size)?;
+    let bits = narrow("bitsPerSample", &bits_per_sample)?;
+    let levels = narrow("decompositionLevels", &decomposition_levels)?;
+    guard::run(|| {
+        let step = GeneralEncodeStep::derived_for_size(size, bits, levels)
+            .map_err(|error| invalid(&format!("`size` {size}: {error}")))?;
+        Ok(object(&[
+            ("exponent", step.exponent().into()),
+            ("mantissa", step.mantissa().into()),
+        ]))
     })
 }
 

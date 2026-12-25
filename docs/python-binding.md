@@ -185,6 +185,27 @@ Each box is a dictionary. `place` is `"file"`, or `"jp2_header"` for a box
 within the JP2 Header box. `box` is a tuple as the `metadata` of
 [`FileOptions`](#files) takes it, with UUIDs as 16 `bytes`.
 
+`read_file_icc_profiles(data, *, max_boxes=None, max_bytes=None)` returns the ICC
+profiles in the file's Colour Specification boxes, and
+`read_source_file_icc_profiles(source, *, max_boxes=None, max_bytes=None)` those of
+a path or a file object. A file without a profile gives an empty list.
+
+```python
+for found in emuella_j2k.read_file_icc_profiles(data):
+    print(found["specification"], found["method"], len(found["profile"]))
+```
+
+Each profile is a dictionary. `profile` is its `bytes` as the file has them, which
+nothing parses, so one that is damaged is given too. `method` is
+`"restricted_icc"` or `"any_icc"`, as a `color` of [`FileOptions`](#files) has it.
+`specification` is the number of the box among the Colour Specification boxes, from
+0, counting those without a profile. The colour of the file is that of box 0.
+
+The limits of `read_file_icc_profiles` count the boxes with a profile and their
+contents. Those of `read_source_file_icc_profiles` count every box that is passed
+over, as for the metadata, and the bytes of the signature, File Type and JP2 Header
+boxes. Past either, `ResourceLimitError` is raised.
+
 ## JPX files
 
 `JpxFile(data, *, max_boxes=None, max_bytes=None)` takes a
@@ -496,7 +517,7 @@ Every parameter of `Encoder` is a keyword argument:
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `coding` | `Coding()` | levels and code-blocks, of every component without its own |
-| `quantization` | `"reversible"` | `"reversible"`; one `(exponent, mantissa)` step from which the others derive; or a list of steps for LL, then HL, LH and HH of each level from the coarsest |
+| `quantization` | `"reversible"` | `"reversible"`; one `(exponent, mantissa)` step from which the others derive, as [`derived_step_for_size`](#a-step-by-its-size) gives it; or a list of steps for LL, then HL, LH and HH of each level from the coarsest |
 | `guard_bits` | `None` | 0 to 7, or the encoder's choice |
 | `progression` | `"LRCP"` | `"LRCP"`, `"RLCP"`, `"RPCL"`, `"PCRL"` or `"CPRL"` |
 | `component_transform` | `False` | transform components 0 to 2 |
@@ -535,6 +556,23 @@ the lowest.
 
 `ProgressionVolume(progression, resolutions=None, components=None,
 end_layer=None)` limits a volume to ranges `(first, end)` that leave `end` out.
+
+### A step by its size
+
+`derived_step_for_size(size, bits_per_sample, decomposition_levels)` gives the
+`quantization` of a size in sample values, as an `(exponent, mantissa)` tuple:
+
+```python
+step = emuella_j2k.derived_step_for_size(0.5, 8, 5)     # (13, 0)
+encoder = emuella_j2k.Encoder(quantization=step)
+```
+
+The size is that of the finest level, before the gain of the sub-bands there, and
+each coarser level has half the size of the one before. Without decomposition it is
+that of LL. The step that is given, and written, is that of LL, the nearest there
+is. `bits_per_sample` is the precision of the component, or with extensions of Part
+2 what `component_depths` gives. A size that no exponent reaches, or that is not
+above zero, raises `InvalidArgumentError`.
 
 ### Extensions of Part 2
 

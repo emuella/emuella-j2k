@@ -251,6 +251,17 @@ at all. A URL is not terminated by a zero byte. The contents are the file's, and
 the library checks no XML and opens no URL. Destroy the handle with
 `emuella_j2k_file_metadata_destroy`.
 
+`emuella_j2k_file_icc_profiles_read` reads the ICC profiles of the file's Colour
+Specification boxes the same way, into an `EmuellaJ2kFileIccProfiles` and within
+the same limits. `emuella_j2k_file_icc_profiles_count` gives their number, zero
+for a file without one, `emuella_j2k_file_icc_profiles_info` the box, method and
+bytes of one, and `emuella_j2k_file_icc_profiles_copy_data` copies the bytes as
+the file has them. The library does not parse them, so a profile that is damaged,
+or that no rendering takes, is given too. Destroy the handle with
+`emuella_j2k_file_icc_profiles_destroy`. For a file in memory, give a source whose
+callback copies from that memory. A JPX file gives its profiles with
+`emuella_j2k_jpx_file_copy_color`.
+
 ## JPX files
 
 `emuella_j2k_jpx_file_create_positioned` opens an `EmuellaJ2kJpxFile`. It reads
@@ -500,6 +511,15 @@ structures but the image may be null:
   channels, resolutions and metadata boxes. A JPH file may have its colour as the
   [code points](../../docs/colour-code-points.md) of Rec. ITU-T H.273, with
   `EMUELLA_J2K_FILE_COLOR_PARAMETERIZED`. Null gives a raw codestream.
+
+A quantisation step is an exponent and a mantissa. For a step of
+`EMUELLA_J2K_QUANTIZATION_SCALAR_DERIVED` of a size in sample values, take what
+`emuella_j2k_encode_step_derived_for_size` gives. It is the step nearest to that
+size at the finest level, before the gain of the sub-bands there. The other levels
+follow from it, each coarser one with half the size, and the step that is written
+is that of LL. For 8 bits and 5 levels, a size of 0.5 gives exponent 13 and mantissa
+0. A size that no exponent reaches fails with
+`EMUELLA_J2K_STATUS_INVALID_ARGUMENT`.
 
 Set every structure to zero, then set its `struct_size` and `abi_version`, and
 then what is wanted. A null `EmuellaJ2kEncodeCodingV0` gives the facade's

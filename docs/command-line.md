@@ -81,6 +81,8 @@ versions, so a reader should pass over those it does not know.
 | `container` | `brand`, `compatible_brands`, number of `codestreams`, `color`, and `capture_resolution` and `display_resolution`, each in points a metre: a numerator, a denominator and a power of ten for each direction, as stored |
 | `metadata` | For each XML, UUID, UUID Info and Intellectual Property box: `place` (`file` or `jp2_header`), `kind`, and its `bytes`, or its `ids` and `url` |
 | `metadata_error` | Why the boxes could not be read; `metadata` is then `null` |
+| `icc_profiles` | For each ICC profile in a Colour Specification box: `specification`, the number of the box among those of its kind, from 0, which [`decode --icc-profile`](#icc-profiles) takes; `method`, `restricted_icc` or `any_icc`; and its `bytes` |
+| `icc_profiles_error` | Why the profiles could not be read; `icc_profiles` is then `null` |
 
 `color` is `grayscale`, `srgb`, `sycc`, `restricted_icc_profile`,
 `any_icc_profile`, `enumerated_N` for another enumerated colour space or
@@ -117,6 +119,23 @@ through it. Any other profile needs `--icc-intent`, which chooses the rendering
 intent: `perceptual`, `relative`, `saturation` or `absolute`.
 `--black-point-compensation` may be added. Neither goes with `--components`. See
 [any ICC profile](jp2-presentation.md#any-icc-profile).
+
+### ICC profiles
+
+```text
+emuella-j2k decode --icc-profile N [--force] INPUT OUTPUT
+```
+
+`--icc-profile N` writes an ICC profile of a JP2 or JPH file to OUTPUT, in place
+of a picture. The bytes are those of the file, and nothing checks or changes them,
+so a damaged profile is written as it is. N is the number of its Colour
+Specification box, from 0, as `info` lists it. A file has the colour that box 0
+says, and the numbers count boxes without a profile too.
+
+It fails, and writes nothing, for a file without a profile, or without one in box
+N, for a file whose boxes are damaged, for a raw codestream, and for a JPX file
+that is not a JP2 file too. So it does past the default limits of the library, which
+are 65,536 profiles and 256 MiB of them. No other option but `--force` goes with it.
 
 ### Selection
 
@@ -372,7 +391,10 @@ are written all the same.
 `--reversible`, the default, uses the 5-3 wavelet, which loses nothing when all
 of it is kept. `--step SIZE` uses the 9-7 wavelet and quantises it. SIZE is the
 step of the finest level in sample values: 1 is coarse for 8 bits, and 0.0625
-fine. The steps of coarser levels follow from it. Two options give steps as the
+fine. The steps of coarser levels follow from it, each half the size of the one
+before. The step that is written is that of the lowest sub-band, the nearest there
+is: `--step 0.5` for 8 bits and 5 levels writes `13:0`. A size that no such step
+reaches is refused. Two options give steps as the
 codestream writes them, an exponent and a mantissa: `--derived-step E:M` for the
 lowest sub-band, from which the others follow, and `--steps E:M,...` for every
 sub-band, from the lowest resolution up and in the order HL, LH, HH.
@@ -902,16 +924,19 @@ started to ignore, as `nohup` does, stays ignored.
 
 On Windows the same holds for Ctrl+C, Ctrl+Break and the closing of the console's
 window, and the exit code is then 0xC000013A, which Windows gives to a program that
-they end.
+they end. But when the window is closed, Windows waits only a few seconds and then
+ends the command, whether or not it has finished. On a slow drive that can leave a
+file that is cut off.
 
 Some things cannot be prevented:
 
 - Any other end leaves what was written until then: `kill -9`, the Task Manager of
-  Windows or `taskkill /F`, a signal of another kind, such as that of a limit on
-  the size of files, a crash, or a loss of power. Without `--force`, that can be an
-  OUTPUT that is cut off, or some files of a set. With it, OUTPUT is either the old
-  file or the whole new one, but `.emuella-j2k-*.tmp` files can stay beside it, and
-  of a set only some may be replaced. What is left over may be deleted.
+  Windows or `taskkill /F`, a closed window on a slow drive, a signal of another
+  kind, such as that of a limit on the size of files, a crash, or a loss of power.
+  Without `--force`, that can be an OUTPUT that is cut off, or some files of a set.
+  With it, OUTPUT is either the old file or the whole new one, but
+  `.emuella-j2k-*.tmp` files can stay beside it, and of a set only some may be
+  replaced. What is left over may be deleted.
 - A signal does the same when the system allows the command no thread to watch for
   it.
 - What has gone to a device, a pipe or the file of standard output cannot be taken

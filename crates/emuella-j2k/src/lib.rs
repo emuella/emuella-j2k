@@ -25,6 +25,7 @@
 //! | Choose the structure of a raw Part 1 or HTJ2K codestream, or use extensions of Part 2 | [`encode_general`], [`encode_general_with`], [`encode_general_into`], [`general_encode_components`], [`general_encode_requirements`] | [`GeneralEncodeImage`], [`GeneralEncodeOptions`], [`GeneralEncodeMarkers`], [`GeneralEncodePart2`], [`GeneralEncodeControl`] |
 //! | Write a JP2 or JPH file, with its colour, channels, palette, resolution and metadata, round a codestream or an image | [`wrap_codestream`], [`wrap_codestream_into`], [`encode_general_file`], [`encode_general_file_into`] | [`FileWriteOptions`], [`FileFormat`], [`FileColor`], [`FilePalette`], [`FileChannelDefinition`], [`ResolutionInfo`], [`FileMetadata`], [`FileImageHeader`] |
 //! | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file | [`read_file_metadata`], [`read_source_file_metadata`] | [`FileMetadataBox`], [`FileMetadata`], [`FileMetadataLimits`] |
+//! | Read the bytes of the ICC profiles that a JP2 or JPH file holds | [`read_file_icc_profiles`], [`read_source_file_icc_profiles`] | [`FileIccProfile`], [`FileMetadataLimits`] |
 //! | Describe a JPX file, and take any of its codestreams to decode | [`read_jpx`], [`read_jpx_codestream`] | [`JpxFile`], [`JpxLimits`], [`JpxRule`] |
 //! | Render one compositing layer of a JPX file | [`decode_jpx_layer`] | [`JpxFile`], [`DecodeOptions`], [`Image`], [`ColorModel`] |
 //! | Compose and animate the layers of a JPX file, one picture at a time | [`compose_jpx`] | [`JpxFrames`], [`JpxPausedFrames`], [`JpxFrame`], [`JpxFrameLimits`], [`JpxComposition`] |
@@ -151,9 +152,10 @@ pub use emuella_j2k_core::{
 // JP2 and JPH files.
 pub use emuella_j2k_core::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FileColor,
-    FileFormat, FileImageHeader, FileMetadata, FileMetadataBox, FileMetadataLimits,
-    FileMetadataPlace, FilePalette, FileWriteOptions, SourceFileMetadata, encode_general_file,
-    encode_general_file_into, read_file_metadata, read_source_file_metadata, wrap_codestream,
+    FileFormat, FileIccProfile, FileImageHeader, FileMetadata, FileMetadataBox, FileMetadataLimits,
+    FileMetadataPlace, FilePalette, FileWriteOptions, SourceFileIccProfiles, SourceFileMetadata,
+    encode_general_file, encode_general_file_into, read_file_icc_profiles, read_file_metadata,
+    read_source_file_icc_profiles, read_source_file_metadata, wrap_codestream,
     wrap_codestream_into,
 };
 

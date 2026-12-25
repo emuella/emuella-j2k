@@ -268,6 +268,9 @@ them, keeps the decoder's earlier refusal. So does a file with more channels
 than colours and no channel definition box, since nothing says what the
 additional channels are; with that box, auxiliary channels are left out.
 
+The profile itself, as the file has it, comes from
+[`read_file_icc_profiles`](file-writing.md#reading-icc-profiles).
+
 ### Any ICC profile
 
 `DecodeOptions::any_icc_profile` asks for rendering through ICC profiles that

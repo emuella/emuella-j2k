@@ -13,7 +13,7 @@ mod metadata;
 pub use channels::{
     FileChannelAssociation, FileChannelDefinition, FileChannelKind, FileChannelSource, FilePalette,
 };
-pub use metadata::read_file_metadata;
+pub use metadata::{read_file_icc_profiles, read_file_metadata};
 
 use crate::*;
 use alloc::vec;
