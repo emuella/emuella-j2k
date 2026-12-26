@@ -254,7 +254,9 @@ booleans = memoryview(bytes([0, 1, 2, 255])).cast("?", shape=[1, 4])
 logical = memoryview(bytes([0, 1, 1, 1])).cast("B", shape=[1, 4])
 assert encoder.encode(booleans) == encoder.encode(logical, precision=1)
 file = encoder.encode_file(image, emuella_j2k.FileOptions("grayscale"))
-assert emuella_j2k.Decoder(file).info["format"] == "jp2"
+decoder = emuella_j2k.Decoder(file)
+assert decoder.info["format"] == "jp2"
+assert decoder.describe_rendered()["components"][0]["dtype"] == "uint8"
 sys.stdout.buffer.write(codestream)
 """
         run = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True)

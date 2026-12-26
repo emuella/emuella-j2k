@@ -65,7 +65,7 @@ pyo3::create_exception!(
     UnsupportedError,
     J2kError,
     "The input or request is outside what the codec decodes. The `feature` \
-     attribute names the refused category."
+     attribute names the refused category, or defaults to None for a user-created exception."
 );
 pyo3::create_exception!(
     emuella_j2k,
@@ -111,7 +111,9 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("SampleRangeError", py.get_type::<SampleRangeError>())?;
     module.add("LayerTargetError", py.get_type::<LayerTargetError>())?;
     module.add("InvalidInputError", py.get_type::<InvalidInputError>())?;
-    module.add("UnsupportedError", py.get_type::<UnsupportedError>())?;
+    let unsupported = py.get_type::<UnsupportedError>();
+    unsupported.setattr("feature", py.None())?;
+    module.add("UnsupportedError", unsupported)?;
     module.add("SourceError", py.get_type::<SourceError>())?;
     module.add("ResourceLimitError", py.get_type::<ResourceLimitError>())?;
     module.add(
@@ -533,6 +535,15 @@ pub(crate) fn metadata_dict<'py>(
     Ok(dict)
 }
 
+/// Read the stored bits of one multi-byte sample before interpreting its sign.
+fn sample_bits(sample: &[u8], order: SampleEndian) -> u32 {
+    let fold = |value: u32, &byte: &u8| (value << 8) | u32::from(byte);
+    match order {
+        SampleEndian::Big => sample.iter().fold(0, fold),
+        SampleEndian::Little => sample.iter().rev().fold(0, fold),
+    }
+}
+
 /// Convert one packed plane into a two-dimensional numpy array of its
 /// component's dtype, reading each sample in the component's byte order and
 /// sign-extending signed samples from their stored width.
@@ -554,21 +565,13 @@ fn plane_array<'py>(
             "decoded plane length does not match its component descriptor",
         ));
     }
-    let big = match (size, format.byte_order) {
-        (1, _) => false,
-        (_, Some(SampleEndian::Little)) => false,
-        (_, Some(SampleEndian::Big)) => true,
+    let order = match (size, format.byte_order) {
+        (_, Some(order)) => order,
+        (1, None) => SampleEndian::Little, // Unused for single-byte samples.
         _ => return Err(internal("a multi-byte sample format has no byte order")),
     };
     let shape = [height, width];
-    let unsigned = |sample: &[u8]| {
-        let fold = |value: u32, &byte: &u8| (value << 8) | u32::from(byte);
-        if big {
-            sample.iter().fold(0, fold)
-        } else {
-            sample.iter().rev().fold(0, fold)
-        }
-    };
+    let unsigned = |sample: &[u8]| sample_bits(sample, order);
     let failed = |error| codec_error(py, error);
     let array = match (size, format.signed) {
         (1, false) => bytes.into_pyarray(py).reshape(shape)?.into_any(),
@@ -898,5 +901,24 @@ impl DecodedImage {
     #[getter]
     fn planes(&self, py: Python<'_>) -> Py<PyTuple> {
         self.planes.clone_ref(py)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_samples_follow_the_declared_byte_order() {
+        // Owned planes currently use little-endian storage. Supply both
+        // orders here to exercise the other branch independently of the host.
+        for (bytes, big, little) in [
+            (&[0x81, 0x23][..], 0x8123, 0x2381),
+            (&[0x81, 0x23, 0x45], 0x812345, 0x452381),
+            (&[0x81, 0x23, 0x45, 0x67], 0x81234567, 0x67452381),
+        ] {
+            assert_eq!(sample_bits(bytes, SampleEndian::Big), big);
+            assert_eq!(sample_bits(bytes, SampleEndian::Little), little);
+        }
     }
 }

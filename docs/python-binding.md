@@ -112,7 +112,10 @@ or reduction. As in the facade, a component-mode request does not use them.
 `components`, a list of component descriptor dictionaries in output order, and
 `planes`, a tuple holding one C-contiguous two-dimensional numpy array per
 output component. Each array has shape `(height, width)` from its descriptor
-and owns its samples.
+and keeps its samples alive after the image and decoder are gone. Mutating
+a plane does not change other planes or subsequent decodes. NumPy can
+expose the storage as a view with its own base object, so `OWNDATA` need
+not be set.
 
 The array type holds the stored precision rounded up to 8, 16 or 32 bits with
 the component's signedness: `uint8`, `int8`, `uint16`, `int16`, `uint32` or
@@ -1037,7 +1040,9 @@ Every refusal raises a subclass of `emuella_j2k.J2kError`, itself an
 | `CancelledError` | `Cancelled` |
 | `InternalError` | `InternalInvariant` and any other variant |
 
-`UnsupportedError.feature` names the refused category: `"input_format"`,
+`UnsupportedError.feature` defaults to `None` on the class and on exceptions
+constructed by the application. When the binding raises this exception it
+sets `feature` on that instance. The refused category is one of `"input_format"`,
 `"output_format"`, `"container_box"`, `"marker_segment"`,
 `"progression_order"`, `"wavelet_transform"`, `"entropy_coder"`,
 `"color_model"`, `"component_layout"`, `"partial_decode_mode"`,
@@ -1053,8 +1058,9 @@ with every coding pass; the other is `None`.
 
 Wrong Python types, such as a `str` input or a region of three values, raise
 `TypeError` or `ValueError` before reaching the facade, and an integer that no
-such parameter could hold raises `OverflowError`. A number within a list or an
-array of [Part 2](#extensions-of-part-2) that its type cannot hold raises
+such parameter could hold raises `OverflowError`. Examples include a negative
+coordinate in `region=(-1, 0, 1, 1)` and `reduce=300`. A number within a list
+or an array of [Part 2](#extensions-of-part-2) that its type cannot hold raises
 `InvalidArgumentError` with the name of the list. The message of a `TypeError` for
 an argument need not name it: from Python 3.11 a note on the exception does, which
 a traceback shows, and Python 3.10 has no notes.
@@ -1156,7 +1162,13 @@ another work, the Rust bindings to numpy, which the extension does contain.
 `sh scripts/check-python-binding.sh`, part of the canonical gate, builds the
 extension, runs the `python_binding_fixtures` example of
 `emuella-j2k-test-support` and runs the tests in
-`crates/emuella-j2k-python/tests`.
+`crates/emuella-j2k-python/tests`. The tests import the built module, check
+representative signatures and keyword defaults and exercise cancellation,
+retry, typed exceptions and independent NumPy storage. Signed 8-bit and
+16-bit planes round-trip through the binding. Both byte orders of encoder
+input are covered. The Rust unit test
+`packed_samples_follow_the_declared_byte_order` supplies synthetic packed
+samples in both byte orders to the decoder's conversion routine.
 
 For decoding, the example writes the project-authored general-path and
 container inputs that the C ABI tests also use, with the facade's inspection,

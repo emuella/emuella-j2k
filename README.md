@@ -122,7 +122,7 @@ leads to user and integrator contracts, qualification evidence, architecture
 and testing. In particular, see [native components](https://github.com/emuella/emuella-j2k/blob/main/docs/native-planes.md),
 [JP2 presentation](https://github.com/emuella/emuella-j2k/blob/main/docs/jp2-presentation.md),
 [lossless encoding](https://github.com/emuella/emuella-j2k/blob/main/docs/scalable-lossless.md),
-[lossy HTJ2K](https://github.com/emuella/emuella-j2k/blob/main/docs/ht-lossy-public-api.md)
+[lossy HTJ2K](https://github.com/emuella/emuella-j2k/blob/main/docs/ht-lossy-public-api.md),
 the [experimental C ABI](https://github.com/emuella/emuella-j2k/blob/main/docs/c-abi-safety-contract.md),
 the [experimental Python binding](https://github.com/emuella/emuella-j2k/blob/main/docs/python-binding.md)
 and the [experimental WebAssembly package](https://github.com/emuella/emuella-j2k/blob/main/docs/wasm.md).

@@ -213,6 +213,10 @@ class Refusals(unittest.TestCase):
                 with self.assertRaises(emuella_j2k.CancelledError):
                     decoder.decode(mode=mode, cancel=flag, max_threads=1)
                 self.assertLess(len(file.reads), 16)
+                self.assertTrue(flag.cancelled)
+                file.action = None
+                retry = decoder.decode(mode=mode, cancel=emuella_j2k.CancelFlag())
+                numpy.testing.assert_array_equal(retry.planes[0], numpy.asarray(source.IMAGE))
 
     def test_files_that_are_not_opened(self):
         open_file = emuella_j2k.SourceFileDecoder
