@@ -9,6 +9,25 @@
 //! [`Request`], [`ResponseFields`] and [`deliver`] are an older and narrower
 //! interface for requests without a session; the package README gives its
 //! boundaries.
+//!
+//! # Select a window without a transport
+//!
+//! A query without a frame size requests no image window. For a region,
+//! supply the frame size, then an offset and size relative to that frame.
+//! The area comes from the codestream and may start away from the origin.
+//!
+//! ```
+//! use emuella_jpip::{ImageArea, Query, QueryLimits, Window};
+//!
+//! let area = ImageArea { start: [10, 4], end: [110, 54] };
+//! assert_eq!(Window::for_query(area, &Query::default()), None);
+//! let limits = QueryLimits::default();
+//! let query = Query::parse("fsiz=50,25&roff=1,2&rsiz=8,6", &limits).unwrap();
+//! let window = Window::for_query(area, &query).unwrap();
+//! assert_eq!(window.reduce, 1);
+//! assert_eq!(window.on_grid(), ([6, 4], [14, 10]));
+//! assert!(Query::parse("fsiz=50,25&fsiz=100,50", &limits).is_err());
+//! ```
 #![cfg_attr(not(feature = "std"), no_std)]
 extern crate alloc;
 

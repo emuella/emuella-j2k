@@ -1,0 +1,188 @@
+# Application choices and compatibility
+
+Run the [in-memory round trip](getting-started.md) or start with
+`emuella-j2k info --json image.jp2`. Choose the
+[profile](supported-profiles.md) for both the input and the result you need.
+Inspection reads structure. Discovery checks a particular request. Neither
+proves that the packets, palette indices or later source reads will succeed.
+
+## Choose a Rust operation
+
+Use `emuella-j2k` with its default `std` feature. The [Rust map](rust-api.md)
+covers options, features and alternatives. [Verification](testing.md#application-compatibility)
+runs the linked examples.
+
+| Task | Start here | Example |
+|---|---|---|
+| Inspect, then decode a whole image | `inspect` classifies support by default. `decode` defaults to owned, rendered planes. Choose `DecodeMode::Components` for native samples. | [Compare channel and source indices](../crates/emuella-j2k/src/lib.rs) |
+| Read a window | Use `decode_partial` for native components or `decode_rendered_partial` for display. Choose an image-relative full-resolution region or a tile. Set reduction or leading quality layers as needed. | [Off-grid sYCC crop](../crates/emuella-j2k-test-support/tests/rendered_description.rs) |
+| Supply storage | Use `decode_shape` for a full image or `decode_partial_info` for a native window. Check each plane, use checked byte strides and call the matching `*_into` function. | [Padded rows](caller-owned-output.md) |
+| Change windows on an immutable source | Open `SourceDecoder` once for raw native reads or `SourceFileDecoder` for JP2/JPH components or presentation. The latter returns owned images only. | [Repeated windows](../crates/emuella-j2k/src/lib.rs) and [indexed execution](../crates/emuella-j2k-test-support/tests/part1_source_index.rs) |
+| Encode a bounded profile | `encode` defaults to lossless JP2. For HT choose `encode_htj2k` or `encode_htj2k_lossy`, with the `_jph` forms for files. [Rate and transform constraints](rust-api.md#encoding-choices) differ. | [Lossless JP2](getting-started.md) |
+| Control coding parameters | `encode_general` writes a reversible raw stream by default. Use `encode_general_with` for layers, budgets and cancellation, `encode_general_file` for JP2/JPH, or `wrap_codestream` for existing bytes. | [Limits, layers and cancellation](../crates/emuella-j2k-test-support/tests/general_encode_facade.rs) |
+| Handle a refusal | Match structured errors. Correct invalid options or short storage. For unsupported features choose another admitted request. Treat damaged data, exhausted budgets, source failures and cancellation separately. | [Match error variants](error-handling.md#invalid-input-and-unsupported-requests) |
+
+For native windows the default is the image component domain. Check the
+[component-zero exceptions](rust-api.md#partial-requests) before switching
+to positioned reads. Explicit indices select source components in request
+order. Their dimensions, sign, precision and sampling may differ.
+For presentation, replace sizing from the first channel alone with
+`decode_rendered_description` or `decode_rendered_partial_description`.
+On a file decoder use `rendered_description` or `rendered_partial_description`.
+Read [every channel](jp2-presentation.md#discovering-rendered-channels) in
+output order, with no source index. The colour model distinguishes straight
+from premultiplied opacity, last in RGBA. Mixed formats need owned planes.
+Use the same options for discovery and decoding.
+
+Lower [decode limits](rust-api.md#caller-decode-limits) for small devices.
+Use the `*_with_stop` calls where offered. A stop request is cooperative and
+cannot interrupt a blocked source callback. For separate preparation,
+retained scratch, work counters or an optional HT result, compare the
+[specialised calls](rust-api.md#choosing-a-decoder) before switching.
+None is deprecated.
+
+For the general encoder, check `general_encode_requirements` before allocating
+samples. Separately compare `bytes` with `maximum` from
+`general_encode_decoder_packet_state`. An excess identifies a tile this decoder
+refuses even if encoding succeeds. A fit checks only this build's
+[packet-state limit](general-encode.md#limits-and-storage).
+
+## Choose the image explicitly
+
+- Ordinary JP2/JPH access to a compatible JPX file with several contiguous
+  codestreams gives native components of the first. Compare
+  `ContainerInfo.brand_bytes` and `compatible_brand_bytes` for exact four-byte
+  values. For [JPX](adapters.md#reading-jpx-files), call `read_jpx`, check
+  departures, then use `read_jpx_codestream` or `decode_jpx_layer` with
+  a zero-based index. For frames iterate `compose_jpx` or select a
+  presentation thread with `compose_jpx_thread`. Bound boxes and frames.
+  JPX calls take no stop flag. See the [CLI examples](../crates/emuella-j2k-cli/tests/jpx.rs).
+- For [Motion JPEG 2000](adapters.md#motion-jpeg-2000), use `Mj2Movie::read`,
+  select a track by ID, then call `sample` or `frame` with a zero-based index. Use
+  `sample_at(time, timescale)` for movie time including edits. A time can
+  have no sample. Audio is returned as bytes. See the
+  [frame and time examples](../crates/emuella-j2k-cli/tests/movies.rs).
+- For [JPIP over HTTP](jpip.md#the-client), use the `std` package
+  `emuella-jpip-http`. Its blocking client defaults to JPP on plain HTTP.
+  After `fetch(&Query::default())`, check `image_size()` even on
+  [completion](../crates/emuella-jpip-http/tests/hostile_server.rs). It can
+  be `None`. With known dimensions set `fsiz`, `roff` and `rsiz`. Bound time
+  and cache. A complete response can still leave `picture()` waiting for
+  bins. Use `stop_with` for cancellation. See a
+  [regional fetch](../crates/emuella-jpip-http/tests/client.rs).
+- With your own transport, use `emuella-jpip` for
+  [queries and windows](../crates/emuella-jpip/src/lib.rs), replies, sessions
+  and cache. It needs only `alloc` without default features. The codec facade
+  [plans and rebuilds bins](jpip.md#the-data-bins). Keep the
+  [older interface](jpip.md#the-older-interface) of `Request`, `ResponseFields`
+  and `deliver` for its stateless JPP subset.
+
+[Independent comparisons](interop-probes.md) cover selected Part 2,
+static JPX and JPP cases. Disputed transforms, animation, presentation
+threads, JPT and changed-target handling remain unverified independently.
+The colour measurements establish no general error bound.
+
+## Use an adapter
+
+- **[C](../crates/emuella-j2k-capi/README.md)** uses synchronous calls and
+  opaque Rust-owned results. Destroy each handle once. Keep positioned
+  callbacks and immutable bytes alive for the decoder. Set `struct_size`,
+  `abi_version` and zero reserved fields. Select the general decoder for
+  raw input, a container decoder for JP2/JPH or the indexed regional decoder
+  to reuse classic Part 1 headers with explicit workspaces. Use
+  `emuella_j2k_general_decode_with_work` to request [execution counters](../crates/emuella-j2k-capi/tests/native/general.h).
+  Missing observations stay absent. For [container requests](../crates/emuella-j2k-capi/tests/native/container.h),
+  use `emuella_j2k_container_decoder_file_type` for the brand and
+  `emuella_j2k_container_decoder_describe_rendered` with rendered mode for
+  channels. Read `emuella_j2k_inspection_color_model` and the descriptors.
+  The original description call still refuses rendered requests.
+  Check [statuses](c-abi-safety-contract.md#errors-and-diagnostics) and use
+  cancellable variants where available. There is no C JPIP binding.
+- **[Python](python-binding.md)** copies bytes into `Decoder` and defaults
+  to components. For display use `describe_rendered(**request)` then
+  `decode(mode="rendered", **request)`. The same pair works on
+  `SourceFileDecoder`. Omit `mode` and `cancel` from the description.
+  Keep `describe` for components. Planes are owned
+  NumPy arrays. Positioned decodes accept `CancelFlag`. In-memory `Decoder`
+  calls run to completion. Catch [typed exceptions](python-binding.md#exceptions)
+  and check `UnsupportedError.feature`. Use `Encoder` for arrays and
+  `JpipClient` for network windows.
+- **[CLI](command-line.md)** renders by default. Select `--components` for
+  native output. Read [JSON on stdout](../crates/emuella-j2k-cli/tests/reading.rs)
+  with `info --json` and allow extra members. Errors go to stderr with exit 2.
+  Check [replacement and interruption rules](command-line.md#files-that-are-written)
+  before using `--force`. A set of renames can succeed only in part.
+  Use `encode` to write a file and `serve` or `fetch` for JPIP.
+- **[WebAssembly](wasm.md)** copies bytes into `Decoder`. It defaults to
+  component planes. Use `decodeRgba()` for 8-bit canvas pixels. A rendered
+  shape omits individual channel formats. Read them on the decoded image.
+  Use `encode` for raw bytes. Release the decoder with `free()`.
+  [Results survive disposal](../crates/emuella-j2k-wasm/tests/declarations.mjs).
+  Check [error names and attributes](wasm.md#errors). Calls are synchronous.
+  Use a worker for interruption. There is no positioned I/O or JPIP.
+
+## What survives failure
+
+Follow the [caller-output table](caller-owned-output.md#validation-failures-and-reuse).
+Prepared execution, raw source writes, general Part 1 component writes,
+mapped JP2 presentation and rendered partial writes leave failed targets
+unchanged. Other profiles have their own contracts. In C, component copy
+bounds errors preserve destination bytes and failed general reads leave the
+optional work report untouched. C callers copy from a library-owned image.
+[Writer callbacks](c-abi-safety-contract.md#writer-callbacks) can have
+delivered bytes before reporting failure.
+
+`encode_general_into`, `encode_general_file_into` and `wrap_codestream_into`
+preserve the vector contents on error. `write_jpx_into` checks the complete
+file and destination size before copying. `encode_into` has no general
+unchanged-vector guarantee. Prefer owned output when publishing only after
+success.
+
+## Reviewing changes
+
+### Current pre-release policy
+
+Version `0.1.0` is in source. The packages are unpublished. Pin the revision
+you test and use matching generated artefacts. Preserve working callers by
+default, including the Rust 1.97.1 floor. The experimental adapters and C ABI
+major zero carry no release stability guarantee.
+
+An addition must preserve existing calls. A behavioural change affects an
+observable result even if the signature stays the same. Treat incompatible
+behaviour as a break. Review these examples alongside each interface's guide.
+
+| Interface | Compatible candidate | Behaviour to check | Breaking example |
+|---|---|---|---|
+| Rust facade | A new query or field on a non-exhaustive result | Admission, domains, limits, defaults, errors and encoded bytes | Lost re-export, trait implementation or feature, new required trait item, changed fixed type or higher Rust floor |
+| JPIP protocol | A separate framing helper | Window rounding, wire bytes, cache identity and refusals | Narrower accepted query, changed legacy request meaning or loss of `no_std` |
+| JPIP HTTP | Optional client setting with existing default | Completion, retries, traffic counts, timeouts and cancellation | Requiring dimensions on every completed discovery or changing a public error's meaning |
+| C ABI | New symbol or distinct descriptor | Status codes, output on failure and callback use | Changed layout, ownership, calling convention, threading or reserved-field meaning |
+| Python | New method or optional keyword | Defaults, array shape, dtype and exception attributes | Removed import, renamed keyword, changed ownership or higher [Python and NumPy requirements](python-binding.md#versions-of-python) |
+| CLI | New option or extra JSON member | Exit codes, stream separation and file replacement | Repurposed flag, changed JSON type or silent overwrite |
+| JavaScript and TypeScript | Optional property or new export in both | Typed arrays, disposal, errors and omitted arguments | Newly required option, narrower input or shorter result lifetime |
+
+Review the [generated Rust diff](../CONTRIBUTING.md#facade-public-api-snapshot),
+feature builds and [adapter checks](testing.md#canonical-local-gate).
+Compare affected old and new consumers, including refusals. For native
+changes test the old header against the new library as well as current
+C11 and C++17 callers. Document intentional differences in the relevant
+guide and pull request. The application contract excludes implementation
+crates, diagnostic commands, generated glue internals and exact message wording.
+
+A deprecation keeps the old use working. Name the replacement and show tested
+before-and-after calls, including any remaining difference. Announce it in the
+guide and release notes. Check warning-as-error builds before adding Rust or C
+attributes, Python warnings, CLI notices or JavaScript and TypeScript warnings.
+A new warning can itself break a consumer. Seek explicit approval for a break.
+
+### Proposed first-release policy
+
+Before publishing, name the supported interfaces and versions. From 1.0,
+use patch versions for compatible fixes and minor versions for compatible
+additions and deprecations. Reserve removals and other breaks for a major
+version. While at `0.x`, keep fixes, additions and deprecations compatible
+within a minor series and start a new series for breaks. Publish migration
+notes and example results with each change. Version the C ABI separately
+under its [own rules](c-abi-safety-contract.md#abi-versioning-and-packaging).
+Moving to ABI major one requires separate review and qualification.
+No release date or support period has been set.

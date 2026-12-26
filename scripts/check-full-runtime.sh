@@ -55,6 +55,7 @@ cargo check \
   -p emuella-j2k-icc \
   -p emuella-j2k-tier1 \
   -p emuella-j2k-transform \
+  -p emuella-jpip \
   --no-default-features
 env CARGO_TARGET_DIR="$fuzz_target" CARGO_BUILD_BUILD_DIR="$fuzz_target" cargo check \
   --manifest-path crates/emuella-j2k-codestream/fuzz/Cargo.toml \

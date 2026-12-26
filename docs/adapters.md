@@ -12,8 +12,10 @@ JP2 and JPH files and for a quantisation step by its size.
 
 A dash is what an adapter leaves out, for the reason that follows the table.
 
-All four call the facade and add no codec behaviour. A default, a limit and a
-refusal is that of the facade, whichever way it is asked for.
+All four use the facade for these codec operations. Each adapter chooses how to
+request them and can impose its own limits. See
+[application choices and compatibility](application-api.md) for defaults,
+ownership and migration across the interfaces.
 
 ## Which reader reads a file
 

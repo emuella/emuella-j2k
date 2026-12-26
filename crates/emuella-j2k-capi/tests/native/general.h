@@ -1,7 +1,22 @@
 /* Project-authored native journey over the general Part 1 and HTJ2K fixtures.
  * The fixture generator writes each codestream and, for every case below, the
- * Rust facade's packed planes in output order. GENERAL_CASES mirrors
+ * Rust facade's packed planes, descriptions and work counters. GENERAL_CASES mirrors
  * GENERAL_CASES in general_fixtures.rs, in the same order. */
+
+ASSERT_LAYOUT(EmuellaJ2kGeneralDecodeWorkV0, 96, 8);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, struct_size, 0);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, abi_version, 8);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, reserved, 12);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, code_blocks_decoded, 16);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, tier1_coefficients, 24);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, dwt_samples, 32);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, synthesis_coefficients_loaded, 40);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, synthesis_horizontal_values, 48);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, synthesis_vertical_values, 56);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, synthesis_lifting_updates, 64);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, synthesis_output_samples, 72);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, windowed_synthesis_component_tiles, 80);
+ASSERT_OFFSET(EmuellaJ2kGeneralDecodeWorkV0, full_synthesis_component_tiles, 88);
 
 struct GeneralCase {
   uint8_t window;
@@ -71,6 +86,12 @@ static void general_assert_refused(const EmuellaJ2kGeneralDecoder *decoder,
   assert(image == NULL);
   assert(emuella_j2k_error_status(error) == expected);
   emuella_j2k_error_destroy(error);
+  EmuellaJ2kGeneralDecodeWorkV0 work;
+  memset(&work, 0xa5, sizeof(work));
+  const EmuellaJ2kGeneralDecodeWorkV0 before = work;
+  image = (EmuellaJ2kImage *)request;
+  assert(emuella_j2k_general_decode_with_work(decoder, request, NULL, &image, &work, NULL) == expected);
+  assert(image == NULL && memcmp(&work, &before, sizeof(work)) == 0);
   EmuellaJ2kInspection *inspection = NULL;
   if (expected == EMUELLA_J2K_STATUS_INVALID_ARGUMENT) {
     inspection = (EmuellaJ2kInspection *)request;
@@ -100,7 +121,26 @@ static void test_general_fixture(const char *directory, const char *name, int ex
     EmuellaJ2kInspection *inspection = NULL;
     EmuellaJ2kImage *image = NULL;
     assert(emuella_j2k_general_decoder_describe(decoder, &request, &inspection, NULL) == EMUELLA_J2K_STATUS_OK);
-    assert(emuella_j2k_general_decode(decoder, &request, &image, NULL) == EMUELLA_J2K_STATUS_OK);
+    assert(snprintf(file_name, sizeof(file_name), "%s-%u.observations", name, case_index) > 0);
+    size_t observed_length = 0;
+    uint8_t *observations = general_read_file(directory, file_name, &observed_length);
+    if (explicit_options) {
+      EmuellaJ2kGeneralDecodeWorkV0 report;
+      assert(emuella_j2k_general_decode_with_work(decoder, &request, NULL, &image, &report, NULL) ==
+             EMUELLA_J2K_STATUS_OK);
+      assert(report.struct_size == sizeof(report) && report.abi_version == EMUELLA_J2K_ABI_VERSION);
+      assert(report.reserved == 0);
+      const uint64_t counters[] = {
+          report.code_blocks_decoded, report.tier1_coefficients, report.dwt_samples,
+          report.synthesis_coefficients_loaded, report.synthesis_horizontal_values,
+          report.synthesis_vertical_values, report.synthesis_lifting_updates,
+          report.synthesis_output_samples, report.windowed_synthesis_component_tiles,
+          report.full_synthesis_component_tiles};
+      assert(observed_length >= sizeof(counters));
+      assert(memcmp(observations, counters, sizeof(counters)) == 0);
+    } else {
+      assert(emuella_j2k_general_decode(decoder, &request, &image, NULL) == EMUELLA_J2K_STATUS_OK);
+    }
     EmuellaJ2kImageInfoV0 described, decoded;
     assert(emuella_j2k_inspection_image_info(inspection, &described, NULL) == EMUELLA_J2K_STATUS_OK);
     assert(emuella_j2k_image_info(image, &decoded, NULL) == EMUELLA_J2K_STATUS_OK);
@@ -116,10 +156,17 @@ static void test_general_fixture(const char *directory, const char *name, int ex
     size_t expected_length = 0;
     uint8_t *expected = general_read_file(directory, file_name, &expected_length);
     size_t offset = 0;
+    assert(observed_length == (1u + decoded.component_count) * 10u * sizeof(uint64_t));
     for (uint16_t index = 0; index < decoded.component_count; ++index) {
       EmuellaJ2kComponentInfoV0 inspected, component;
       assert(emuella_j2k_inspection_component_info(inspection, index, &inspected, NULL) == EMUELLA_J2K_STATUS_OK);
       assert(emuella_j2k_image_component_info_at(image, index, &component, NULL) == EMUELLA_J2K_STATUS_OK);
+      const uint64_t fields[] = {
+          component.source_component, component.bits_per_sample, component.is_signed,
+          component.byte_order, component.horizontal_separation, component.vertical_separation,
+          component.width, component.height, component.x_origin, component.y_origin};
+      assert(memcmp(observations + (1u + index) * sizeof(fields), fields, sizeof(fields)) == 0);
+      assert(component.source_component != EMUELLA_J2K_SOURCE_COMPONENT_NONE);
       assert(inspected.source_component == component.source_component);
       assert(inspected.bits_per_sample == component.bits_per_sample);
       assert(inspected.is_signed == component.is_signed);
@@ -158,14 +205,21 @@ static void test_general_fixture(const char *directory, const char *name, int ex
     }
     assert(offset == expected_length);
     free(expected);
+    free(observations);
     EmuellaJ2kDecodeWorkV0 work;
+    memset(&work, 0x5a, sizeof(work));
+    const EmuellaJ2kDecodeWorkV0 before = work;
     assert(emuella_j2k_image_decode_work(image, &work, NULL) == EMUELLA_J2K_STATUS_UNSUPPORTED);
+    assert(memcmp(&work, &before, sizeof(work)) == 0);
     emuella_j2k_image_destroy(image);
     emuella_j2k_inspection_destroy(inspection);
   }
 
   EmuellaJ2kGeneralDecodeRequestV0 request = general_request(&GENERAL_CASES[0]);
   request.reserved = 1;
+  general_assert_refused(decoder, &request, EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
+  request = general_request(&GENERAL_CASES[0]);
+  request.reserved_word = 1;
   general_assert_refused(decoder, &request, EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
   request = general_request(&GENERAL_CASES[0]);
   request.window = 3;

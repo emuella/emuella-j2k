@@ -130,6 +130,7 @@ pub fn fixture(destination: &Path) -> Value {
                     }),
                     &Default::default(),
                 ),
+                "describe_rendered": asked.describe_rendered(&bytes),
                 "decode": super::decoded(
                     emuella_j2k::decode(&bytes, &options.with_mode(mode)),
                     destination,
@@ -163,8 +164,10 @@ pub fn fixture(destination: &Path) -> Value {
         let whole = DecodeOptions::default()
             .with_any_icc_profile(options.any_icc_profile)
             .with_icc_black_point_compensation(true);
+        let asked = super::FileRequest::RenderedPartial(options.clone());
         cases.push(json!({
             "request": request,
+            "describe_rendered": asked.describe_rendered(&bytes),
             "rendered_shape": super::rendered_shape(emuella_j2k::decode_shape(&bytes, &whole)),
             "describe": super::describe(
                 &bytes,
@@ -176,7 +179,7 @@ pub fn fixture(destination: &Path) -> Value {
                 destination,
                 &name,
             ),
-            "source": source.answer(&super::FileRequest::RenderedPartial(options), destination),
+            "source": source.answer(&asked, destination),
         }));
     }
     json!({

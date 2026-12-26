@@ -138,10 +138,88 @@ pub unsafe extern "C" fn emuella_j2k_general_decode_cancellable(
     output: *mut *mut EmuellaJ2kImage,
     error_output: *mut *mut EmuellaJ2kError,
 ) -> EmuellaJ2kStatus {
+    // SAFETY: The same obligations apply. A null work pointer omits the report.
+    unsafe {
+        emuella_j2k_general_decode_with_work(
+            decoder,
+            request,
+            cancel,
+            output,
+            ptr::null_mut(),
+            error_output,
+        )
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// Execution counters for one successful general decode, including dependencies.
+/// A zero is a measured count. General decodes have no caller workspace,
+/// preparation count or C output allocation observations.
+pub struct EmuellaJ2kGeneralDecodeWorkV0 {
+    pub struct_size: usize,
+    pub abi_version: u32,
+    pub reserved: u32,
+    pub code_blocks_decoded: u64,
+    pub tier1_coefficients: u64,
+    pub dwt_samples: u64,
+    pub synthesis_coefficients_loaded: u64,
+    pub synthesis_horizontal_values: u64,
+    pub synthesis_vertical_values: u64,
+    pub synthesis_lifting_updates: u64,
+    pub synthesis_output_samples: u64,
+    pub windowed_synthesis_component_tiles: u64,
+    pub full_synthesis_component_tiles: u64,
+}
+
+impl From<emuella_j2k::Part1DecodeWork> for EmuellaJ2kGeneralDecodeWorkV0 {
+    fn from(work: emuella_j2k::Part1DecodeWork) -> Self {
+        Self {
+            struct_size: size_of::<Self>(),
+            abi_version: EMUELLA_J2K_ABI_VERSION,
+            reserved: 0,
+            code_blocks_decoded: work.code_blocks_decoded,
+            tier1_coefficients: work.tier1_coefficients,
+            dwt_samples: work.dwt_samples,
+            synthesis_coefficients_loaded: work.synthesis_coefficients_loaded,
+            synthesis_horizontal_values: work.synthesis_horizontal_values,
+            synthesis_vertical_values: work.synthesis_vertical_values,
+            synthesis_lifting_updates: work.synthesis_lifting_updates,
+            synthesis_output_samples: work.synthesis_output_samples,
+            windowed_synthesis_component_tiles: work.windowed_synthesis_component_tiles,
+            full_synthesis_component_tiles: work.full_synthesis_component_tiles,
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+/// Decode as `emuella_j2k_general_decode_cancellable` does and optionally
+/// return the facade's work counters in `work_output`. A null `cancel` disables
+/// cancellation. A null `work_output` omits the report. Failure, including
+/// cancellation, clears `output` to null and leaves the counters untouched.
+/// The report belongs to the caller. The image carries no regional workspace
+/// observations, so `emuella_j2k_image_decode_work` still returns `UNSUPPORTED`.
+///
+/// # Safety
+/// The obligations of `emuella_j2k_general_decode_cancellable` apply.
+/// A non-null `work_output` must be aligned, exclusively writable for one
+/// structure and disjoint from every other input, output, handle and callback
+/// buffer for the call.
+pub unsafe extern "C" fn emuella_j2k_general_decode_with_work(
+    decoder: *const EmuellaJ2kGeneralDecoder,
+    request: *const EmuellaJ2kGeneralDecodeRequestV0,
+    cancel: *const EmuellaJ2kCancel,
+    output: *mut *mut EmuellaJ2kImage,
+    work_output: *mut EmuellaJ2kGeneralDecodeWorkV0,
+    error_output: *mut *mut EmuellaJ2kError,
+) -> EmuellaJ2kStatus {
     let operation = || {
         // SAFETY: The export contract supplies exclusive, disjoint output storage for this
         // value.
         unsafe { checked_write(output, ptr::null_mut(), "image_output") }?;
+        if !work_output.is_aligned() {
+            return Err(AbiFailure::invalid("work_output must be null or aligned"));
+        }
         // SAFETY: The caller guarantees the matching live handle remains valid for this call;
         // null and alignment are checked.
         let decoder = unsafe {
@@ -156,13 +234,17 @@ pub unsafe extern "C" fn emuella_j2k_general_decode_cancellable(
         if FORCE_DECODE_PANIC.with(|force| force.replace(false)) {
             panic!("C ABI general panic containment test");
         }
-        let image = match stop {
-            None => decoder.decode(&options),
-            Some(stop) => decoder.decode_with_stop(&options, stop),
-        };
-        // SAFETY: The export contract supplies exclusive, disjoint output storage for this
-        // value.
-        unsafe { publish_image(image, output) }
+        let (image, work) = decoder.decode_with_work(&options, stop)?;
+        let image = planar_image(image)?;
+        // Finish all fallible work before publishing either result. Both output
+        // slots have already passed their null and alignment checks.
+        if !work_output.is_null() {
+            // SAFETY: The caller supplies exclusive storage for one report.
+            unsafe { checked_write(work_output, work.into(), "work_output") }?;
+        }
+        let image = Box::into_raw(image);
+        // SAFETY: The caller supplies exclusive, disjoint storage for one handle.
+        unsafe { checked_write(output, image.cast::<EmuellaJ2kImage>(), "image_output") }
     };
     // SAFETY: The export contract reserves the error slot and keeps any workspace alive
     // through panic recovery. The closure upholds each individual pointer obligation.
@@ -177,7 +259,12 @@ pub(crate) unsafe fn publish_image(
     image: Result<Image, J2kError>,
     output: *mut *mut EmuellaJ2kImage,
 ) -> Result<(), AbiFailure> {
-    let image = image.map_err(AbiFailure::from)?;
+    let image = Box::into_raw(planar_image(image?)?);
+    // SAFETY: The caller supplies exclusive, disjoint output storage for the new handle.
+    unsafe { checked_write(output, image.cast::<EmuellaJ2kImage>(), "image_output") }
+}
+
+fn planar_image(image: Image) -> Result<Box<ImageState>, AbiFailure> {
     if !matches!(image.data, ImageData::Planes(_)) {
         return Err(AbiFailure {
             status: EMUELLA_J2K_STATUS_INTERNAL,
@@ -185,9 +272,7 @@ pub(crate) unsafe fn publish_image(
             message: "decode returned a non-planar image".into(),
         });
     }
-    let image = Box::into_raw(Box::new(ImageState { image, work: None }));
-    // SAFETY: The caller supplies exclusive, disjoint output storage for the new handle.
-    unsafe { checked_write(output, image.cast::<EmuellaJ2kImage>(), "image_output") }
+    Ok(Box::new(ImageState { image, work: None }))
 }
 
 #[cfg(test)]

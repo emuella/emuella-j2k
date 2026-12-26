@@ -315,6 +315,22 @@ fn a_response_has_a_limit() {
     assert!(matches!(error, ClientError::Header(_)), "{error}");
 }
 
+/// An end-of-response with no preceding bins completes a discovery request
+/// without leaving enough information to choose a window.
+#[test]
+fn completed_discovery_can_leave_the_image_size_unknown() {
+    let script = Script::start(vec![vec![respond("", &encode_end(2))]]);
+    let mut client = client(script.address(), |_| {});
+    let discovery = client.fetch(&Query::default()).unwrap();
+    assert!(discovery.is_complete());
+    assert_eq!(discovery.end, EndReason::WindowDone);
+    assert_eq!((client.image_size(), client.image_area()), (None, None));
+    assert_eq!(
+        client.codestream().unwrap(),
+        DataBinRebuild::Waiting(DataBin::MainHeader)
+    );
+}
+
 /// A zero connection timeout prevents every attempt from writing a request.
 #[test]
 fn failed_connections_send_nothing() {

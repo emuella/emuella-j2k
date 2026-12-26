@@ -120,6 +120,9 @@ Also outside JPIP in Emuella are:
 
 ### Requests and replies
 
+The [protocol example](../crates/emuella-jpip/src/lib.rs) projects a
+requested region onto an image whose origin is away from zero.
+
 `Query::parse` reads a request within `QueryLimits`, and `Query::encode` writes one.
 Limits apart, a `Query` that `parse` would refuse cannot be written, and the fields
 that `parse` passed over are not written again. A `FieldError` names the field, says
@@ -557,7 +560,8 @@ A client that knows nothing of an image can use `Query::default()` to request
 the headers without image data (C.4.2, page 45 and C.5.1, page 54). Check
 `Client::image_size` even after the server reports that the window is complete.
 It returns `None` if the cache still lacks a readable image area. For example,
-an EOR with reason 2 alone leaves a new client without a size. A caller that
+an [EOR with reason 2 alone](../crates/emuella-jpip-http/tests/hostile_server.rs)
+leaves a new client without a size. A caller that
 already knows the frame size can set `Query::fsiz` on the first request and
 [fetch the window directly](../crates/emuella-jpip-http/examples/qualify.rs).
 

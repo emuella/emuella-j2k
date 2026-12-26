@@ -11,6 +11,7 @@
 //! | Inspect structure without reconstructing samples | [`inspect`] | [`InspectOptions`], [`Metadata`], [`SupportStatus`] |
 //! | Learn the layers, decomposition levels and code-blocks of a codestream, and the colour of a file | [`inspect_coding`], [`inspect_file_color`], [`inspect_color_code_points`] | [`CodingInfo`], [`ComponentCodingInfo`], [`FileColorInfo`], [`ColorCodePoints`] |
 //! | Decode an owned full image | [`decode`] | [`DecodeOptions`], [`DecodeMode`], [`Image`], [`ImageData`] |
+//! | Inspect each rendered channel before decoding | [`decode_rendered_description`], [`decode_rendered_partial_description`] | [`RenderedDescription`], [`ColorModel`], [`ComponentInfo`] |
 //! | Discover and fill caller-owned storage | [`decode_shape`], [`decode_component_info`], [`decode_into`] | [`DecodeShape`], [`ComponentInfo`], [`ImageInfo`], [`ImageViewMut`], [`PlaneMut`] |
 //! | Select native components, a region or reduction | [`decode_partial`], [`decode_partial_info`], [`decode_partial_component_info`], [`decode_partial_into`] | [`PartialDecodeOptions`], [`ComponentInfo`] |
 //! | Render a region, tile, reduction or the first quality layers | [`decode_rendered_partial`], [`decode_rendered_partial_info`], [`decode_rendered_partial_into`] | [`PartialDecodeOptions`], [`IccRenderingIntent`] |
@@ -73,11 +74,13 @@
 //!
 //! # In-memory start
 //!
-//! A small project-authored image can be encoded and inspected without a file:
+//! Inspect a small image and check the rendered channels before decoding.
+//! For native samples, the same image has a numbered source component.
 //!
 //! ```
-//! use emuella_j2k::{encode, inspect, ColorModel, ComponentLayout, EncodeOptions,
-//!     ImageInfo, ImageView, InspectOptions, SampleFormat};
+//! use emuella_j2k::{decode, decode_component_info, decode_rendered_description,
+//!     encode, inspect, ColorModel, ComponentLayout, DecodeMode, DecodeOptions,
+//!     EncodeOptions, ImageInfo, ImageView, InspectOptions, SampleFormat};
 //! let samples = [42_u8; 64];
 //! let info = ImageInfo::new(8, 8, 1, SampleFormat::U8,
 //!     ColorModel::Grayscale, ComponentLayout::Interleaved)?;
@@ -86,6 +89,15 @@
 //! }, &EncodeOptions::default())?;
 //! let metadata = inspect(&bytes, &InspectOptions::default())?;
 //! assert_eq!(metadata.image.as_ref().map(|image| (image.width, image.height)), Some((8, 8)));
+//!
+//! let options = DecodeOptions::default();
+//! let output = decode_rendered_description(&bytes, &options)?;
+//! assert_eq!(output.image.color_model, ColorModel::Grayscale);
+//! assert_eq!(output.channels[0].source_component, None);
+//! let image = decode(&bytes, &options)?;
+//! assert_eq!(image.component_info, output.channels);
+//! let native = options.with_mode(DecodeMode::Components);
+//! assert_eq!(decode_component_info(&bytes, &native)?[0].source_component, Some(0));
 //! # Ok::<(), emuella_j2k::J2kError>(())
 //! ```
 //!
@@ -133,7 +145,7 @@ pub use emuella_j2k_core::{J2kError, Result, UnsupportedFeature};
 // Image description, sample storage and caller-owned views.
 pub use emuella_j2k_core::{
     ColorModel, ComponentInfo, ComponentLayout, ImageInfo, ImageView, ImageViewMut, Plane,
-    PlaneMut, SampleEndian, SampleFormat,
+    PlaneMut, RenderedDescription, SampleEndian, SampleFormat,
 };
 
 // Inspection.
@@ -150,7 +162,8 @@ pub use emuella_j2k_core::{
     ComponentDomain, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions, DecodeShape,
     Image, ImageData, PartialDecodeOptions, Region, ResolutionLevel, TileSelection, decode,
     decode_component_info, decode_into, decode_partial, decode_partial_component_info,
-    decode_partial_info, decode_partial_into, decode_partial_with_stop, decode_rendered_partial,
+    decode_partial_info, decode_partial_into, decode_partial_with_stop,
+    decode_rendered_description, decode_rendered_partial, decode_rendered_partial_description,
     decode_rendered_partial_info, decode_rendered_partial_into, decode_rendered_partial_with_stop,
     decode_shape, decode_with_stop,
 };

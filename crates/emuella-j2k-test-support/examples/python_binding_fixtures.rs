@@ -255,6 +255,10 @@ fn description(described: emuella_j2k::Result<(ImageInfo, Vec<ComponentInfo>)>) 
     }
 }
 
+fn rendered_description(described: emuella_j2k::Result<emuella_j2k::RenderedDescription>) -> Value {
+    description(described.map(|rendered| (rendered.image, rendered.channels)))
+}
+
 /// The facade's decode: the image with its packed planes written to `path`,
 /// or its refusal.
 fn decoded(result: emuella_j2k::Result<Image>, destination: &Path, name: &str) -> Value {
@@ -291,6 +295,18 @@ enum FileRequest {
     RenderedPartial(PartialDecodeOptions),
 }
 
+impl FileRequest {
+    fn describe_rendered(&self, bytes: &[u8]) -> Option<Value> {
+        Some(rendered_description(match self {
+            Self::Components(_) => return None,
+            Self::Rendered(options) => emuella_j2k::decode_rendered_description(bytes, options),
+            Self::RenderedPartial(options) => {
+                emuella_j2k::decode_rendered_partial_description(bytes, options)
+            }
+        }))
+    }
+}
+
 /// The facade's `SourceFileDecoder` over a file, and what it says of it.
 struct FileSource<'a> {
     decoder: SourceFileDecoder<SliceSource<'a>>,
@@ -320,27 +336,36 @@ impl<'a> FileSource<'a> {
             Some(error) => refusal(&error),
             None => rendered_undescribed(),
         };
-        let (description, image) = match request {
+        let (description, rendered, image) = match request {
             FileRequest::Components(options) => (
                 description(
                     decoder
                         .partial_info(options)
                         .and_then(|info| Ok((info, decoder.partial_component_info(options)?))),
                 ),
+                None,
                 decoder.decode_partial(options),
             ),
             FileRequest::Rendered(options) => (
                 undescribed(decoder.rendered_shape(options).err()),
+                Some(rendered_description(decoder.rendered_description(options))),
                 decoder.decode_rendered(options),
             ),
             FileRequest::RenderedPartial(options) => (
                 undescribed(decoder.rendered_partial_info(options).err()),
+                Some(rendered_description(
+                    decoder.rendered_partial_description(options),
+                )),
                 decoder.decode_rendered_partial(options),
             ),
         };
         let name = format!("{}-{}-source.planes", self.name, self.answers);
         self.answers += 1;
-        json!({"describe": description, "decode": decoded(image, destination, &name)})
+        json!({
+            "describe": description,
+            "describe_rendered": rendered,
+            "decode": decoded(image, destination, &name),
+        })
     }
 }
 
@@ -439,6 +464,7 @@ fn main() {
                 Some(emuella_j2k::decode_component_info(bytes, &rendered).map(|_| ())),
                 &emuella_j2k::PartialDecodeOptions::default(),
             ),
+            "describe_rendered": rendered_description(emuella_j2k::decode_rendered_description(bytes, &rendered)),
             "decode": decoded(
                 emuella_j2k::decode(bytes, &rendered),
                 &destination,
@@ -492,6 +518,7 @@ fn main() {
                     case.max_threads,
                 ),
                 "describe": describe(bytes, rendered, &options),
+                "describe_rendered": asked.describe_rendered(bytes),
                 "decode": decoded(
                     case.facade(bytes),
                     &destination,

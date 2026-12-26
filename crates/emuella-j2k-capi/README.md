@@ -127,7 +127,11 @@ Each `EmuellaJ2kGeneralDecodeRequestV0` selects:
 - `max_threads` and `max_output_samples`, where zero keeps the facade's
   default thread budget and its built-in sample ceiling. The default is one
   thread unless the library is built with the facade's `parallel` feature,
-  which makes it the size of rayon's current pool.
+  which makes it the size of rayon's current pool. The thread cap is 64.
+
+The 16 slots limit explicit selections only. A zero count selects all
+components even when there are more than 16. A slot can name a component
+with index 16 or higher. The container request uses the same rule.
 
 `emuella_j2k_general_decoder_describe` returns an `EmuellaJ2kInspection` whose
 image and component descriptors are those `emuella_j2k_general_decode` would
@@ -135,11 +139,32 @@ produce, without reading the source. `emuella_j2k_general_decode` returns an
 `EmuellaJ2kImage`; read it with the existing descriptor and copy functions by
 output position. Components may differ in size, precision and signedness. A
 sample occupies its precision rounded up to whole bytes, in the byte order its
-descriptor reports. General images carry no work observations, so
-`emuella_j2k_image_decode_work` returns `UNSUPPORTED`. A general decoder needs
-no workspace and may serve concurrent calls; a decode on more than one thread
-may also invoke the source callback concurrently within one call. Destroy it with
-`emuella_j2k_general_decoder_destroy`.
+descriptor reports. Size each plane from its component descriptor. The
+image-level sample fields do not describe every plane of a mixed image.
+A general decoder needs no caller workspace and may serve concurrent calls.
+A decode on more than one thread may invoke the source callback concurrently
+within one call. Destroy the decoder with `emuella_j2k_general_decoder_destroy`.
+
+For work counters, replace a call to `emuella_j2k_general_decode` with
+the following call. Pass a live cancellation handle in place of the first
+`NULL` to enable cancellation.
+
+```c
+EmuellaJ2kGeneralDecodeWorkV0 work;
+EmuellaJ2kImage *image = NULL;
+EmuellaJ2kStatus status = emuella_j2k_general_decode_with_work(
+    decoder, &request, NULL, &image, &work, NULL);
+if (status == EMUELLA_J2K_STATUS_OK) {
+    /* Read work.code_blocks_decoded and copy the desired output planes. */
+    emuella_j2k_image_destroy(image);
+}
+```
+
+The ten counters describe that request, including reconstruction
+dependencies. Failure leaves `work` untouched. General images carry no
+regional allocation or workspace report. Calling
+`emuella_j2k_image_decode_work` on one still returns `UNSUPPORTED`
+and preserves its destination.
 
 The native gate generates its reversible-MCT codestream from the existing
 project-authored `native_planes::reversible_mct_region_fixture` and checks each
@@ -148,8 +173,9 @@ languages test reordered planes, row padding, invalid bounds, reuse and MCT
 work counts. Rust tests also compare combined work with all three individual
 component calls and contain an injected panic through the new entry point.
 The fixture generator also writes two project-authored general codestreams and,
-for each mirrored request, the in-memory facade's packed planes; both native
-languages compare every general descriptor and padded copy with them.
+for each mirrored request, the in-memory facade's packed planes and component
+descriptors and the positioned facade's work counters. Both native languages
+compare every field and padded copy against those results.
 
 ## JP2 and JPH container decoder
 
@@ -163,13 +189,31 @@ other input fail with `EMUELLA_J2K_STATUS_UNSUPPORTED`; use the general decoder
 for them. Damaged or truncated files fail here with their typed status.
 
 `emuella_j2k_container_decoder_info` fills `EmuellaJ2kContainerInfoV0` with
-the format, whether the facade can render the file and, if not, the refused
+the format, the facade's rendering support classification and any refused
 feature, the codestream count, and any stored capture and default display
 resolution from the Resolution box. Each resolution is a vertical and
 horizontal numerator, denominator and decimal exponent, in grid points per
 metre. `emuella_j2k_container_decoder_rendered_shape` reports the whole-image
 rendered width, height, codestream, colour and output channel counts, and
 colour model.
+
+Use `emuella_j2k_container_decoder_file_type` for the original four-byte
+brand and `compatible_brand_count`. Provide four bytes per entry to
+`emuella_j2k_container_decoder_copy_compatible_brands`. Compare those bytes
+by length, including any spaces and NULs. Both calls work on either kind
+of container decoder without further reads. A short buffer is unchanged.
+
+A JPX file listing `jp2 ` compatibility can open as JP2. When there are
+several contiguous codestreams, `codestream_count` reports them and only
+the first is accessible, in component mode. The in-memory inspector can
+classify the first image as supported even when the positioned inspector,
+rendered shape query and decode all refuse presentation of that file.
+Use `emuella_j2k_container_decoder_rendered_shape` for a whole-image
+rendering check. To inspect departures or choose a layer, open the
+[JPX reader](#jpx-files) explicitly and select a zero-based layer with
+`emuella_j2k_jpx_file_decode_layer`.
+The native test `test_jpx_ordinary_boundary` reads the first codestream
+and selects the second layer of the same file through those two APIs.
 
 An `EmuellaJ2kContainerDecodeRequestV0` has the general request's layout and
 rules, with `mode` in place of the reserved byte:
@@ -185,8 +229,21 @@ rules, with `mode` in place of the reserved byte:
   facade's rendered partial decode, which serves the files that it renders whole.
 
 `emuella_j2k_container_decoder_describe` describes component-mode output
-without decoding. Rendered channels have no descriptors before decode, so a
-rendered description request fails with `EMUELLA_J2K_STATUS_UNSUPPORTED`.
+without decoding and continues to refuse rendered requests. To plan a whole
+or partial rendering, call
+`emuella_j2k_container_decoder_describe_rendered(decoder, &request, icc, &inspection, &error)`
+with the same rendered request and optional ICC options as the decode.
+Both kinds of decoder answer without source reads or pixel reconstruction.
+A successful description cannot rule out packet damage or invalid palette
+indices.
+
+Use `emuella_j2k_inspection_image_info` and `emuella_j2k_inspection_color_model`
+for the window and colour model. Read each output channel's precision, sign,
+byte order and geometry with `emuella_j2k_inspection_component_info`. For
+example, 8-bit red, green and blue can be followed by 12-bit opacity. In
+`EMUELLA_J2K_COLOR_MODEL_RGBA_PREMULTIPLIED` the colours already include
+the opacity factor. Release the handle with `emuella_j2k_inspection_destroy`.
+
 `emuella_j2k_container_decode` returns an `EmuellaJ2kImage` that the existing
 accessors and copy functions read. A rendered channel's `source_component` is
 `EMUELLA_J2K_SOURCE_COMPONENT_NONE`, and `emuella_j2k_image_color_model`
@@ -229,7 +286,8 @@ differences:
 ### ICC profiles
 
 A rendered request serves the ICC profiles that Part 1 admits, and refuses any
-other. `emuella_j2k_container_decode_with` and
+other. `emuella_j2k_container_decode_with`,
+`emuella_j2k_container_decoder_describe_rendered` and
 `emuella_j2k_container_decoder_rendered_shape_with` take an
 `EmuellaJ2kIccOptionsV0`, whose `any_profile_intent` lets the facade render
 through every profile that it can evaluate, with the intent that is named. Set

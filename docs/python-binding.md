@@ -49,12 +49,34 @@ red = rendered.planes[0]  # a numpy array of shape (height, width)
 | `info` | `inspect` | dictionary of format, support status, image, codestream kind and container boxes |
 | `rendered_shape(**icc)` | `decode_shape` | dictionary describing the whole-image rendered output, with the two ICC arguments below |
 | `describe(**request)` | `decode_partial_info` and `decode_partial_component_info` | dictionary of the window, colour model and component descriptors |
+| `describe_rendered(**request)` | `decode_rendered_description` or `decode_rendered_partial_description` | dictionary of the window, colour model and rendered channels in output order |
 | `decode(**request)` | `decode_partial`, `decode` or `decode_rendered_partial` | `DecodedImage` |
 
 `describe` answers component-mode requests only. For a rendered request it
 first raises the facade's own refusal, if any, and otherwise raises
-`UnsupportedError` with feature `"component_layout"`, because the facade
-describes rendered components only after decoding them.
+`UnsupportedError` with feature `"component_layout"`. For the channels of
+`decode(mode="rendered", ...)`, use `describe_rendered` with the same
+arguments except `mode`. It checks limits and plans the output without
+reconstructing pixels. Damaged packets and invalid palette indices can
+still prevent decoding.
+
+This example uses a 4:2:0 sYCC file that admits the crop and reduction.
+
+```python
+request = dict(region=(1, 2, 9, 4), reduce=1)
+plan = decoder.describe_rendered(**request)
+for channel in plan["components"]:
+    print(channel["width"], channel["height"], channel["dtype"])
+image = decoder.decode(mode="rendered", **request)
+assert image.components == plan["components"]
+```
+
+Each rendered channel has `source_component=None`. Use its own geometry,
+`precision`, `signed` and native NumPy `dtype`, since opacity can have a
+different precision from colour. The `color_model` specifies the order.
+Greyscale has one channel. RGB is red, green, blue. Both `"rgba"` and
+`"rgba_premultiplied"` add opacity last. In the latter the colours already
+include the opacity factor.
 
 ### Requests
 
@@ -90,7 +112,10 @@ or reduction. As in the facade, a component-mode request does not use them.
 `components`, a list of component descriptor dictionaries in output order, and
 `planes`, a tuple holding one C-contiguous two-dimensional numpy array per
 output component. Each array has shape `(height, width)` from its descriptor
-and owns its samples.
+and keeps its samples alive after the image and decoder are gone. Mutating
+a plane does not change other planes or subsequent decodes. NumPy can
+expose the storage as a view with its own base object, so `OWNDATA` need
+not be set.
 
 The array type holds the stored precision rounded up to 8, 16 or 32 bits with
 the component's signedness: `uint8`, `int8`, `uint16`, `int16`, `uint32` or
@@ -141,6 +166,7 @@ window = decoder.decode(mode="rendered", region=(40_000, 25_000, 1024, 1024))
 | `info` | `metadata` | the dictionary that `Decoder.info` is, though `support_detail` can give a more exact reason |
 | `rendered_shape(**icc)` | `rendered_shape` | what `Decoder.rendered_shape` returns, without a read |
 | `describe(**request)` | `partial_info` and `partial_component_info` | what `Decoder.describe` returns or raises, without a read |
+| `describe_rendered(**request)` | `rendered_description` or `rendered_partial_description` | the rendered channel description, without another source read |
 | `decode(cancel=None, **request)` | `decode_partial_with_stop`, `decode_rendered_with_stop` or `decode_rendered_partial_with_stop` | `DecodedImage` |
 | `retained_bytes`, `release_retained()` | the same names | as for `SourceDecoder` |
 
@@ -1014,7 +1040,9 @@ Every refusal raises a subclass of `emuella_j2k.J2kError`, itself an
 | `CancelledError` | `Cancelled` |
 | `InternalError` | `InternalInvariant` and any other variant |
 
-`UnsupportedError.feature` names the refused category: `"input_format"`,
+`UnsupportedError.feature` defaults to `None` on the class and on exceptions
+constructed by the application. When the binding raises this exception it
+sets `feature` on that instance. The refused category is one of `"input_format"`,
 `"output_format"`, `"container_box"`, `"marker_segment"`,
 `"progression_order"`, `"wavelet_transform"`, `"entropy_coder"`,
 `"color_model"`, `"component_layout"`, `"partial_decode_mode"`,
@@ -1030,8 +1058,9 @@ with every coding pass; the other is `None`.
 
 Wrong Python types, such as a `str` input or a region of three values, raise
 `TypeError` or `ValueError` before reaching the facade, and an integer that no
-such parameter could hold raises `OverflowError`. A number within a list or an
-array of [Part 2](#extensions-of-part-2) that its type cannot hold raises
+such parameter could hold raises `OverflowError`. Examples include a negative
+coordinate in `region=(-1, 0, 1, 1)` and `reduce=300`. A number within a list
+or an array of [Part 2](#extensions-of-part-2) that its type cannot hold raises
 `InvalidArgumentError` with the name of the list. The message of a `TypeError` for
 an argument need not name it: from Python 3.11 a note on the exception does, which
 a traceback shows, and Python 3.10 has no notes.
@@ -1133,13 +1162,22 @@ another work, the Rust bindings to numpy, which the extension does contain.
 `sh scripts/check-python-binding.sh`, part of the canonical gate, builds the
 extension, runs the `python_binding_fixtures` example of
 `emuella-j2k-test-support` and runs the tests in
-`crates/emuella-j2k-python/tests`.
+`crates/emuella-j2k-python/tests`. The tests import the built module, check
+representative signatures and keyword defaults and exercise cancellation,
+retry, typed exceptions and independent NumPy storage. Signed 8-bit and
+16-bit planes round-trip through the binding. Both byte orders of encoder
+input are covered. The Rust unit test
+`packed_samples_follow_the_declared_byte_order` supplies synthetic packed
+samples in both byte orders to the decoder's conversion routine.
 
 For decoding, the example writes the project-authored general-path and
 container inputs that the C ABI tests also use, with the facade's inspection,
 descriptions, refusals and packed planes. The tests require the binding to
 answer every request as the facade does and to return arrays equal to the
-facade's planes, and check damaged input and invalid requests. A synthetic file
+facade's planes, and check damaged input and invalid requests. The same tests
+compare rendered descriptions with the facade and decoded channels, including
+an off-grid sYCC region at full and reduced resolution and RGBA with 8-bit
+colours and 12-bit opacity. A synthetic file
 with an ICC profile covers the arguments that render it and parts of it.
 
 `SourceDecoder` answers the requests of raw codestreams from paths, from memory

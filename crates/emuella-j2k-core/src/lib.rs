@@ -356,6 +356,8 @@ mod htj2k_encode_tests {
             Some(ContainerInfo {
                 brand: Some("jph ".into()),
                 compatible_brands: vec!["jph ".into()],
+                brand_bytes: *b"jph ",
+                compatible_brand_bytes: vec![*b"jph "],
                 codestream_count: 1,
                 resolution: None,
             })
@@ -1225,6 +1227,25 @@ mod htj2k_native_component_grid_tests {
             requested_components: ComponentSelection::Indices(vec![0]),
             target_layout: ComponentLayout::Planar,
             ..DecodeOptions::default()
+        }
+    }
+
+    #[test]
+    fn native_ht_grids_cannot_bypass_rendered_admission() {
+        for input in [
+            fixture().0,
+            codestream::encode_htj2k_native_mct_grid_test_fixture((31, 23), (0, 0), (4, 3))
+                .unwrap(),
+        ] {
+            let options = DecodeOptions::default();
+            let metadata = inspect(&input, &InspectOptions::default()).unwrap();
+            assert!(raw_htj2k_grid_admitted(&input, &metadata).unwrap());
+            let refusal = decode(&input, &options).unwrap_err();
+            assert!(matches!(refusal, J2kError::Unsupported { .. }));
+            assert_eq!(
+                decode_rendered_description(&input, &options).unwrap_err(),
+                refusal
+            );
         }
     }
 
@@ -6274,6 +6295,27 @@ pub struct ComponentInfo {
     pub sample_format: SampleFormat,
 }
 
+/// The image and ordered channels that a rendered request would return.
+///
+/// The [colour model](ImageInfo::color_model) specifies channel order:
+/// grey, red/green/blue or red/green/blue/opacity. For
+/// [premultiplied opacity](ColorModel::RgbaPremultiplied) the colours
+/// already include the opacity factor. The last channel holds opacity in
+/// both RGBA models.
+///
+/// Channel origins are relative to the image at the output resolution.
+/// Raw codestreams decoded through the Part 2 extensions retain their
+/// absolute reduced grid origins, as in [the decoded image](Image::component_info).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RenderedDescription {
+    /// Geometry, layout, colour model and the first channel's sample format.
+    pub image: ImageInfo,
+    /// One descriptor per rendered channel, in output order. Each gives
+    /// its own sample format and has no [source index](ComponentInfo::source_component).
+    pub channels: Vec<ComponentInfo>,
+}
+
 /// Raw Part 1 image and component properties inspected from a positioned
 /// source without constructing a decode request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6734,7 +6776,8 @@ pub struct DecodeShape {
     pub colour_channels: u16,
     /// Actual output component/channel count to use for uniform packed sizing.
     pub output_components: u16,
-    /// Resolved packed sample precision, signedness and storage order.
+    /// The first output sample's precision, signedness and storage order.
+    /// See [`decode_rendered_description`] for each rendered channel's format.
     pub sample_format: SampleFormat,
     /// Requested output storage layout.
     pub layout: ComponentLayout,
@@ -6797,12 +6840,18 @@ impl CodestreamKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContainerInfo {
+    /// Brand for display. Bytes outside printable ASCII are shown as dots.
     pub brand: Option<String>,
+    /// Compatible brands for display, with the same substitution as [`Self::brand`].
     pub compatible_brands: Vec<String>,
     pub codestream_count: u32,
     /// The Resolution box (`res `) in the JP2 Header box, when present.
     /// Rendering does not depend on it.
     pub resolution: Option<ResolutionInfo>,
+    /// The four bytes of the File Type box's brand, without substitution.
+    pub brand_bytes: [u8; 4],
+    /// Compatible brands as stored, preserving every byte, order and duplicates.
+    pub compatible_brand_bytes: Vec<[u8; 4]>,
 }
 
 /// The capture and default display grid resolutions of a JP2 or JPH file's
@@ -8744,12 +8793,9 @@ fn decode_inspected_routed(
         // A rendered Unsupported result lets presentation resolve the
         // channels. All other failures retain their original error.
         Err(refusal) if general_presentation_fallback(&refusal, options) => {
-            match general_presentation::for_request(input, metadata, options, general)? {
-                Some(plan) => plan
-                    .decode(options, stop)
-                    .map(|image| (image, DecodeRoute::GeneralPart1)),
-                None => Err(refusal),
-            }
+            full_presentation(input, metadata, options, general, refusal)?
+                .decode(options, stop)
+                .map(|image| (image, DecodeRoute::GeneralPart1))
         }
         // A raw HT grid can still admit a different component selection.
         Err(refusal) if deferred_ht => {
@@ -8890,6 +8936,17 @@ fn general_presentation_fallback(refusal: &J2kError, options: &DecodeOptions) ->
     options.mode == DecodeMode::Rendered && matches!(refusal, J2kError::Unsupported { .. })
 }
 
+/// Preserve the earlier refusal when presentation cannot serve the request.
+fn full_presentation<'a>(
+    input: &'a [u8],
+    metadata: &Metadata,
+    options: &DecodeOptions,
+    general: GeneralPart1Inspection,
+    refusal: J2kError,
+) -> Result<general_presentation::Plan<'a>> {
+    general_presentation::for_request(input, metadata, options, general)?.ok_or(refusal)
+}
+
 /// Resolve the compatibility admissions before ordinary component decoding.
 fn decode_before_fallback(
     input: &[u8],
@@ -8938,13 +8995,14 @@ fn decode_general_route(
     if let Some(image) = decode_general_part1(input, metadata, options, general, stop)? {
         return Ok((image, DecodeRoute::GeneralPart1));
     }
-    general_route_refusal(metadata, options)
+    Err(general_route_refusal(metadata, options))
 }
 
-/// Refuse a full request that no component admission serves.
-fn general_route_refusal<T>(metadata: &Metadata, options: &DecodeOptions) -> Result<T> {
-    require_supported_metadata(metadata)?;
-    Err(native_decode_unsupported(metadata, options))
+/// The refusal of a full request that no component admission serves.
+fn general_route_refusal(metadata: &Metadata, options: &DecodeOptions) -> J2kError {
+    require_supported_metadata(metadata)
+        .err()
+        .unwrap_or_else(|| native_decode_unsupported(metadata, options))
 }
 
 /// Decode components of raw J2K or HTJ2K, or a JP2 or JPH codestream.
@@ -9656,6 +9714,43 @@ pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape
     decode_shape_routed(input, options).map(|(shape, _)| shape)
 }
 
+/// Describe every output channel of [`decode`] in [`DecodeMode::Rendered`]
+/// without reconstructing samples. Unlike [`decode_shape`], this retains
+/// every channel's sample format, including the precision of opacity.
+///
+/// # Errors
+/// [`J2kError::InvalidParameter`] in component mode. Otherwise the errors
+/// of [`decode`] visible from the headers. Packet damage and invalid
+/// palette indices can still prevent reconstruction.
+pub fn decode_rendered_description(
+    input: &[u8],
+    options: &DecodeOptions,
+) -> Result<RenderedDescription> {
+    if options.mode != DecodeMode::Rendered {
+        return Err(J2kError::InvalidParameter {
+            parameter: "mode",
+            message: "rendered descriptions require rendered output",
+        });
+    }
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2.rendered_description(input, options);
+    }
+    // A full request keeps its own admission and bounds. Layer-limit and
+    // domain-adapter admissions serve components only.
+    let (metadata, general, _) = inspect_full_decode(input, options)?;
+    let refusal = match shape_before_fallback(input, &metadata, options, &general) {
+        Err(refusal) => refusal,
+        // Even if a native shape is available, no component decoder
+        // renders. Its refusal lets presentation resolve the channels.
+        Ok(_) => general_route_refusal(&metadata, options),
+    };
+    if !general_presentation_fallback(&refusal, options) {
+        return Err(refusal);
+    }
+    full_presentation(input, &metadata, options, general, refusal)?
+        .description(options.target_layout)
+}
+
 /// Resolve the native plane descriptors of a planar component-mode full
 /// decode request without decoding samples.
 ///
@@ -9672,8 +9767,8 @@ pub fn decode_shape(input: &[u8], options: &DecodeOptions) -> Result<DecodeShape
 /// Requests that [`decode_shape`] refuses keep their errors. Rendered or
 /// interleaved requests, and component requests that another profile serves,
 /// return [`J2kError::Unsupported`] with
-/// [`UnsupportedFeature::ComponentLayout`]: their caller-owned planes share the
-/// dimensions and sample format that [`decode_shape`] reports.
+/// [`UnsupportedFeature::ComponentLayout`]. Use [`decode_rendered_description`]
+/// for rendered channels, which can have different sample formats.
 pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Vec<ComponentInfo>> {
     let part2 = part2_decode::open(input)?;
     if let Some(part2) = part2
@@ -9748,10 +9843,8 @@ fn decode_shape_routed(input: &[u8], options: &DecodeOptions) -> Result<(DecodeS
     // The same fallback as the full decode.
     match shape_before_fallback(input, &metadata, options, &general) {
         Err(refusal) if general_presentation_fallback(&refusal, options) => {
-            match general_presentation::for_request(input, &metadata, options, general)? {
-                Some(plan) => Ok((plan.shape(options.target_layout), plan.has_mixed_formats())),
-                None => Err(refusal),
-            }
+            let plan = full_presentation(input, &metadata, options, general, refusal)?;
+            Ok((plan.shape(options.target_layout), plan.has_mixed_formats()))
         }
         Err(refusal) => {
             match htj2k_component_request_fallback(input, &metadata, options, &general, &refusal)? {
@@ -10019,7 +10112,8 @@ pub fn decode_rendered_partial_with_stop(
 }
 
 /// Describe the output of [`decode_rendered_partial`] without decoding or
-/// allocating it.
+/// allocating it. Use [`decode_rendered_partial_description`] for the
+/// geometry and sample format of each channel.
 ///
 /// # Errors
 ///
@@ -10032,6 +10126,22 @@ pub fn decode_rendered_partial_info(
         return part2.rendered_partial_info(options);
     }
     plan_rendered_partial(input, options)?.info()
+}
+
+/// Describe all channels of [`decode_rendered_partial`] without
+/// reconstructing samples. Use the same options for both calls.
+///
+/// # Errors
+/// Those of [`decode_rendered_partial`] visible from the headers. Packet
+/// damage and invalid palette indices can still prevent reconstruction.
+pub fn decode_rendered_partial_description(
+    input: &[u8],
+    options: &PartialDecodeOptions,
+) -> Result<RenderedDescription> {
+    if let Some(part2) = part2_decode::open(input)? {
+        return part2.rendered_partial_description(options);
+    }
+    plan_rendered_partial(input, options)?.description()
 }
 
 /// [`decode_rendered_partial`] into caller-owned storage, whose layout
@@ -10403,8 +10513,7 @@ fn require_native_full_decode_coverage(
         return Ok(());
     }
 
-    require_supported_metadata(metadata)?;
-    Err(native_decode_unsupported(metadata, options))
+    Err(general_route_refusal(metadata, options))
 }
 
 /// Whether [`decode_into`] writes whole planes of more than 64 Mi samples for
@@ -11099,11 +11208,7 @@ fn decode_into_with_storage(
     let expected_shape = match established {
         // The same fallback as the full decode.
         Err(refusal) if general_presentation_fallback(&refusal, &owned_options) => {
-            let Some(plan) =
-                general_presentation::for_request(input, &metadata, &owned_options, general)?
-            else {
-                return Err(refusal);
-            };
+            let plan = full_presentation(input, &metadata, &owned_options, general, refusal)?;
             if plan.has_mixed_formats() {
                 return Err(unsupported(
                     UnsupportedFeature::ComponentLayout,
@@ -11208,7 +11313,7 @@ fn decode_into_with_storage(
             )? {
                 Ok(())
             } else {
-                general_route_refusal(&metadata, &owned_options)
+                Err(general_route_refusal(&metadata, &owned_options))
             };
         }
         Ok(None) => decode_general_route(input, &metadata, &owned_options, &mut general, None),
@@ -16342,7 +16447,20 @@ fn container_info(container: &container::Container, input: &[u8]) -> Result<Cont
                 .default_display
                 .map(GridResolution::from_container),
         });
+    let mut compatible_brand_bytes = Vec::new();
+    compatible_brand_bytes
+        .try_reserve_exact(container.file_type.compatible_brands.len())
+        .map_err(|_| allocation_failed())?;
+    compatible_brand_bytes.extend(
+        container
+            .file_type
+            .compatible_brands
+            .iter()
+            .map(|brand| brand.as_bytes()),
+    );
     Ok(ContainerInfo {
+        brand_bytes: container.file_type.brand.as_bytes(),
+        compatible_brand_bytes,
         brand: Some(container.file_type.brand.as_ascii_lossy()),
         compatible_brands: container
             .file_type

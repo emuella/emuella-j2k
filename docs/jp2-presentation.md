@@ -149,6 +149,40 @@ channel's. With formats that differ, interleaved output and caller-owned
 targets return `Unsupported` (`ComponentLayout`) before any caller byte is
 written.
 
+### Discovering rendered channels
+
+Use the same options for discovery and decoding. These calls resolve the
+output from the presentation plan without reconstructing pixels.
+
+| Request | In memory | On an open `SourceFileDecoder` |
+|---|---|---|
+| Whole image with `DecodeOptions` in rendered mode | `decode_rendered_description` | `rendered_description` |
+| Window, tile, reduction or layer limit with `PartialDecodeOptions` | `decode_rendered_partial_description` | `rendered_partial_description` |
+
+`RenderedDescription.image` gives the output geometry, layout and colour
+model. Read `channels` in output order. Each `ComponentInfo` gives that
+channel's dimensions, origin, sample precision, signedness and byte order.
+All rendered channels have unit separation and `source_component: None`,
+including those that came directly from a single component.
+
+| `image.color_model` | Channel order |
+|---|---|
+| `Grayscale` | Grey |
+| `Rgb` | Red, green, blue |
+| `Rgba` | Red, green, blue, straight opacity |
+| `RgbaPremultiplied` | Red, green and blue already multiplied by opacity, then opacity |
+
+For example, a file may store 12-bit opacity before three 8-bit colours.
+A planar RGBA result then describes precisions 8, 8, 8 and 12. A colour
+conversion can also change the number and format of colour channels while
+keeping opacity at its own precision. Only the first format appears in
+`image.sample_format`.
+
+Discovery applies request and output limits. A successful description
+still leaves packet damage and out-of-range palette indices for the decoder
+to detect. The whole-image API refuses a quality-layer limit. To render the
+first layers across the image, use the partial API without a region or tile.
+
 ### sYCC
 
 A file whose first `colr` enumerates sYCC (`EnumCS` 18) renders as sRGB, `Rgb`
@@ -413,8 +447,13 @@ to the caller's storage.
   likewise. Component separations do not change, so subsampled components are
   held on the reduced grid as they are on the full one.
 - A layer limit renders the components as those layers give them.
-- Each channel's `ComponentInfo` tells where the part begins in the image at the
-  requested resolution, and names no source component.
+- For JP2, JPH and raw Part 1 presentation, each channel's `ComponentInfo`
+  gives the part's origin relative to the image at the requested resolution.
+  Raw codestreams decoded through the Part 2 extensions retain absolute
+  coordinates on the reduced grid. For example, a region at (1, 2) in an
+  image whose reference-grid origin is (4, 3) starts at absolute (5, 5).
+  After one reduction its channel origins are (1, 1) relative to the
+  reduced image, or (3, 3) on the absolute grid.
 
 A part without a sample at the requested resolution is `InvalidParameter`, as is
 a region or a tile outside the image. A component without a sample in the reduced
@@ -544,7 +583,9 @@ in the real file. `decode_rendered` resolves the palette, channels and colour as
 `decode` does and gives the same image. `decode_partial` gives the components
 that `SourceDecoder` gives. `decode_rendered_partial` renders the same
 [parts](#parts-of-an-image) as in memory and reads only the tiles that the part
-needs, and `rendered_partial_info` describes a part without a read.
+needs. After opening, `rendered_shape` and `rendered_partial_info` describe the
+image and [the channel queries](#discovering-rendered-channels) also report
+each output format. None of these methods reads the source again.
 
 What is not read whole cannot be judged whole, so three things differ:
 

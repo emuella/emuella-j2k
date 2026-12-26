@@ -51,12 +51,60 @@ const nothing = (name, given) => ({
 /** The same of an interface and of those that it extends. */
 const inherited = (...names) => Object.assign({}, ...names.map((name) => nothing(name)));
 
+function checkExports(module, types) {
+  const declared = types.matchAll(/^export (?:default )?(?:function|class) (\w+)/gm);
+  const names = [...declared].map(([, name]) => name).filter((name) => name !== "__wbg_init");
+  const actual = Object.keys(module).filter((name) => !["memory", "default"].includes(name));
+  assert.deepEqual(new Set(names), new Set(actual));
+}
+
+// Both generated files can change together. Keep one small consumer independent
+// of their agreement, even on a machine without a TypeScript compiler.
+function checkRoundTrip(module, types) {
+  assert.equal(typeof module.Decoder, "function", "missing Decoder export");
+  const decoder = types.match(/^export class Decoder \{(.*?)^\}/ms)?.[1];
+  assert.ok(decoder, "missing Decoder declaration");
+  assert.match(decoder, /^ +constructor\(data: ArrayBufferView \| ArrayBufferLike\);$/m);
+  assert.match(
+    decoder,
+    /^ +decode\(options\?: DecodeOptions \| null\): DecodedImage;$/m,
+    "decode must accept omitted options and return DecodedImage",
+  );
+  assert.match(decoder, /^ +free\(\): void;$/m);
+  assert.ok(
+    /^export function encode\(image: EncodeImage, options\?: EncodeOptions \| null\): Uint8Array<ArrayBuffer>;$/m.test(types),
+    "encode must accept omitted options and return bytes",
+  );
+
+  const data = new Uint8Array(64).fill(42);
+  const bytes = module.encode({ width: 8, height: 8, data });
+  const reader = new module.Decoder(bytes);
+  let image;
+  try {
+    image = reader.decode();
+  } finally {
+    reader.free();
+  }
+  assert.deepEqual(image.planes, [data]);
+}
+
 await run({
   "the declarations export what the module does"() {
-    const declared = declarations.matchAll(/^export (?:default )?(?:function|class) (\w+)/gm);
-    const names = [...declared].map(([, name]) => name).filter((name) => name !== "__wbg_init");
-    const actual = Object.keys(codec).filter((name) => !["memory", "default"].includes(name));
-    assert.deepEqual(new Set(names), new Set(actual));
+    checkExports(codec, declarations);
+  },
+
+  "a caller can encode, decode with defaults and keep the result after free"() {
+    checkRoundTrip(codec, declarations);
+  },
+
+  "the caller detects a matching rename and a newly required argument"() {
+    const { Decoder, ...others } = codec;
+    const renamed = { ...others, Reader: Decoder };
+    const types = declarations.replace("export class Decoder ", "export class Reader ");
+    checkExports(renamed, types);
+    assert.throws(() => checkRoundTrip(renamed, types), /missing Decoder export/);
+    const required = declarations.replace("decode(options?:", "decode(options:");
+    assert.throws(() => checkRoundTrip(codec, required), /decode must accept omitted options/);
   },
 
   "the module takes every property that the declarations offer"() {

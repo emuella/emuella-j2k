@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::tests::{
-    TestSource, colored_file, container_create, container_request_for, described_file,
-    described_options, expected_refusal, general_source, source_descriptor, take_refusal,
+    CONTAINER_CASES, TestSource, colored_file, container_create, container_fixtures,
+    container_request_for, described_file, described_options, expected_refusal, general_source,
+    source_descriptor, take_refusal,
 };
 use emuella_j2k::{FileColor, FileFormat, decode, decode_rendered_partial, read_file_metadata};
 use static_assertions::assert_impl_all;
@@ -146,6 +147,93 @@ pub(crate) fn decode_with(
     }
 }
 
+/// Take a rendered description from its opaque handle as in `decode_with`.
+fn describe_rendered(
+    decoder: *const EmuellaJ2kContainerDecoder,
+    request: &EmuellaJ2kContainerDecodeRequestV0,
+    icc: Option<&EmuellaJ2kIccOptionsV0>,
+) -> Result<(ImageInfo, Vec<ComponentInfo>), Refusal> {
+    let mut inspection = ptr::dangling_mut();
+    let mut error = ptr::null_mut();
+    // SAFETY: The tests keep the decoder live. Other arguments use disjoint local storage.
+    let status = unsafe {
+        emuella_j2k_container_decoder_describe_rendered(
+            decoder,
+            request,
+            icc.map_or(ptr::null(), ptr::from_ref),
+            &mut inspection,
+            &mut error,
+        )
+    };
+    if status != EMUELLA_J2K_STATUS_OK {
+        assert!(inspection.is_null());
+        // SAFETY: A failed call publishes one live error handle.
+        return Err(unsafe { take_refusal(error) });
+    }
+    assert!(error.is_null() && !inspection.is_null());
+    // SAFETY: The inspection stays live until its contents have been copied.
+    unsafe {
+        let state = handle_ref::<EmuellaJ2kInspection, InspectionState>(inspection, "inspection")
+            .ok()
+            .unwrap();
+        let answer = (state.image.clone(), state.components.clone());
+        emuella_j2k_inspection_destroy(inspection);
+        Ok(answer)
+    }
+}
+
+#[test]
+fn rendered_descriptions_match_the_facade_without_reading_packets() {
+    for fixture in container_fixtures() {
+        let both = Both::new(&fixture.bytes);
+        both.source.reads.lock().unwrap().clear();
+        for case in CONTAINER_CASES.iter().filter(|case| case.rendered) {
+            let request = container_request_for(case);
+            let expected = case
+                .facade(&fixture.bytes)
+                .map(|image| (image.info, image.component_info))
+                .map_err(|error| expected_refusal(&error));
+            for decoder in both.decoders() {
+                assert_eq!(
+                    describe_rendered(decoder, &request, None),
+                    expected,
+                    "{}",
+                    fixture.name
+                );
+            }
+        }
+        assert!(both.source.reads.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn rendered_descriptions_enforce_mode_limits_and_request_validation() {
+    let fixture = container_fixtures()
+        .into_iter()
+        .find(|item| item.name == "container-sycc")
+        .unwrap();
+    let both = Both::new(&fixture.bytes);
+    both.source.reads.lock().unwrap().clear();
+    for decoder in both.decoders() {
+        let invalid = Err([EMUELLA_J2K_STATUS_INVALID_ARGUMENT as u8, 0]);
+        assert_eq!(
+            describe_rendered(decoder, &whole(EMUELLA_J2K_DECODE_MODE_COMPONENTS), None),
+            invalid
+        );
+        for index in [0, 5, 7] {
+            let mut request = container_request_for(&CONTAINER_CASES[index]);
+            request.max_output_samples = 1;
+            assert_eq!(
+                describe_rendered(decoder, &request, None),
+                Err([EMUELLA_J2K_STATUS_RESOURCE_LIMIT as u8, 0])
+            );
+            request.reserved = 1;
+            assert_eq!(describe_rendered(decoder, &request, None), invalid);
+        }
+    }
+    assert!(both.source.reads.lock().unwrap().is_empty());
+}
+
 fn shape_with(
     decoder: *const EmuellaJ2kContainerDecoder,
     icc: Option<&EmuellaJ2kIccOptionsV0>,
@@ -220,6 +308,7 @@ fn icc_options_render_what_the_facade_does() {
                 Err(UNADMITTED)
             );
             assert_eq!(shape_with(decoder, icc), Err(UNADMITTED));
+            assert_eq!(describe_rendered(decoder, &rendered, icc), Err(UNADMITTED));
         }
         for (raw, intent) in intents {
             for compensation in [false, true] {
@@ -235,6 +324,10 @@ fn icc_options_render_what_the_facade_does() {
                 let actual = decode_with(decoder, &rendered, Some(&icc), ptr::null());
                 let expected = expected.map_err(|error| expected_refusal(&error));
                 assert_eq!(actual, expected, "{intent:?} {compensation}");
+                assert_eq!(
+                    describe_rendered(decoder, &rendered, Some(&icc)),
+                    expected.map(|image| (image.info, image.component_info))
+                );
                 let shape = shape_with(decoder, Some(&icc));
                 if actual.is_ok() {
                     let model = EMUELLA_J2K_COLOR_MODEL_RGB.into();
@@ -316,6 +409,12 @@ fn rendered_parts_take_the_icc_options() {
                 let icc = icc(raw, compensation.into());
                 let actual = decode_with(decoder, request, Some(&icc), ptr::null());
                 assert_eq!(actual, expected, "{options:?}");
+                assert_eq!(
+                    describe_rendered(decoder, request, Some(&icc)),
+                    expected
+                        .clone()
+                        .map(|image| (image.info, image.component_info))
+                );
             }
         }
         for decoder in both.decoders() {
@@ -360,6 +459,10 @@ fn icc_options_are_refused_where_nothing_uses_them() {
             assert_eq!(
                 decode_with(decoder, &rendered, Some(&wrong), ptr::null()),
                 invalid
+            );
+            assert_eq!(
+                describe_rendered(decoder, &rendered, Some(&wrong)),
+                Err([1, 0])
             );
             assert_eq!(
                 shape_with(decoder, Some(&wrong)),

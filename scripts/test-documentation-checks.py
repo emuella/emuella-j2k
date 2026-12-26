@@ -16,6 +16,7 @@ class DocumentationTests(unittest.TestCase):
         examples = docs.inspect_documents(docs.ROOT)
         self.assertEqual(examples["README.md"][0][0], "rust,no_run")
         self.assertEqual(examples["docs/getting-started.md"][0][0], "rust")
+        self.assertEqual(examples["docs/application-api.md"], [])
         self.assertEqual(examples["docs/caller-owned-output.md"][0][0], "rust")
         self.assertEqual(examples["docs/error-handling.md"][0][0], "rust")
 

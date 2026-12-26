@@ -117,7 +117,7 @@ quality-layer limit and the image or codestream component domain. Each request
 also carries the facade's output-sample ceiling and tile-thread bound.
 
 The adapter calls only the facade's safe `open_with_limits`, `info`,
-`component_info` and `decode` operations. Header and tile-part validation,
+`component_info` and `decode_with_work` operations. Header and tile-part validation,
 admission, request validation against the image, reconstruction and sample
 formats remain facade-owned. The C request translates plain-data fields into
 `PartialDecodeOptions` and itself rejects only non-zero reserved fields,
@@ -125,6 +125,16 @@ unknown enumeration values, window fields the selected window does not use,
 and inline component slots beyond the stated count. Facade refusals reach the
 existing status values through the generic error translation, under which an
 error variant without a dedicated status reports `INTERNAL`.
+
+The general and container V0 requests keep 16 explicit component slots.
+A zero count selects all components irrespective of this bound. Index
+values may exceed the slot count. The native GDAL driver uses the separate
+four-component regional request. No current general caller needs a longer
+explicit list.
+An appended list would need new length and lifetime rules and explicit
+agreement about which layout was read. Retain the current layout, with
+compile-time checks on both arrays, until a larger explicit selection
+is needed. Never reinterpret reserved words or trailing storage.
 
 The handle is nominally distinct. The existing decoder, both constructors,
 the region requests and their routes, outputs and work counters keep their
@@ -134,6 +144,17 @@ above one may also invoke the source callback from worker threads within one
 call, which the concurrent-callback contract already requires consumers to
 accept. Decoded images reuse the immutable Rust-owned image handle, its
 descriptors and its copy operation, and carry no work observations.
+
+`emuella_j2k_general_decode_with_work` accepts an optional cancellation
+handle and an optional pointer to an `EmuellaJ2kGeneralDecodeWorkV0`.
+It returns the ten execution counters that `SourceDecoder::decode_with_work`
+measures. Zero means measured zero. The general decoder does not report
+regional preparation, buffer reservation or workspace capacity, so these
+fields are absent. The existing calls omit this report and
+`emuella_j2k_image_decode_work` still returns `UNSUPPORTED` for every general
+image without modifying its destination. The new report is disjoint,
+caller-owned storage, written after successful reconstruction and image
+validation. Any failure, including cancellation, leaves it untouched.
 
 The amendment adds no raw operation and no prohibited construct. Its exports
 delegate to the six existing raw-operation sites, and the reviewed inventory
@@ -167,9 +188,10 @@ wants it asks for it.
 
 The adapter calls only the facade's safe `inspect`, `decode_shape`, `decode`,
 `decode_partial`, `decode_partial_info`, `decode_partial_component_info`,
-`decode_component_info`, `decode_rendered_partial` and
-`decode_rendered_partial_info` operations on the retained bytes. Container
-parsing, colour specification, palette, component mapping, channel
+`decode_component_info`, `decode_rendered_partial`, `decode_rendered_partial_info`,
+`decode_rendered_description` and `decode_rendered_partial_description` operations
+on the retained bytes. Container parsing, colour specification, palette,
+component mapping, channel
 definitions, opacity, premultiplied opacity, the Resolution box, component
 mode, reconstruction and every refusal remain facade-owned. A container
 request reuses the general request's checks and layout, with a mode byte in
@@ -178,22 +200,60 @@ mode calls `decode` for the whole image and `decode_rendered_partial` for a
 window or reduction, so the facade decides what it renders. The adapter itself
 rejects only an unknown mode and a whole-image rendered request in the
 codestream component domain, which the full rendered request cannot express.
-Rendered channels have no pre-decode descriptors in the facade, so a rendered
-description request fails with the facade's refusal of the request when it
-has one, otherwise `UNSUPPORTED`.
+
+`emuella_j2k_container_decoder_describe` continues to refuse rendered requests
+with the facade's refusal when it has one, otherwise `UNSUPPORTED` with
+`EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT`. For rendered mode use
+`emuella_j2k_container_decoder_describe_rendered`. It takes the decode request
+and optional ICC options and checks the same limits for a whole or partial
+rendering. Component mode gives `INVALID_ARGUMENT`. Both constructors support
+the query without further source reads or sample reconstruction. The
+positioned decoder calls the facade's `rendered_description` or
+`rendered_partial_description`. Success describes the planned output.
+Packet damage and invalid palette indices can still prevent decoding.
+
+The caller owns the returned immutable inspection handle, independent of
+the decoder, and destroys it once with `emuella_j2k_inspection_destroy`.
+`emuella_j2k_inspection_color_model` reports its colour model separately,
+preserving the layout of `EmuellaJ2kImageInfoV0`. Inspect each channel in
+output order, including its own geometry, precision, sign and byte order.
+Rendered channels have `EMUELLA_J2K_SOURCE_COMPONENT_NONE`. Both RGBA models
+order red, green, blue, then opacity. `EMUELLA_J2K_COLOR_MODEL_RGBA_PREMULTIPLIED`
+means the colour values already include the opacity factor.
 
 Inspection results cross the boundary as plain data: the format, the
 rendering support classification with its refused feature, the codestream
 count and the stored capture and default display resolutions. A
-whole-image rendered shape reports the facade's `decode_shape`. Decoded images
-reuse the immutable image handle; a rendered channel's descriptor reports a
-reserved source-component value that no codestream component can have, and a
-new accessor reports the image's colour model. Existing images always carry a
-source index, so their descriptors are unchanged. Error handles additionally
-retain the refused feature of an `UNSUPPORTED` facade refusal, translated
-generically by variant like the status, and report none otherwise; rendering
-a malformed restricted ICC profile therefore reports `UNSUPPORTED` with the
-colour-model feature.
+whole-image rendered shape reports the facade's `decode_shape`.
+
+Both constructors retain the facade's File Type box information. The additive
+`emuella_j2k_container_decoder_file_type` reports the four brand bytes and
+the compatible brand count in a separate output structure, preserving the
+size of `EmuellaJ2kContainerInfoV0`. A single
+`emuella_j2k_container_decoder_copy_compatible_brands` copies the entire list
+through the existing bounded byte copy. It preserves file order, duplicates
+and non-printable bytes. Neither query reads the source. A short destination
+returns `INVALID_ARGUMENT` with all bytes unchanged. Use the stored bytes
+for comparisons, since the facade's display strings substitute dots for
+non-printable values. Brand compatibility never selects JPX operations.
+In particular, `codestream_count` counts contiguous codestream boxes. It
+cannot be used to select a second image or infer a layer count. Open
+`emuella_j2k_jpx_file_create_positioned` explicitly for JPX codestreams,
+layers, frames and departures. The existing inspection classifications
+remain distinct. In memory a file with multiple codestreams can report
+`SUPPORTED` for its first image even though positioned inspection checks
+the entire presentation. On the two-image JPX fixture, both rendered
+shape queries and both rendered decodes refuse `UNSUPPORTED` with
+`EMUELLA_J2K_FEATURE_CONTAINER_BOX`.
+
+Decoded images reuse the immutable image handle. A rendered channel's
+descriptor reports a reserved source-component value that no codestream
+component can have. A separate accessor reports the image's colour model.
+Native regional and general outputs always carry a source index.
+For an `UNSUPPORTED` facade refusal, the error handle retains the feature
+translated by variant like the status. Other errors report no feature.
+Rendering a malformed restricted ICC profile therefore reports
+`UNSUPPORTED` with the colour-model feature.
 The handle holds no mutable state, so concurrent calls on one handle are
 permitted.
 
@@ -994,17 +1054,20 @@ retain these six raw-operation sites and extend the helper-delegation inventory.
 Native C11/C++17 shared and static tests also check their full layouts, reordered
 MCT samples, bounds, padding, reuse and dependency work counts. For the general
 decoder, Rust and native tests compare descriptors and padded plane copies with
-the in-memory facade on project-authored general Part 1 and HTJ2K codestreams,
-and cover request validation before source reads, fail-closed creation on
-damaged input, output-sample limits and panic containment. Rust tests also run
-concurrent requests on one general decoder. For the container decoder, Rust and
+the in-memory facade on project-authored general Part 1 and HTJ2K codestreams.
+Both native languages compare all ten counters with the positioned facade
+on the same requests. Tests cover request validation before source reads,
+fail-closed creation on damaged input, output-sample limits and panic
+containment. Rust tests also run concurrent requests on one general decoder.
+For the container decoder, Rust and
 native tests compare rendered and component-mode descriptors, colour models and
 padded plane copies, or the refusal status and feature, with the in-memory
 facade on project-authored JP2 and JPH files covering greyscale with a
 Resolution box, RGB, palette with component mapping, reordered channel
-definitions with opacity and premultiplied opacity, HTJ2K in JPH and a
-malformed restricted ICC profile. They also cover the single whole-file read, the
-file-size ceiling, request validation, fail-closed creation on damaged and
+definitions with opacity and premultiplied opacity, HTJ2K and code points in
+JPH, a malformed restricted ICC profile and off-grid sYCC crops at full and
+reduced resolution. Both crops must decode with the facade's exact samples.
+The tests also cover the single whole-file read, the file-size ceiling, request validation, fail-closed creation on damaged and
 truncated files and raw codestreams, panic containment and, in Rust,
 concurrent requests on one container decoder.
 For encoding, Rust tests give every parameter that the C ABI has to it and to

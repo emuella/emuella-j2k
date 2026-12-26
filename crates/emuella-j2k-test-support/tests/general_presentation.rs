@@ -289,6 +289,7 @@ fn renders_with(input: &[u8], base: &DecodeOptions, model: ColorModel, expected:
             for error in [
                 decode(input, &options).unwrap_err(),
                 decode_shape(input, &options).unwrap_err(),
+                decode_rendered_description(input, &options).unwrap_err(),
             ] {
                 assert!(matches!(
                     error,
@@ -321,9 +322,20 @@ fn renders_with(input: &[u8], base: &DecodeOptions, model: ColorModel, expected:
                 DecodeMode::Rendered
             )
         );
+        let description = decode_rendered_description(input, &options).unwrap();
+        assert_eq!(description.channels, image.component_info);
+        assert!(
+            description
+                .channels
+                .iter()
+                .all(|c| c.source_component.is_none())
+        );
         if layout == ComponentLayout::Interleaved {
             let image = decode(input, &options).unwrap();
+            assert_eq!(description.image, image.info);
             assert_eq!(image.data, ImageData::Interleaved(interleave(expected)));
+        } else {
+            assert_eq!(description.image, image.info);
         }
     }
     caller(input, base, model, expected);
@@ -746,6 +758,7 @@ fn rendered_output_limits_count_every_channel() {
     for error in [
         decode(&input, &limited(samples - 1)).unwrap_err(),
         decode_shape(&input, &limited(samples - 1)).unwrap_err(),
+        decode_rendered_description(&input, &limited(samples - 1)).unwrap_err(),
     ] {
         assert!(matches!(error, J2kError::LimitExceeded { requested, .. } if requested == samples));
     }
@@ -769,6 +782,9 @@ fn palette_indices_outside_the_table_fail_closed() {
             cmap(&[(0, Some(0))]),
         ],
     );
+    // Planning succeeds because it does not look up any sample.
+    let description = decode_rendered_description(&input, &DecodeOptions::default()).unwrap();
+    assert_eq!(description.channels.len(), 1);
     refused(&input, UnsupportedFeature::ContainerBox);
     let mut buffer = vec![0x6d; (W * H) as usize];
     let info = ImageInfo::new(

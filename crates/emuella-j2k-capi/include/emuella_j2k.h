@@ -158,8 +158,14 @@
  */
 #define EMUELLA_J2K_COLOR_MODEL_CMYK 6
 
+/**
+ * One greyscale channel.
+ */
 #define EMUELLA_J2K_COLOR_MODEL_GRAYSCALE 1
 
+/**
+ * Red, green and blue.
+ */
 #define EMUELLA_J2K_COLOR_MODEL_RGB 2
 
 /**
@@ -172,8 +178,14 @@
  */
 #define EMUELLA_J2K_COLOR_MODEL_RGBA_PREMULTIPLIED 4
 
+/**
+ * No colour interpretation inferred.
+ */
 #define EMUELLA_J2K_COLOR_MODEL_UNKNOWN 0
 
+/**
+ * Luma and two chroma channels.
+ */
 #define EMUELLA_J2K_COLOR_MODEL_YCBCR 5
 
 /**
@@ -260,18 +272,39 @@
 
 #define EMUELLA_J2K_ENDIAN_NONE 0
 
+/**
+ * Colour interpretation or conversion.
+ */
 #define EMUELLA_J2K_FEATURE_COLOR_MODEL 8
 
+/**
+ * Component selection or storage layout.
+ */
 #define EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT 9
 
+/**
+ * Container box or presentation structure.
+ */
 #define EMUELLA_J2K_FEATURE_CONTAINER_BOX 3
 
+/**
+ * Entropy coding mode.
+ */
 #define EMUELLA_J2K_FEATURE_ENTROPY_CODER 7
 
+/**
+ * Incremental input operation.
+ */
 #define EMUELLA_J2K_FEATURE_INCREMENTAL_INPUT 11
 
+/**
+ * Input file or codestream family or profile.
+ */
 #define EMUELLA_J2K_FEATURE_INPUT_FORMAT 1
 
+/**
+ * Codestream marker or marker segment.
+ */
 #define EMUELLA_J2K_FEATURE_MARKER_SEGMENT 4
 
 /**
@@ -285,12 +318,24 @@
  */
 #define EMUELLA_J2K_FEATURE_OTHER 255
 
+/**
+ * Requested encoded output format.
+ */
 #define EMUELLA_J2K_FEATURE_OUTPUT_FORMAT 2
 
+/**
+ * Region, tile or reduced-resolution request.
+ */
 #define EMUELLA_J2K_FEATURE_PARTIAL_DECODE_MODE 10
 
+/**
+ * Packet progression order.
+ */
 #define EMUELLA_J2K_FEATURE_PROGRESSION_ORDER 5
 
+/**
+ * Wavelet transform or decomposition.
+ */
 #define EMUELLA_J2K_FEATURE_WAVELET_TRANSFORM 6
 
 /**
@@ -988,7 +1033,8 @@
 #define EMUELLA_J2K_SPLIT_VERTICAL 3
 
 /**
- * Inspection admits rendering of the whole file.
+ * Inspection reports support. Check rendered shape for presentation of
+ * the whole file, particularly when several codestreams are present.
  */
 #define EMUELLA_J2K_SUPPORT_SUPPORTED 0
 
@@ -1227,6 +1273,24 @@ typedef struct EmuellaJ2kSourceIndexOptionsV0 {
   uint32_t max_markers;
   uint32_t max_tile_parts;
 } EmuellaJ2kSourceIndexOptionsV0;
+
+/**
+ * The File Type box of a JP2 or JPH file. A brand is exactly four bytes,
+ * including any spaces or zero bytes. The decoder's format is reported
+ * separately by `emuella_j2k_container_decoder_info`.
+ */
+typedef struct EmuellaJ2kContainerFileTypeV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Number of four-byte entries for
+   * `emuella_j2k_container_decoder_copy_compatible_brands`.
+   */
+  size_t compatible_brand_count;
+  uint8_t brand[4];
+  uint8_t reserved_bytes[4];
+} EmuellaJ2kContainerFileTypeV0;
 
 /**
  * One grid resolution of a JP2 or JPH Resolution box, as stored: vertical and
@@ -2373,7 +2437,8 @@ typedef struct EmuellaJ2kGeneralDecodeRequestV0 {
    * Zero keeps the facade's default thread budget, one thread unless the
    * library is built with the facade's `parallel` feature, which makes it
    * rayon's current pool size; otherwise the most threads one decode may
-   * use, counting the calling thread. Output does not change.
+   * use, counting the calling thread. The facade caps this budget at 64.
+   * Output does not change.
    */
   uint32_t max_threads;
   uint32_t reserved_word;
@@ -2385,12 +2450,37 @@ typedef struct EmuellaJ2kGeneralDecodeRequestV0 {
 } EmuellaJ2kGeneralDecodeRequestV0;
 
 /**
- * Native raw-component geometry and sample representation.
+ * Execution counters for one successful general decode, including dependencies.
+ * A zero is a measured count. General decodes have no caller workspace,
+ * preparation count or C output allocation observations.
+ */
+typedef struct EmuellaJ2kGeneralDecodeWorkV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  uint64_t code_blocks_decoded;
+  uint64_t tier1_coefficients;
+  uint64_t dwt_samples;
+  uint64_t synthesis_coefficients_loaded;
+  uint64_t synthesis_horizontal_values;
+  uint64_t synthesis_vertical_values;
+  uint64_t synthesis_lifting_updates;
+  uint64_t synthesis_output_samples;
+  uint64_t windowed_synthesis_component_tiles;
+  uint64_t full_synthesis_component_tiles;
+} EmuellaJ2kGeneralDecodeWorkV0;
+
+/**
+ * Geometry and sample representation of a native component or rendered channel.
  */
 typedef struct EmuellaJ2kComponentInfoV0 {
   size_t struct_size;
   uint32_t abi_version;
   uint32_t reserved;
+  /**
+   * Native source index for raw and general decodes. Rendered channels
+   * use `EMUELLA_J2K_SOURCE_COMPONENT_NONE`.
+   */
   uint16_t source_component;
   uint8_t bits_per_sample;
   uint8_t is_signed;
@@ -2470,7 +2560,9 @@ typedef struct EmuellaJ2kDecodeWorkV0 {
 } EmuellaJ2kDecodeWorkV0;
 
 /**
- * Reference-image properties or decoded image properties.
+ * Reference-image properties or decoded image properties. The sample
+ * fields are image-level. For mixed precision, signedness or subsampling,
+ * use each `EmuellaJ2kComponentInfoV0` for the plane's format and geometry.
  */
 typedef struct EmuellaJ2kImageInfoV0 {
   size_t struct_size;
@@ -4282,6 +4374,23 @@ EmuellaJ2kStatus emuella_j2k_container_decode_with(const struct EmuellaJ2kContai
                                                    struct EmuellaJ2kError **error_output);
 
 /**
+ * Copy all compatible brands in file order, including duplicates, four bytes
+ * per entry with no terminators. A capacity below four times
+ * `compatible_brand_count` returns `INVALID_ARGUMENT` without writing anything.
+ * Bytes beyond the list are untouched. This call makes no source reads.
+ *
+ * # Safety
+ * `decoder` must be null or an exact live container decoder kept alive for the
+ * call. Supply `capacity` writable bytes at `destination` (null is allowed
+ * for an empty list) and, if non-null, one error pointer at `error_output`.
+ * Both outputs must be exclusive and disjoint from each other and the handle.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decoder_copy_compatible_brands(const struct EmuellaJ2kContainerDecoder *decoder,
+                                                                      uint8_t *destination,
+                                                                      size_t capacity,
+                                                                      struct EmuellaJ2kError **error_output);
+
+/**
  * Open a container decoder over a JP2 or JPH file.
  *
  * Opening reads the whole source once, in one positioned read, into
@@ -4345,9 +4454,8 @@ EmuellaJ2kStatus emuella_j2k_container_decoder_create_positioned(const struct Em
  * Describe the image and components that `emuella_j2k_container_decode`
  * returns for a component-mode `request`, without decoding samples, through
  * the facade's `decode_partial_info` and `decode_partial_component_info`.
- * Rendered channels are described only by the decoded image, so a rendered
- * request fails: with the facade's refusal of the request when it has one,
- * otherwise `UNSUPPORTED` with `EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT`.
+ * A rendered request retains its previous refusal. Use
+ * `emuella_j2k_container_decoder_describe_rendered` for rendered channels.
  *
  * # Safety
  * `decoder` must be null or an exact live container decoder from this
@@ -4370,6 +4478,30 @@ EmuellaJ2kStatus emuella_j2k_container_decoder_describe(const struct EmuellaJ2kC
                                                         struct EmuellaJ2kError **error_output);
 
 /**
+ * Describe a whole or partial rendered request without reading the source
+ * or reconstructing samples. Use the request and optional `icc` of
+ * `emuella_j2k_container_decode_with`. Component mode is `INVALID_ARGUMENT`.
+ * Packet or palette-index damage can still prevent decoding.
+ *
+ * Read the image geometry and colour model with
+ * `emuella_j2k_inspection_image_info` and `emuella_j2k_inspection_color_model`.
+ * Use `emuella_j2k_inspection_component_info` in output order for each channel's
+ * geometry and sample format. Each has `EMUELLA_J2K_SOURCE_COMPONENT_NONE`.
+ * Destroy a successful result with `emuella_j2k_inspection_destroy`.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_container_decoder_describe` apply. A
+ * non-null `icc` must provide a readable, initialised size/version prefix and,
+ * when it advertises the full size, the complete initialised structure, for
+ * this call and disjoint from writable outputs.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decoder_describe_rendered(const struct EmuellaJ2kContainerDecoder *decoder,
+                                                                 const struct EmuellaJ2kContainerDecodeRequestV0 *request,
+                                                                 const struct EmuellaJ2kIccOptionsV0 *icc,
+                                                                 struct EmuellaJ2kInspection **output,
+                                                                 struct EmuellaJ2kError **error_output);
+
+/**
  * Destroy a container decoder after all calls using it have quiesced.
  *
  * # Safety
@@ -4379,6 +4511,21 @@ EmuellaJ2kStatus emuella_j2k_container_decoder_describe(const struct EmuellaJ2kC
  * not be used again or destroyed concurrently.
  */
 void emuella_j2k_container_decoder_destroy(struct EmuellaJ2kContainerDecoder *decoder);
+
+/**
+ * Report the brand and compatible brand count without reading the source.
+ * A JPX file listing JP2 compatibility opens here as JP2. With several
+ * contiguous codestreams, only the first is available, as native components.
+ * For layers, frames and JPX departures use `emuella_j2k_jpx_file_create_positioned`.
+ *
+ * # Safety
+ * `decoder` must be null or an exact live container decoder kept alive for the
+ * call. Supply exclusive writable storage for one `output` and, if non-null,
+ * one error pointer at `error_output`, disjoint from each other and the handle.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decoder_file_type(const struct EmuellaJ2kContainerDecoder *decoder,
+                                                         struct EmuellaJ2kContainerFileTypeV0 *output,
+                                                         struct EmuellaJ2kError **error_output);
 
 /**
  * Copy the container properties that inspection reported: the format,
@@ -5132,7 +5279,8 @@ EmuellaJ2kStatus emuella_j2k_file_metadata_read(const struct EmuellaJ2kSourceV0 
  * descriptor and copy operations. Samples wider than eight bits occupy their
  * precision rounded up to whole bytes, in the byte order each component
  * descriptor reports. The image carries no work observations, so
- * `emuella_j2k_image_decode_work` returns `UNSUPPORTED`. Failure clears
+ * `emuella_j2k_image_decode_work` returns `UNSUPPORTED`. To obtain execution
+ * counters use `emuella_j2k_general_decode_with_work` instead. Failure clears
  * `output` to null and publishes no partial image. The decoder holds no
  * mutable request state, and concurrent calls on one decoder are permitted.
  *
@@ -5176,6 +5324,27 @@ EmuellaJ2kStatus emuella_j2k_general_decode_cancellable(const struct EmuellaJ2kG
                                                         const struct EmuellaJ2kCancel *cancel,
                                                         struct EmuellaJ2kImage **output,
                                                         struct EmuellaJ2kError **error_output);
+
+/**
+ * Decode as `emuella_j2k_general_decode_cancellable` does and optionally
+ * return the facade's work counters in `work_output`. A null `cancel` disables
+ * cancellation. A null `work_output` omits the report. Failure, including
+ * cancellation, clears `output` to null and leaves the counters untouched.
+ * The report belongs to the caller. The image carries no regional workspace
+ * observations, so `emuella_j2k_image_decode_work` still returns `UNSUPPORTED`.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_general_decode_cancellable` apply.
+ * A non-null `work_output` must be aligned, exclusively writable for one
+ * structure and disjoint from every other input, output, handle and callback
+ * buffer for the call.
+ */
+EmuellaJ2kStatus emuella_j2k_general_decode_with_work(const struct EmuellaJ2kGeneralDecoder *decoder,
+                                                      const struct EmuellaJ2kGeneralDecodeRequestV0 *request,
+                                                      const struct EmuellaJ2kCancel *cancel,
+                                                      struct EmuellaJ2kImage **output,
+                                                      struct EmuellaJ2kGeneralDecodeWorkV0 *work_output,
+                                                      struct EmuellaJ2kError **error_output);
 
 /**
  * Open a general decoder over a raw Part 1 or HTJ2K codestream.
@@ -5349,8 +5518,9 @@ EmuellaJ2kStatus emuella_j2k_image_copy_component(const struct EmuellaJ2kImage *
                                                   struct EmuellaJ2kError **error_output);
 
 /**
- * Copy opt-in work observations; return UNSUPPORTED without modifying output
- * when collection was disabled for this image.
+ * Copy opt-in regional work observations. Return `UNSUPPORTED` without
+ * modifying output for images without them. For a general decode, use
+ * `emuella_j2k_general_decode_with_work` at decode time.
  *
  * # Safety
  * `image` must be null or an exact live image handle from this library,
@@ -5401,6 +5571,20 @@ void emuella_j2k_image_destroy(struct EmuellaJ2kImage *image);
 EmuellaJ2kStatus emuella_j2k_image_info(const struct EmuellaJ2kImage *image,
                                         struct EmuellaJ2kImageInfoV0 *output,
                                         struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy the inspection's colour model as an `EMUELLA_J2K_COLOR_MODEL_*`
+ * value. Rendered RGB channels are red, green and blue, in that order.
+ * Both RGBA models add opacity last. In `RGBA_PREMULTIPLIED` the colour
+ * channels already include the opacity factor.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_inspection_image_info` apply, with
+ * writable storage for one byte at `output`.
+ */
+EmuellaJ2kStatus emuella_j2k_inspection_color_model(const struct EmuellaJ2kInspection *inspection,
+                                                    uint8_t *output,
+                                                    struct EmuellaJ2kError **error_output);
 
 /**
  * Copy one inspected component descriptor into caller-owned storage.

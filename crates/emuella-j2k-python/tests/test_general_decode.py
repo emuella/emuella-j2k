@@ -6,6 +6,7 @@ inputs, a `manifest.json` of the facade's inspection, descriptions and
 refusals, and `.planes` files of the facade's packed planes.
 """
 
+import io
 import json
 import os
 import pathlib
@@ -99,6 +100,7 @@ class FacadeParity(unittest.TestCase):
         exception = getattr(emuella_j2k, expected["exception"])
         with self.assertRaises(exception) as raised:
             call()
+        self.assertIs(type(raised.exception), exception)
         if expected["feature"] is not None:
             self.assertEqual(raised.exception.feature, expected["feature"])
 
@@ -169,6 +171,48 @@ class FacadeParity(unittest.TestCase):
                     else:
                         self.assertEqual(decoder.describe(**kwargs), expected)
 
+    def test_rendered_descriptions(self):
+        for fixture in self.manifest["fixtures"]:
+            data = (self.root / fixture["file"]).read_bytes()
+            decoders = [(emuella_j2k.Decoder(data), None)]
+            if fixture["info"]["container"] is not None:
+                decoders.append((emuella_j2k.SourceFileDecoder(io.BytesIO(data)), "source"))
+            for index, case in enumerate(fixture["cases"]):
+                kwargs = request_kwargs(case["request"])
+                if kwargs.pop("mode") != "rendered":
+                    continue
+                for decoder, key in decoders:
+                    with self.subTest(fixture=fixture["name"], case=index, source=key):
+                        answers = case[key] if key else case
+                        expected = answers["describe_rendered"]
+                        decoded = answers["decode"]
+                        if "error" in expected:
+                            self.assert_refusal(
+                                expected["error"], lambda: decoder.describe_rendered(**kwargs)
+                            )
+                            self.assertEqual(expected, decoded)
+                            continue
+                        described = decoder.describe_rendered(**kwargs)
+                        self.assertEqual(described, expected)
+                        self.assertEqual(
+                            described,
+                            {name: decoded[name] for name in ("width", "height", "color_model", "components")},
+                        )
+                        for channel in described["components"]:
+                            self.assertIsNone(channel["source_component"])
+
+    def test_mixed_opacity_and_premultiplication(self):
+        for name, model in (("alpha", "rgba"), ("premultiplied", "rgba_premultiplied")):
+            data = (self.root / f"container-{name}.jp2").read_bytes()
+            for decoder in (emuella_j2k.Decoder(data), emuella_j2k.SourceFileDecoder(io.BytesIO(data))):
+                with self.subTest(model=model, decoder=type(decoder).__name__):
+                    plan = decoder.describe_rendered()
+                    self.assertEqual(plan["color_model"], model)
+                    channels = plan["components"]
+                    self.assertEqual([c["precision"] for c in channels], [8, 8, 8, 12])
+                    self.assertEqual([c["dtype"] for c in channels], ["uint8"] * 3 + ["uint16"])
+                    self.assertEqual(channels, decoder.decode(mode="rendered").components)
+
     def test_decode_refusals(self):
         for fixture in self.manifest["fixtures"]:
             decoder = self.decoder(fixture)
@@ -209,6 +253,44 @@ class FacadeParity(unittest.TestCase):
                     compared += 1
         self.assertGreater(compared, 0)
 
+    def test_signed_and_byte_swapped_arrays(self):
+        for dtype, precision, values in (
+            ("i1", 8, [-128, -1, 0, 1, 27, 127]),
+            ("<i2", 16, [-32768, -511, 0, 1, 259, 32767]),
+            (">i2", 16, [-32768, -511, 0, 1, 259, 32767]),
+            (">u2", 16, [0, 0xFEDC, 0x0123, 243, 304, 65535]),
+            ("i4", 24, [-8388608, -511, 0, 1, 259, 8388607]),
+        ):
+            samples = numpy.array(values, dtype=dtype).reshape(2, 3)
+            data = emuella_j2k.Encoder().encode(samples, precision=precision)
+            for decoder in (emuella_j2k.Decoder(data), emuella_j2k.SourceDecoder(io.BytesIO(data))):
+                with self.subTest(dtype=dtype, decoder=type(decoder).__name__):
+                    desc = decoder.describe()["components"][0]
+                    self.assertEqual(desc["precision"], precision)
+                    self.assertEqual(desc["signed"], samples.dtype.kind == "i")
+                    self.assertEqual(desc["dtype"], samples.dtype.name)
+                    plane = decoder.decode().planes[0]
+                    self.assertEqual(plane.dtype, samples.dtype.newbyteorder("="))
+                    self.assertEqual(plane.shape, (2, 3))
+                    self.assertTrue(plane.flags.c_contiguous)
+                    numpy.testing.assert_array_equal(plane, samples)
+
+    def test_plane_survives_image_and_decoder_and_owns_its_samples(self):
+        data = (self.root / "container-alpha.jp2").read_bytes()
+        for opener in (emuella_j2k.Decoder, emuella_j2k.SourceFileDecoder):
+            with self.subTest(decoder=opener.__name__):
+                decoder = opener(data if opener is emuella_j2k.Decoder else io.BytesIO(data))
+                image = decoder.decode(mode="rendered")
+                alpha = image.planes[-1]
+                self.assertFalse(numpy.shares_memory(alpha, image.planes[0]))
+                saved = alpha.copy()
+                alpha[0, 0] ^= 1
+                fresh = decoder.decode(mode="rendered").planes[-1]
+                self.assertFalse(numpy.shares_memory(alpha, fresh))
+                del image, decoder
+                numpy.testing.assert_array_equal(fresh, saved)
+                self.assertNotEqual(alpha[0, 0], saved[0, 0])
+
     def test_concurrent_decodes_share_one_decoder(self):
         fixture = self.manifest["fixtures"][0]
         case = next(case for case in fixture["cases"] if "error" not in case["decode"])
@@ -243,6 +325,32 @@ class Refusals(unittest.TestCase):
         for name in EXCEPTIONS:
             with self.subTest(exception=name):
                 self.assertTrue(issubclass(getattr(emuella_j2k, name), emuella_j2k.J2kError))
+
+    def test_unsupported_feature_is_per_exception(self):
+        self.assertIsNone(emuella_j2k.UnsupportedError.feature)
+        own = emuella_j2k.UnsupportedError("not supported")
+        self.assertIsNone(own.feature)
+        with self.assertRaises(emuella_j2k.UnsupportedError) as raised:
+            emuella_j2k.Decoder(self.jp2).describe(mode="rendered")
+        self.assertEqual(raised.exception.feature, "component_layout")
+        self.assertIsNone(own.feature)
+        self.assertIsNone(emuella_j2k.UnsupportedError().feature)
+        self.assertFalse(hasattr(emuella_j2k.J2kError, "feature"))
+
+    def test_integers_outside_the_binding_types(self):
+        for decoder in (
+            emuella_j2k.Decoder(self.jp2),
+            emuella_j2k.SourceDecoder(io.BytesIO(self.codestream)),
+            emuella_j2k.SourceFileDecoder(io.BytesIO(self.jp2)),
+        ):
+            for kwargs in ({"region": (-1, 0, 1, 1)}, {"reduce": 300}, {"max_output_samples": 1 << 64}):
+                with self.subTest(decoder=type(decoder).__name__, arguments=kwargs):
+                    for call in (decoder.decode, decoder.describe):
+                        with self.assertRaises(OverflowError):
+                            call(**kwargs)
+                    if not isinstance(decoder, emuella_j2k.SourceDecoder):
+                        with self.assertRaises(OverflowError):
+                            decoder.describe_rendered(**kwargs)
 
     def test_empty_input(self):
         with self.assertRaises(emuella_j2k.InvalidInputError):

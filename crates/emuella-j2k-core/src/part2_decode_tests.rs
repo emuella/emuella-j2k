@@ -466,6 +466,50 @@ fn rendered_parts_are_parts_of_the_rendered_image() {
     }
 }
 
+/// Raw Part 2 keeps absolute component-grid origins, including after
+/// reduction. Part 1 presentation instead reports image-relative positions.
+#[test]
+fn rendered_descriptions_keep_each_grid_origin() {
+    let mut spec = SyntheticSpec::new(WIDTH, HEIGHT);
+    spec.image_origin = (4, 3);
+    let samples = synthetic_component(12, true, WIDTH, HEIGHT, 61);
+    let raw = encode(&spec, &[samples]);
+    let part2 = with_dc_offsets(&raw, &[dco(Offsets::I16(&[10]))], &[]);
+    for (input, origin, reduced) in [(&raw, (0, 0), (1, 1)), (&part2, (4, 3), (3, 3))] {
+        let full = DecodeOptions::default();
+        let part = PartialDecodeOptions::default()
+            .with_region(Some(Region {
+                x: 1,
+                y: 2,
+                width: 9,
+                height: 4,
+            }))
+            .with_resolution(ResolutionLevel::Reduced { discard_levels: 1 });
+        for (description, result, expected) in [
+            (
+                decode_rendered_description(input, &full),
+                decode(input, &full),
+                origin,
+            ),
+            (
+                decode_rendered_partial_description(input, &part),
+                decode_rendered_partial(input, &part),
+                reduced,
+            ),
+        ] {
+            let description = description.unwrap();
+            let image = result.unwrap();
+            assert_eq!(description.image, image.info);
+            assert_eq!(description.channels, image.component_info);
+            let channel = &description.channels[0];
+            assert_eq!(channel.source_component, None);
+            assert_eq!((channel.x_origin, channel.y_origin), expected);
+            assert_eq!(channel.sample_format.bits_per_sample, 12);
+            assert!(channel.sample_format.signed);
+        }
+    }
+}
+
 /// What a raw codestream of Part 1 refuses of a rendered part, one of Part 2
 /// refuses as well.
 #[test]
@@ -475,6 +519,7 @@ fn rendered_parts_have_the_refusals_of_other_raw_codestreams() {
         for refused in [
             refusal(decode_rendered_partial(input, options)),
             refusal(decode_rendered_partial_info(input, options)),
+            refusal(decode_rendered_partial_description(input, options)),
         ] {
             assert!(refused.contains(detail), "{refused}");
         }

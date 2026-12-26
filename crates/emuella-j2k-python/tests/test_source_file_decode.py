@@ -56,6 +56,42 @@ class FacadeParity(source.FacadeParity):
         formats = {fixture["info"]["format"] for fixture, *_ in self.cases}
         self.assertEqual(formats, {"jp2", "jph"})
 
+    def test_off_grid_sycc_crops(self):
+        fixture = next(f for f in self.manifest["fixtures"] if f["name"] == "container-sycc")
+        data = (self.root / fixture["file"]).read_bytes()
+        file = source.File(data)
+        for decoder in (emuella_j2k.Decoder(data), self.opener(file)):
+            for reduce, width, height, y in ((0, 9, 4, 2), (1, 4, 2, 1)):
+                with self.subTest(decoder=type(decoder).__name__, reduce=reduce):
+                    options = {"region": (1, 2, 9, 4), "reduce": reduce}
+                    file.reads.clear()
+                    for request in ({}, options):
+                        with self.assertRaises(emuella_j2k.ResourceLimitError):
+                            decoder.describe_rendered(max_output_samples=1, **request)
+                    decoder.describe_rendered()
+                    plan = decoder.describe_rendered(**options)
+                    self.assertEqual(file.reads, [])
+                    self.assertEqual((plan["width"], plan["height"]), (width, height))
+                    self.assertEqual(plan["color_model"], "rgb")
+                    self.assertEqual(len(plan["components"]), 3)
+                    for channel in plan["components"]:
+                        self.assertEqual((channel["x_origin"], channel["y_origin"]), (1, y))
+                        self.assertEqual((channel["precision"], channel["signed"]), (8, False))
+                    image = decoder.decode(mode="rendered", **options)
+                    self.assertEqual(plan["components"], image.components)
+                    expected = next(
+                        case["decode"] for case in fixture["cases"]
+                        if case["request"]["mode"] == "rendered"
+                        and case["request"]["region"] == list(options["region"])
+                        and case["request"]["reduce"] == reduce
+                    )
+                    self.assertEqual(
+                        [plane.tolist() for plane in image.planes],
+                        general.expected_planes(self.root, expected),
+                    )
+                    if isinstance(decoder, self.opener):
+                        self.assertTrue(file.reads)
+
     def test_opened_files(self):
         for fixture in filter(self.opens, self.manifest["fixtures"]):
             for kind, opened in self.sources(fixture):
@@ -177,6 +213,10 @@ class Refusals(unittest.TestCase):
                 with self.assertRaises(emuella_j2k.CancelledError):
                     decoder.decode(mode=mode, cancel=flag, max_threads=1)
                 self.assertLess(len(file.reads), 16)
+                self.assertTrue(flag.cancelled)
+                file.action = None
+                retry = decoder.decode(mode=mode, cancel=emuella_j2k.CancelFlag())
+                numpy.testing.assert_array_equal(retry.planes[0], numpy.asarray(source.IMAGE))
 
     def test_files_that_are_not_opened(self):
         open_file = emuella_j2k.SourceFileDecoder

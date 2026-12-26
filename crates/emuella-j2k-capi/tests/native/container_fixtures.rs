@@ -36,7 +36,7 @@ const RENDERED_IMAGE: ContainerCase = ContainerCase {
     max_threads: 0,
 };
 
-pub const CONTAINER_CASES: [ContainerCase; 7] = [
+pub const CONTAINER_CASES: [ContainerCase; 8] = [
     RENDERED_IMAGE,
     ContainerCase {
         max_threads: 4,
@@ -66,6 +66,11 @@ pub const CONTAINER_CASES: [ContainerCase; 7] = [
     },
     ContainerCase {
         max_quality_layers: 1,
+        ..RENDERED_IMAGE
+    },
+    ContainerCase {
+        region: Some((1, 2, 9, 4)),
+        discard_levels: 1,
         ..RENDERED_IMAGE
     },
 ];
@@ -317,6 +322,26 @@ fn container_res() -> Vec<u8> {
     container_box(b"res ", &res)
 }
 
+/// The (1, 2) crop starts at reference point (5, 5), or (3, 3) after one
+/// reduction. Both fall between chroma samples on the 4:2:0 grid.
+fn subsampled_sycc() -> Vec<u8> {
+    use emuella_j2k_codestream::general_part1_fixture::{encode, synthetic_component};
+    let mut spec = container_spec(false);
+    spec.image_origin = (4, 3);
+    spec.sampling = vec![(1, 1), (2, 2), (2, 2)];
+    let ycc = [0, 1, 2].map(|index| {
+        let (width, height) = spec.component_dimensions(index);
+        synthetic_component(8, false, width, height, 81 + index as u32)
+    });
+    container_file(
+        b"jp2 ",
+        &encode(&spec, &ycc),
+        &[(8, false); 3],
+        &enumerated_colr(18),
+        &[],
+    )
+}
+
 pub fn container_fixtures() -> Vec<ContainerFixture> {
     use emuella_j2k::ColorModel;
     const SRGB: u32 = 16;
@@ -429,6 +454,12 @@ pub fn container_fixtures() -> Vec<ContainerFixture> {
                 &code_points_colr([9, 14, 9], false),
                 &[],
             ),
+            rendered: Some(ColorModel::Rgb),
+        },
+        ContainerFixture {
+            name: "container-sycc",
+            extension: "jp2",
+            bytes: subsampled_sycc(),
             rendered: Some(ColorModel::Rgb),
         },
     ]

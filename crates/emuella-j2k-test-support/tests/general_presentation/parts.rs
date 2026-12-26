@@ -179,6 +179,9 @@ fn other_readings(input: &[u8], request: &PartialDecodeOptions) -> Vec<Result<Im
         readings.push(source.and_then(|source| {
             let image = source.decode_rendered_partial(request)?;
             assert_eq!(source.rendered_partial_info(request)?, image.info);
+            let output = source.rendered_partial_description(request)?;
+            assert_eq!(output.image, image.info);
+            assert_eq!(output.channels, image.component_info);
             Ok(image)
         }));
     }
@@ -220,6 +223,9 @@ fn gives(input: &[u8], request: &PartialDecodeOptions, expected: &Result<Image>)
         decode_rendered_partial_info(input, request).unwrap(),
         expected.info
     );
+    let description = decode_rendered_partial_description(input, request).unwrap();
+    assert_eq!(description.image, expected.info);
+    assert_eq!(description.channels, expected.component_info);
     let ImageData::Planes(planes) = &expected.data else {
         return;
     };
@@ -457,6 +463,17 @@ fn a_tile_is_its_part_of_the_rendered_image() {
 fn refuses(input: &[u8], request: &PartialDecodeOptions, error: fn(&J2kError) -> bool) {
     let owned = decode_rendered_partial(input, request).unwrap_err();
     assert!(error(&owned), "{request:?}: {owned:?}");
+    assert_eq!(
+        decode_rendered_partial_description(input, request).unwrap_err(),
+        owned
+    );
+    if codestream_start(input) != 0 {
+        let source = SourceFileDecoder::open(SliceSource::new(input)).unwrap();
+        assert_eq!(
+            source.rendered_partial_description(request).unwrap_err(),
+            source.decode_rendered_partial(request).unwrap_err()
+        );
+    }
     for other in other_readings(input, request) {
         let other = other.unwrap_err();
         assert!(error(&other), "{request:?}: {other:?}");
@@ -640,8 +657,10 @@ fn a_palette_index_outside_the_table_is_refused_in_the_parts_that_show_it() {
     );
     let all = PartialDecodeOptions::default();
     for shows in [region(6, 2, 1, 1), region(0, 0, W, H), region(4, 0, 3, 3)] {
+        let request = all.clone().with_region(Some(shows));
+        decode_rendered_partial_description(&input, &request).unwrap();
         assert!(matches!(
-            decode_rendered_partial(&input, &all.clone().with_region(Some(shows))),
+            decode_rendered_partial(&input, &request),
             Err(J2kError::Unsupported {
                 feature: UnsupportedFeature::ContainerBox,
                 ..

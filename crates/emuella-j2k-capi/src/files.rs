@@ -6,8 +6,9 @@
 use super::*;
 use emuella_j2k::{
     FileMetadata, FileMetadataBox, FileMetadataLimits, FileMetadataPlace, IccRenderingIntent,
-    SourceFileDecoder, SourceFileLimits, decode_partial_with_stop,
-    decode_rendered_partial_with_stop, decode_with_stop, read_source_file_metadata,
+    SourceFileDecoder, SourceFileLimits, decode_partial_with_stop, decode_rendered_description,
+    decode_rendered_partial_description, decode_rendered_partial_with_stop, decode_with_stop,
+    read_source_file_metadata,
 };
 
 /// A metadata box at the top level of a file.
@@ -156,6 +157,32 @@ impl ContainerDecoderState {
                 Err(rendered_description_refusal())
             }
         }
+    }
+
+    fn describe_rendered(&self, request: &ContainerRequest) -> Result<InspectionState, AbiFailure> {
+        let description = match (self, request) {
+            (Self::Memory { bytes, .. }, ContainerRequest::Rendered(options)) => {
+                decode_rendered_description(bytes, options)?
+            }
+            (Self::Memory { bytes, .. }, ContainerRequest::RenderedPartial(options)) => {
+                decode_rendered_partial_description(bytes, options)?
+            }
+            (Self::Positioned(file), ContainerRequest::Rendered(options)) => {
+                file.rendered_description(options)?
+            }
+            (Self::Positioned(file), ContainerRequest::RenderedPartial(options)) => {
+                file.rendered_partial_description(options)?
+            }
+            (_, ContainerRequest::Components(_)) => {
+                return Err(AbiFailure::invalid(
+                    "rendered descriptions require rendered mode",
+                ));
+            }
+        };
+        Ok(InspectionState {
+            image: description.image,
+            components: description.channels,
+        })
     }
 
     fn decode(&self, request: &ContainerRequest, stop: &AtomicBool) -> Result<Image, J2kError> {
@@ -358,6 +385,59 @@ pub unsafe extern "C" fn emuella_j2k_container_decoder_rendered_shape_with(
     };
     // SAFETY: The export contract reserves the error slot and keeps any workspace alive
     // through panic recovery. The closure upholds each individual pointer obligation.
+    unsafe { boundary(error_output, ptr::null(), operation) }
+}
+
+#[unsafe(no_mangle)]
+/// Describe a whole or partial rendered request without reading the source
+/// or reconstructing samples. Use the request and optional `icc` of
+/// `emuella_j2k_container_decode_with`. Component mode is `INVALID_ARGUMENT`.
+/// Packet or palette-index damage can still prevent decoding.
+///
+/// Read the image geometry and colour model with
+/// `emuella_j2k_inspection_image_info` and `emuella_j2k_inspection_color_model`.
+/// Use `emuella_j2k_inspection_component_info` in output order for each channel's
+/// geometry and sample format. Each has `EMUELLA_J2K_SOURCE_COMPONENT_NONE`.
+/// Destroy a successful result with `emuella_j2k_inspection_destroy`.
+///
+/// # Safety
+/// The obligations of `emuella_j2k_container_decoder_describe` apply. A
+/// non-null `icc` must provide a readable, initialised size/version prefix and,
+/// when it advertises the full size, the complete initialised structure, for
+/// this call and disjoint from writable outputs.
+pub unsafe extern "C" fn emuella_j2k_container_decoder_describe_rendered(
+    decoder: *const EmuellaJ2kContainerDecoder,
+    request: *const EmuellaJ2kContainerDecodeRequestV0,
+    icc: *const EmuellaJ2kIccOptionsV0,
+    output: *mut *mut EmuellaJ2kInspection,
+    error_output: *mut *mut EmuellaJ2kError,
+) -> EmuellaJ2kStatus {
+    let operation = || {
+        // SAFETY: The caller supplies exclusive, disjoint storage for the handle.
+        unsafe { checked_write(output, ptr::null_mut(), "inspection_output") }?;
+        // SAFETY: The caller keeps the matching handle live throughout this call.
+        let decoder = unsafe {
+            handle_ref::<EmuellaJ2kContainerDecoder, ContainerDecoderState>(
+                decoder,
+                "container_decoder",
+            )
+        }?;
+        // SAFETY: The caller provides readable prefixes and the complete inputs
+        // for supported sizes. A null ICC pointer selects the defaults.
+        let request = unsafe { container_request(request) }?;
+        // SAFETY: The ICC input follows the same contract as the request above.
+        let request = with_icc(request, unsafe { icc_options(icc) }?)?;
+        let inspection = Box::new(decoder.describe_rendered(&request)?);
+        // SAFETY: The validated output slot remains exclusive and disjoint.
+        unsafe {
+            checked_write(
+                output,
+                Box::into_raw(inspection).cast::<EmuellaJ2kInspection>(),
+                "inspection_output",
+            )
+        }
+    };
+    // SAFETY: The caller reserves the error slot. No workspace is involved.
     unsafe { boundary(error_output, ptr::null(), operation) }
 }
 
@@ -622,6 +702,109 @@ pub unsafe extern "C" fn emuella_j2k_file_metadata_info(
     };
     // SAFETY: The export keeps the handle live and reserves the error slot.
     unsafe { read_file_metadata_handle(metadata, error_output, read) }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+/// The File Type box of a JP2 or JPH file. A brand is exactly four bytes,
+/// including any spaces or zero bytes. The decoder's format is reported
+/// separately by `emuella_j2k_container_decoder_info`.
+pub struct EmuellaJ2kContainerFileTypeV0 {
+    pub struct_size: usize,
+    pub abi_version: u32,
+    pub reserved: u32,
+    /// Number of four-byte entries for
+    /// `emuella_j2k_container_decoder_copy_compatible_brands`.
+    pub compatible_brand_count: usize,
+    pub brand: [u8; 4],
+    pub reserved_bytes: [u8; 4],
+}
+
+/// # Safety
+/// The caller keeps the decoder live and reserves disjoint error storage.
+unsafe fn read_container_brands(
+    decoder: *const EmuellaJ2kContainerDecoder,
+    error_output: *mut *mut EmuellaJ2kError,
+    read: impl FnOnce(&emuella_j2k::ContainerInfo) -> Result<(), AbiFailure>,
+) -> EmuellaJ2kStatus {
+    let operation = || {
+        // SAFETY: The caller keeps this exact immutable handle live for the call.
+        let decoder = unsafe {
+            handle_ref::<EmuellaJ2kContainerDecoder, ContainerDecoderState>(
+                decoder,
+                "container_decoder",
+            )
+        }?;
+        let container = decoder
+            .metadata()
+            .container
+            .as_ref()
+            .ok_or_else(|| AbiFailure {
+                status: EMUELLA_J2K_STATUS_INTERNAL,
+                feature: EMUELLA_J2K_FEATURE_NONE,
+                message: "container decoder has no container metadata".into(),
+            })?;
+        read(container)
+    };
+    // SAFETY: The caller reserves the error slot. There is no workspace.
+    unsafe { boundary(error_output, ptr::null(), operation) }
+}
+
+#[unsafe(no_mangle)]
+/// Report the brand and compatible brand count without reading the source.
+/// A JPX file listing JP2 compatibility opens here as JP2. With several
+/// contiguous codestreams, only the first is available, as native components.
+/// For layers, frames and JPX departures use `emuella_j2k_jpx_file_create_positioned`.
+///
+/// # Safety
+/// `decoder` must be null or an exact live container decoder kept alive for the
+/// call. Supply exclusive writable storage for one `output` and, if non-null,
+/// one error pointer at `error_output`, disjoint from each other and the handle.
+pub unsafe extern "C" fn emuella_j2k_container_decoder_file_type(
+    decoder: *const EmuellaJ2kContainerDecoder,
+    output: *mut EmuellaJ2kContainerFileTypeV0,
+    error_output: *mut *mut EmuellaJ2kError,
+) -> EmuellaJ2kStatus {
+    let read = |container: &emuella_j2k::ContainerInfo| {
+        let info = EmuellaJ2kContainerFileTypeV0 {
+            struct_size: size_of::<EmuellaJ2kContainerFileTypeV0>(),
+            abi_version: EMUELLA_J2K_ABI_VERSION,
+            reserved: 0,
+            compatible_brand_count: container.compatible_brand_bytes.len(),
+            brand: container.brand_bytes,
+            reserved_bytes: [0; 4],
+        };
+        // SAFETY: The caller supplies exclusive writable storage for one value.
+        unsafe { checked_write(output, info, "file_type_output") }
+    };
+    // SAFETY: The caller keeps the decoder live and reserves the error slot.
+    unsafe { read_container_brands(decoder, error_output, read) }
+}
+
+#[unsafe(no_mangle)]
+/// Copy all compatible brands in file order, including duplicates, four bytes
+/// per entry with no terminators. A capacity below four times
+/// `compatible_brand_count` returns `INVALID_ARGUMENT` without writing anything.
+/// Bytes beyond the list are untouched. This call makes no source reads.
+///
+/// # Safety
+/// `decoder` must be null or an exact live container decoder kept alive for the
+/// call. Supply `capacity` writable bytes at `destination` (null is allowed
+/// for an empty list) and, if non-null, one error pointer at `error_output`.
+/// Both outputs must be exclusive and disjoint from each other and the handle.
+pub unsafe extern "C" fn emuella_j2k_container_decoder_copy_compatible_brands(
+    decoder: *const EmuellaJ2kContainerDecoder,
+    destination: *mut u8,
+    capacity: usize,
+    error_output: *mut *mut EmuellaJ2kError,
+) -> EmuellaJ2kStatus {
+    let read = |container: &emuella_j2k::ContainerInfo| {
+        let bytes = container.compatible_brand_bytes.as_flattened();
+        // SAFETY: The caller provides exclusive storage for the stated capacity.
+        unsafe { copy_whole(destination, capacity, bytes) }
+    };
+    // SAFETY: The caller keeps the decoder live and reserves the error slot.
+    unsafe { read_container_brands(decoder, error_output, read) }
 }
 
 /// # Safety

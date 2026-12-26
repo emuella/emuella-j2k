@@ -82,11 +82,22 @@ design, and [below](#versions-of-python) for the other versions of Python.
 
 The gate also runs `sh scripts/check-wasm.sh`, which builds the
 [WebAssembly package](wasm.md#tests) and compares it with the native facade in
-Node. The TypeScript declarations are compiled only where `tsc` or Deno is
-installed. The runner image of hosted CI, `ubuntu-latest`, lists neither, so
-there the test prints `NOT CHECKED` for that part and reports it as `SKIP`. Run
+Node. The test checks selected generated signatures even without a TypeScript
+compiler. Where neither `tsc` nor Deno is available, the test prints
+`NOT CHECKED` for compilation and reports that part as `SKIP`. Run
 the script with one of them installed after a change to the declarations or the
 example.
+
+### Application compatibility
+
+The [application guide](application-api.md) links the examples and tests
+for each task. The full gate checks the
+[facade snapshot](../CONTRIBUTING.md#facade-public-api-snapshot). It tests
+the separate JPIP packages through public calls, including a window with a
+non-zero image origin and a completed HTTP discovery without dimensions.
+The no-default-features group includes `emuella-jpip`. The HTTP client
+and server require `std`. The CLI tests run the program and compare
+`info --json` with expected output, including a file named `--json`.
 
 ## Versions of Python
 

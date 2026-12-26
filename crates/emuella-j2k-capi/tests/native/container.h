@@ -4,13 +4,21 @@
  * facade's packed planes when the case decodes. CONTAINER_FIXTURES and
  * CONTAINER_CASES mirror container_fixtures.rs, in the same order. */
 
+ASSERT_LAYOUT(EmuellaJ2kContainerFileTypeV0, 32, 8);
+ASSERT_OFFSET(EmuellaJ2kContainerFileTypeV0, struct_size, 0);
+ASSERT_OFFSET(EmuellaJ2kContainerFileTypeV0, abi_version, 8);
+ASSERT_OFFSET(EmuellaJ2kContainerFileTypeV0, reserved, 12);
+ASSERT_OFFSET(EmuellaJ2kContainerFileTypeV0, compatible_brand_count, 16);
+ASSERT_OFFSET(EmuellaJ2kContainerFileTypeV0, brand, 24);
+ASSERT_OFFSET(EmuellaJ2kContainerFileTypeV0, reserved_bytes, 28);
+
 struct ContainerFixture {
   const char *name;
   const char *extension;
   uint8_t rendered_model;
 };
 
-static const struct ContainerFixture CONTAINER_FIXTURES[8] = {
+static const struct ContainerFixture CONTAINER_FIXTURES[] = {
     {"container-grey", "jp2", EMUELLA_J2K_COLOR_MODEL_GRAYSCALE},
     {"container-rgb", "jp2", EMUELLA_J2K_COLOR_MODEL_RGB},
     {"container-palette", "jp2", EMUELLA_J2K_COLOR_MODEL_RGB},
@@ -19,6 +27,7 @@ static const struct ContainerFixture CONTAINER_FIXTURES[8] = {
     {"container-jph", "jph", EMUELLA_J2K_COLOR_MODEL_RGB},
     {"container-icc", "jp2", EMUELLA_J2K_COLOR_MODEL_UNKNOWN},
     {"container-code-points", "jph", EMUELLA_J2K_COLOR_MODEL_RGB},
+    {"container-sycc", "jp2", EMUELLA_J2K_COLOR_MODEL_RGB},
 };
 
 struct ContainerCase {
@@ -32,7 +41,7 @@ struct ContainerCase {
   uint32_t max_threads;
 };
 
-static const struct ContainerCase CONTAINER_CASES[7] = {
+static const struct ContainerCase CONTAINER_CASES[] = {
     {EMUELLA_J2K_DECODE_MODE_RENDERED, EMUELLA_J2K_WINDOW_IMAGE, 0, 0, 0, 0, 0, 0, 0, EMUELLA_J2K_COMPONENT_DOMAIN_IMAGE, 0},
     {EMUELLA_J2K_DECODE_MODE_RENDERED, EMUELLA_J2K_WINDOW_IMAGE, 0, 0, 0, 0, 0, 0, 0, EMUELLA_J2K_COMPONENT_DOMAIN_IMAGE, 4},
     {EMUELLA_J2K_DECODE_MODE_COMPONENTS, EMUELLA_J2K_WINDOW_IMAGE, 0, 0, 0, 0, 0, 0, 0, EMUELLA_J2K_COMPONENT_DOMAIN_IMAGE, 0},
@@ -40,6 +49,7 @@ static const struct ContainerCase CONTAINER_CASES[7] = {
     {EMUELLA_J2K_DECODE_MODE_COMPONENTS, EMUELLA_J2K_WINDOW_IMAGE, 0, 0, 0, 0, 0, 1, 0, EMUELLA_J2K_COMPONENT_DOMAIN_CODESTREAM, 0},
     {EMUELLA_J2K_DECODE_MODE_RENDERED, EMUELLA_J2K_WINDOW_REGION, 1, 2, 9, 4, 0, 0, 0, EMUELLA_J2K_COMPONENT_DOMAIN_IMAGE, 0},
     {EMUELLA_J2K_DECODE_MODE_RENDERED, EMUELLA_J2K_WINDOW_IMAGE, 0, 0, 0, 0, 0, 0, 1, EMUELLA_J2K_COMPONENT_DOMAIN_IMAGE, 0},
+    {EMUELLA_J2K_DECODE_MODE_RENDERED, EMUELLA_J2K_WINDOW_REGION, 1, 2, 9, 4, 1, 0, 0, EMUELLA_J2K_COMPONENT_DOMAIN_IMAGE, 0},
 };
 
 static EmuellaJ2kContainerDecodeRequestV0 container_request(const struct ContainerCase *container) {
@@ -81,6 +91,21 @@ static void test_container_case(const EmuellaJ2kContainerDecoder *decoder, const
   EmuellaJ2kContainerDecodeRequestV0 request = container_request(&CONTAINER_CASES[case_index]);
   EmuellaJ2kImage *image = (EmuellaJ2kImage *)expect;
   EmuellaJ2kError *error = NULL;
+  EmuellaJ2kInspection *inspection = (EmuellaJ2kInspection *)expect;
+  int rendered = request.mode == EMUELLA_J2K_DECODE_MODE_RENDERED;
+  int crop = rendered && request.window == EMUELLA_J2K_WINDOW_REGION && strcmp(name, "container-sycc") == 0;
+  if (crop)
+    assert(expect[0] == EMUELLA_J2K_STATUS_OK && expect[2] == EMUELLA_J2K_COLOR_MODEL_RGB && expect[3] == 3);
+  EmuellaJ2kStatus described = rendered
+      ? emuella_j2k_container_decoder_describe_rendered(decoder, &request, NULL, &inspection, &error)
+      : emuella_j2k_container_decoder_describe(decoder, &request, &inspection, &error);
+  assert(described == expect[0]);
+  if (described != EMUELLA_J2K_STATUS_OK) {
+    assert(inspection == NULL && container_take_feature(error, described) == expect[1]);
+    error = NULL;
+  } else {
+    assert(error == NULL && inspection != NULL);
+  }
   EmuellaJ2kStatus status = emuella_j2k_container_decode(decoder, &request, &image, &error);
   assert(status == expect[0]);
   if (status != EMUELLA_J2K_STATUS_OK) {
@@ -97,13 +122,18 @@ static void test_container_case(const EmuellaJ2kContainerDecoder *decoder, const
   assert(emuella_j2k_image_info(image, &decoded, NULL) == EMUELLA_J2K_STATUS_OK);
   assert(decoded.component_count == expect[3]);
 
-  /* Component requests are described before decode; rendered ones are not. */
-  EmuellaJ2kInspection *inspection = (EmuellaJ2kInspection *)expect;
-  EmuellaJ2kStatus described = emuella_j2k_container_decoder_describe(decoder, &request, &inspection, &error);
-  if (request.mode == EMUELLA_J2K_DECODE_MODE_COMPONENTS) {
-    assert(described == EMUELLA_J2K_STATUS_OK && inspection != NULL);
-  } else {
-    assert(described == EMUELLA_J2K_STATUS_UNSUPPORTED && inspection == NULL);
+  uint8_t inspected_model = 0xee;
+  assert(emuella_j2k_inspection_color_model(inspection, &inspected_model, NULL) == EMUELLA_J2K_STATUS_OK);
+  assert(inspected_model == model);
+  EmuellaJ2kImageInfoV0 window;
+  assert(emuella_j2k_inspection_image_info(inspection, &window, NULL) == EMUELLA_J2K_STATUS_OK);
+  assert(window.width == decoded.width && window.height == decoded.height);
+  assert(window.component_count == decoded.component_count);
+  if (rendered) {
+    /* The component query retains its original refusal. */
+    EmuellaJ2kInspection *refused = (EmuellaJ2kInspection *)expect;
+    described = emuella_j2k_container_decoder_describe(decoder, &request, &refused, &error);
+    assert(described == EMUELLA_J2K_STATUS_UNSUPPORTED && refused == NULL);
     assert(container_take_feature(error, described) == EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT);
   }
 
@@ -114,15 +144,27 @@ static void test_container_case(const EmuellaJ2kContainerDecoder *decoder, const
   for (uint16_t index = 0; index < decoded.component_count; ++index) {
     EmuellaJ2kComponentInfoV0 component;
     assert(emuella_j2k_image_component_info_at(image, index, &component, NULL) == EMUELLA_J2K_STATUS_OK);
-    if (request.mode == EMUELLA_J2K_DECODE_MODE_RENDERED) {
+    EmuellaJ2kComponentInfoV0 inspected;
+    assert(emuella_j2k_inspection_component_info(inspection, index, &inspected, NULL) == EMUELLA_J2K_STATUS_OK);
+    assert(inspected.source_component == component.source_component);
+    assert(inspected.bits_per_sample == component.bits_per_sample && inspected.is_signed == component.is_signed);
+    assert(inspected.byte_order == component.byte_order);
+    assert(inspected.width == component.width && inspected.height == component.height);
+    assert(inspected.x_origin == component.x_origin && inspected.y_origin == component.y_origin);
+    assert(inspected.horizontal_separation == component.horizontal_separation);
+    assert(inspected.vertical_separation == component.vertical_separation);
+    if (rendered) {
       assert(component.source_component == EMUELLA_J2K_SOURCE_COMPONENT_NONE);
+      if (crop) {
+        assert(inspected.width == (request.discard_levels ? 4u : 9u));
+        assert(inspected.height == (request.discard_levels ? 2u : 4u));
+        assert(inspected.x_origin == 1 && inspected.y_origin == (request.discard_levels ? 1u : 2u));
+        assert(inspected.bits_per_sample == 8 && inspected.is_signed == 0);
+      }
+      if (model == EMUELLA_J2K_COLOR_MODEL_RGBA || model == EMUELLA_J2K_COLOR_MODEL_RGBA_PREMULTIPLIED)
+        assert(inspected.bits_per_sample == (index == 3 ? 12 : 8));
     } else {
-      EmuellaJ2kComponentInfoV0 inspected;
-      assert(emuella_j2k_inspection_component_info(inspection, index, &inspected, NULL) == EMUELLA_J2K_STATUS_OK);
-      assert(inspected.source_component == component.source_component);
       assert(component.source_component == (request.component_count != 0 ? 0 : index));
-      assert(inspected.bits_per_sample == component.bits_per_sample);
-      assert(inspected.width == component.width && inspected.height == component.height);
     }
     size_t row = (size_t)component.width * (size_t)((component.bits_per_sample + 7) / 8);
     size_t stride = row + 3;
@@ -162,6 +204,14 @@ static void test_container_fixture(const char *directory, const struct Container
   assert(emuella_j2k_container_decoder_create(&source, explicit_options ? &options : NULL,
                                               &decoder, NULL) == EMUELLA_J2K_STATUS_OK);
   assert(decoder != NULL);
+  if (strcmp(fixture->name, "container-sycc") == 0 && !explicit_options) {
+    EmuellaJ2kContainerDecoder *positioned = NULL;
+    assert(emuella_j2k_container_decoder_create_positioned(&source, NULL, NULL, &positioned, NULL) ==
+           EMUELLA_J2K_STATUS_OK);
+    test_container_case(positioned, directory, fixture->name, 5);
+    test_container_case(positioned, directory, fixture->name, 7);
+    emuella_j2k_container_decoder_destroy(positioned);
+  }
   /* The decoder keeps its own copy: the source buffer is no longer needed. */
   memset(bytes, 0, length);
   free(bytes);
@@ -172,6 +222,15 @@ static void test_container_fixture(const char *directory, const struct Container
   assert(info.format == (strcmp(fixture->extension, "jph") == 0 ? EMUELLA_J2K_FORMAT_JPH
                                                                : EMUELLA_J2K_FORMAT_JP2));
   assert(info.codestream_count == 1);
+  EmuellaJ2kContainerFileTypeV0 type;
+  assert(emuella_j2k_container_decoder_file_type(decoder, &type, NULL) == EMUELLA_J2K_STATUS_OK);
+  assert(type.struct_size == sizeof(type) && type.abi_version == EMUELLA_J2K_ABI_VERSION);
+  assert(type.reserved == 0 && type.compatible_brand_count == 1);
+  assert(memcmp(type.brand, info.format == EMUELLA_J2K_FORMAT_JPH ? "jph " : "jp2 ", 4) == 0);
+  uint8_t brand[4];
+  assert(emuella_j2k_container_decoder_copy_compatible_brands(decoder, brand, sizeof(brand), NULL) ==
+         EMUELLA_J2K_STATUS_OK);
+  assert(memcmp(brand, type.brand, sizeof(brand)) == 0);
   EmuellaJ2kRenderedShapeV0 shape;
   EmuellaJ2kError *error = NULL;
   EmuellaJ2kStatus status = emuella_j2k_container_decoder_rendered_shape(decoder, &shape, &error);
@@ -201,7 +260,7 @@ static void test_container_fixture(const char *directory, const struct Container
     assert(info.has_capture_resolution == 0 && info.has_display_resolution == 0);
   }
 
-  for (unsigned case_index = 0; case_index < 7; ++case_index)
+  for (unsigned case_index = 0; case_index < sizeof(CONTAINER_CASES) / sizeof(CONTAINER_CASES[0]); ++case_index)
     test_container_case(decoder, directory, fixture->name, case_index);
 
   EmuellaJ2kContainerDecodeRequestV0 request = container_request(&CONTAINER_CASES[2]);
@@ -211,6 +270,12 @@ static void test_container_fixture(const char *directory, const struct Container
   request = container_request(&CONTAINER_CASES[0]);
   request.component_domain = EMUELLA_J2K_COMPONENT_DOMAIN_CODESTREAM;
   assert(emuella_j2k_container_decode(decoder, &request, &image, NULL) == EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
+  request = container_request(&CONTAINER_CASES[0]);
+  request.component_count = 1;
+  assert(emuella_j2k_container_decode(decoder, &request, &image, &error) ==
+         EMUELLA_J2K_STATUS_UNSUPPORTED);
+  assert(image == NULL && container_take_feature(error, EMUELLA_J2K_STATUS_UNSUPPORTED) ==
+         EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT);
   request = container_request(&CONTAINER_CASES[2]);
   request.max_output_samples = 1;
   assert(emuella_j2k_container_decode(decoder, &request, &image, NULL) == EMUELLA_J2K_STATUS_RESOURCE_LIMIT);
@@ -257,7 +322,7 @@ static void test_container_refusals(const char *directory) {
 }
 
 static void test_container(const char *directory) {
-  for (unsigned index = 0; index < 7; ++index) {
+  for (unsigned index = 0; index < sizeof(CONTAINER_FIXTURES) / sizeof(CONTAINER_FIXTURES[0]); ++index) {
     test_container_fixture(directory, &CONTAINER_FIXTURES[index], 0);
     test_container_fixture(directory, &CONTAINER_FIXTURES[index], 1);
   }

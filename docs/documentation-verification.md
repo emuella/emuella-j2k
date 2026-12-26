@@ -48,7 +48,8 @@ with no ignored examples.
 | Lower-layer codestream/container crates | Documentation and doctest collection; currently zero authored doctests, explicitly reported |
 | README | Exactly one `rust,no_run` block compiles; external runtime input makes it compile-only |
 | Getting-started, caller-output and error guides | Exactly one `rust` block each executes project-authored facade assertions: owned round trip, discovery/padded caller output, and structured failures |
-| Six inspected Markdown surfaces | README, documentation index, getting-started, Rust API map, caller-output and error guides: deterministic local destinations, heading anchors and explicit references; same-repository `blob/main` URLs use current source |
+| Seven strictly inspected Markdown surfaces | README, documentation index, getting-started, application choices and compatibility, Rust API map, caller-output and error guides. Local destinations, heading anchors and explicit references are checked against current source, including same-repository `blob/main` URLs |
+| WebAssembly guide | The same local reference checks, allowing non-Rust example fences. Rust blocks without a consumer fail |
 | Eight inherited README package consumers | Locked Cargo source inventory and exact legal source bytes for facade/CLI/core/codestream/container/HT/tier1/transform |
 
 Explicit temporary Rustdoc consumers read every selected Markdown block, each
@@ -61,8 +62,8 @@ fences. HTML/images/wiki/shortcut links, unsupported attributes, indented code,
 malformed references, local queries and escaping the source tree fail. Shell
 and TOML fences are never executed. Remote availability is outside the check.
 This is a bounded surface validator, not a general Markdown parser.
-Verification-consumer selection is separate from routing eligibility. The three
-new API/contract guides remain full-only; adding a consumer does not make its
+Verification-consumer selection is separate from routing eligibility. The
+API and contract guides remain full-only. Adding a consumer does not make its
 path eligible. Policy and wiring changes themselves require full verification.
 
 Source inventory does not qualify `.crate` archives. Actual archive/distribution
@@ -108,7 +109,7 @@ policy/wrappers/workflow. Every update takes full verification and review.
 | Facade/core | Rendered API landing and selected field/variant contracts; owned, caller-output and structured-failure journeys | Advanced/source/workspace examples and broader API completeness review |
 | Codestream/container | Builds and explicit current zero-example counts | Parsing/metadata/regional/source/persistence examples |
 | Transform/tier1/HT/acceleration | Existing full gate and source/legal checks | Select public low-level guides and executable examples |
-| JPIP | Existing full gate | Separate protocol/request/cache integration guides |
+| JPIP | Full gate includes protocol and HTTP window examples, protocol library compilation without default features and a discovery response without dimensions | Further session and cache integration examples |
 | CLI/C API/Python | Full gate and distribution contracts | Separate consumer guides and feature/target examples |
 | Profiles/contracts/evidence | Stay full and remain linked | Maintain bounded claims through separately authorised work |
 
