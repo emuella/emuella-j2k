@@ -74,11 +74,13 @@
 //!
 //! # In-memory start
 //!
-//! A small project-authored image can be encoded and inspected without a file:
+//! Inspect a small image and check the rendered channels before decoding.
+//! For native samples, the same image has a numbered source component.
 //!
 //! ```
-//! use emuella_j2k::{encode, inspect, ColorModel, ComponentLayout, EncodeOptions,
-//!     ImageInfo, ImageView, InspectOptions, SampleFormat};
+//! use emuella_j2k::{decode, decode_component_info, decode_rendered_description,
+//!     encode, inspect, ColorModel, ComponentLayout, DecodeMode, DecodeOptions,
+//!     EncodeOptions, ImageInfo, ImageView, InspectOptions, SampleFormat};
 //! let samples = [42_u8; 64];
 //! let info = ImageInfo::new(8, 8, 1, SampleFormat::U8,
 //!     ColorModel::Grayscale, ComponentLayout::Interleaved)?;
@@ -87,6 +89,15 @@
 //! }, &EncodeOptions::default())?;
 //! let metadata = inspect(&bytes, &InspectOptions::default())?;
 //! assert_eq!(metadata.image.as_ref().map(|image| (image.width, image.height)), Some((8, 8)));
+//!
+//! let options = DecodeOptions::default();
+//! let output = decode_rendered_description(&bytes, &options)?;
+//! assert_eq!(output.image.color_model, ColorModel::Grayscale);
+//! assert_eq!(output.channels[0].source_component, None);
+//! let image = decode(&bytes, &options)?;
+//! assert_eq!(image.component_info, output.channels);
+//! let native = options.with_mode(DecodeMode::Components);
+//! assert_eq!(decode_component_info(&bytes, &native)?[0].source_component, Some(0));
 //! # Ok::<(), emuella_j2k::J2kError>(())
 //! ```
 //!

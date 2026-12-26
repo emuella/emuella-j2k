@@ -324,6 +324,21 @@ fn a_file_gives_what_it_gives_in_memory() {
                 let image = decoder.decode_rendered(&options);
 
                 let shape = decoder.rendered_shape(&options);
+                let description = decoder.rendered_description(&options);
+                assert_alike(
+                    description.clone(),
+                    decode_rendered_description(&file, &options),
+                    &context,
+                );
+                assert_eq!(
+                    description
+                        .as_ref()
+                        .map(|output| (&output.image, &output.channels)),
+                    image
+                        .as_ref()
+                        .map(|image| (&image.info, &image.component_info)),
+                    "{context}"
+                );
 
                 // The comparison is of samples, and not of refusals alone.
                 let served = name != "any profile" || any_icc_profile.is_some();
@@ -899,6 +914,8 @@ fn what_a_request_cannot_use_is_refused() {
     for error in [
         decoder.decode_rendered(&components).unwrap_err(),
         decoder.rendered_shape(&components).unwrap_err(),
+        decoder.rendered_description(&components).unwrap_err(),
+        decode_rendered_description(&file, &components).unwrap_err(),
     ] {
         assert!(matches!(
             error,
@@ -908,11 +925,45 @@ fn what_a_request_cannot_use_is_refused() {
             }
         ));
     }
+    // The whole-image API rejects a layer limit. A partial request over
+    // the same area can apply one, even without a region or reduction.
+    let layered = rendered().with_max_quality_layers(Some(1));
+    let layer_refusal = decode(&file, &layered).unwrap_err();
+    assert!(matches!(
+        layer_refusal,
+        J2kError::Unsupported {
+            feature: UnsupportedFeature::ComponentLayout,
+            ..
+        }
+    ));
+    assert_eq!(
+        decode_rendered_description(&file, &layered).unwrap_err(),
+        layer_refusal
+    );
+    assert_eq!(
+        decoder.rendered_description(&layered).unwrap_err(),
+        layer_refusal
+    );
+    let part = PartialDecodeOptions::default().with_max_quality_layers(Some(1));
+    let output = decode_rendered_partial_description(&file, &part).unwrap();
+    assert_eq!(decoder.rendered_partial_description(&part).unwrap(), output);
+    assert_eq!(
+        decoder
+            .decode_rendered_partial(&part)
+            .unwrap()
+            .component_info,
+        output.channels
+    );
+
     let mut small = rendered();
     small.limits.max_output_samples = 10;
     let ours = decoder.decode_rendered(&small);
     assert!(ours.is_err());
     assert_eq!(ours, decode(&file, &small));
+    assert_eq!(
+        decoder.rendered_description(&small).unwrap_err(),
+        ours.unwrap_err()
+    );
 
     // A raw codestream, and a file without one.
     let (at, raw) = codestream(&file);

@@ -851,6 +851,19 @@ fn survey_full(
             }
             let routed = routed.map(|(image, _)| image);
             assert_eq!(decode(input, &options), routed, "{}", place("decode"));
+            if options.mode == DecodeMode::Rendered {
+                let description = decode_rendered_description(input, &options);
+                assert_eq!(
+                    description
+                        .as_ref()
+                        .map(|output| (&output.image, &output.channels)),
+                    routed
+                        .as_ref()
+                        .map(|image| (&image.info, &image.component_info)),
+                    "{}",
+                    place("decode_rendered_description"),
+                );
+            }
             survey.note(place("decode"), outcome_difference(&routed, &general));
             let htj2k =
                 decode_htj2k_with_workspace(input, &options, &mut workspaces.1).and_then(|image| {

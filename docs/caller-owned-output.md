@@ -122,8 +122,9 @@ to the shape's reference description.
 Each plane is checked against its descriptor before any sample is written.
 `decode_component_info` returns `Unsupported` with `ComponentLayout` for
 interleaved and rendered requests, and for component requests that another
-profile serves. Each of those profiles returns planes with the dimensions and
-format that the shape reports. The classic P0.10 and P0.13 component-zero
+profile serves. Use [rendered channel discovery](jp2-presentation.md#discovering-rendered-channels)
+to check each output format. A rendered image with mixed channel formats
+requires owned planar output. The classic P0.10 and P0.13 component-zero
 admissions and the
 [high-component admission](decoding-profiles.md#high-component-native-output)
 return transformed component zero alone, so their one plane is component

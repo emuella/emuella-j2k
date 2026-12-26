@@ -708,6 +708,11 @@ fn full_decode_endpoints_agree_on_owned_baseline_inputs() {
             let shape =
                 decode_shape(&input, &options).unwrap_or_else(|error| panic!("{place}: {error:?}"));
             assert!(shape_matches(&shape, &image.info), "{place}: {shape:?}");
+            if options.mode == DecodeMode::Rendered {
+                let output = decode_rendered_description(&input, &options).unwrap();
+                assert_eq!(output.image, image.info, "{place}");
+                assert_eq!(output.channels, image.component_info, "{place}");
+            }
             if options.mode == DecodeMode::Components
                 && options.target_layout == ComponentLayout::Planar
             {

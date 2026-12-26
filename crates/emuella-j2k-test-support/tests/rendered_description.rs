@@ -50,10 +50,12 @@ fn check(description: &RenderedDescription, image: &Image) {
 
 #[test]
 fn channel_order_and_opacity_survive_full_and_regional_discovery() {
-    for file in container_fixtures()
-        .into_iter()
-        .filter(|file| matches!(file.name, "container-alpha" | "container-premultiplied"))
-    {
+    let fixtures = container_fixtures();
+    for (name, model) in [
+        ("container-alpha", ColorModel::Rgba),
+        ("container-premultiplied", ColorModel::RgbaPremultiplied),
+    ] {
+        let file = fixtures.iter().find(|file| file.name == name).unwrap();
         let decoder = open(&file.bytes);
         let full = DecodeOptions::default();
         let window = CONTAINER_CASES[5].partial_options();
@@ -64,7 +66,7 @@ fn channel_order_and_opacity_survive_full_and_regional_discovery() {
         assert_eq!(decoder.rendered_partial_description(&window).unwrap(), part);
         assert_eq!(decoder.source().reads.load(Ordering::Relaxed), reads);
         for description in [&whole, &part] {
-            assert_eq!(Some(description.image.color_model), file.rendered);
+            assert_eq!(description.image.color_model, model);
             assert_eq!(
                 description
                     .channels

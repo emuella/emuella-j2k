@@ -1231,6 +1231,25 @@ mod htj2k_native_component_grid_tests {
     }
 
     #[test]
+    fn native_ht_grids_cannot_bypass_rendered_admission() {
+        for input in [
+            fixture().0,
+            codestream::encode_htj2k_native_mct_grid_test_fixture((31, 23), (0, 0), (4, 3))
+                .unwrap(),
+        ] {
+            let options = DecodeOptions::default();
+            let metadata = inspect(&input, &InspectOptions::default()).unwrap();
+            assert!(raw_htj2k_grid_admitted(&input, &metadata).unwrap());
+            let refusal = decode(&input, &options).unwrap_err();
+            assert!(matches!(refusal, J2kError::Unsupported { .. }));
+            assert_eq!(
+                decode_rendered_description(&input, &options).unwrap_err(),
+                refusal
+            );
+        }
+    }
+
+    #[test]
     fn native_grid_public_routes_preserve_component_shapes_and_padding() {
         let (bytes, samples) = fixture();
         let options = options();
@@ -6757,7 +6776,8 @@ pub struct DecodeShape {
     pub colour_channels: u16,
     /// Actual output component/channel count to use for uniform packed sizing.
     pub output_components: u16,
-    /// Resolved packed sample precision, signedness and storage order.
+    /// The first output sample's precision, signedness and storage order.
+    /// See [`decode_rendered_description`] for each rendered channel's format.
     pub sample_format: SampleFormat,
     /// Requested output storage layout.
     pub layout: ComponentLayout,
@@ -8975,13 +8995,14 @@ fn decode_general_route(
     if let Some(image) = decode_general_part1(input, metadata, options, general, stop)? {
         return Ok((image, DecodeRoute::GeneralPart1));
     }
-    general_route_refusal(metadata, options)
+    Err(general_route_refusal(metadata, options))
 }
 
-/// Refuse a full request that no component admission serves.
-fn general_route_refusal<T>(metadata: &Metadata, options: &DecodeOptions) -> Result<T> {
-    require_supported_metadata(metadata)?;
-    Err(native_decode_unsupported(metadata, options))
+/// The refusal of a full request that no component admission serves.
+fn general_route_refusal(metadata: &Metadata, options: &DecodeOptions) -> J2kError {
+    require_supported_metadata(metadata)
+        .err()
+        .unwrap_or_else(|| native_decode_unsupported(metadata, options))
 }
 
 /// Decode components of raw J2K or HTJ2K, or a JP2 or JPH codestream.
@@ -9717,15 +9738,17 @@ pub fn decode_rendered_description(
     // A full request keeps its own admission and bounds. Layer-limit and
     // domain-adapter admissions serve components only.
     let (metadata, general, _) = inspect_full_decode(input, options)?;
-    match shape_before_fallback(input, &metadata, options, &general) {
-        Err(refusal) if general_presentation_fallback(&refusal, options) => {
-            full_presentation(input, &metadata, options, general, refusal)?
-                .description(options.target_layout)
-        }
-        Err(refusal) => Err(refusal),
-        // A component shape alone never admits a rendered decode.
+    let refusal = match shape_before_fallback(input, &metadata, options, &general) {
+        Err(refusal) => refusal,
+        // Even if a native shape is available, no component decoder
+        // renders. Its refusal lets presentation resolve the channels.
         Ok(_) => general_route_refusal(&metadata, options),
+    };
+    if !general_presentation_fallback(&refusal, options) {
+        return Err(refusal);
     }
+    full_presentation(input, &metadata, options, general, refusal)?
+        .description(options.target_layout)
 }
 
 /// Resolve the native plane descriptors of a planar component-mode full
@@ -9744,8 +9767,8 @@ pub fn decode_rendered_description(
 /// Requests that [`decode_shape`] refuses keep their errors. Rendered or
 /// interleaved requests, and component requests that another profile serves,
 /// return [`J2kError::Unsupported`] with
-/// [`UnsupportedFeature::ComponentLayout`]: their caller-owned planes share the
-/// dimensions and sample format that [`decode_shape`] reports.
+/// [`UnsupportedFeature::ComponentLayout`]. Use [`decode_rendered_description`]
+/// for rendered channels, which can have different sample formats.
 pub fn decode_component_info(input: &[u8], options: &DecodeOptions) -> Result<Vec<ComponentInfo>> {
     let part2 = part2_decode::open(input)?;
     if let Some(part2) = part2
@@ -10089,7 +10112,8 @@ pub fn decode_rendered_partial_with_stop(
 }
 
 /// Describe the output of [`decode_rendered_partial`] without decoding or
-/// allocating it.
+/// allocating it. Use [`decode_rendered_partial_description`] for the
+/// geometry and sample format of each channel.
 ///
 /// # Errors
 ///
@@ -10489,8 +10513,7 @@ fn require_native_full_decode_coverage(
         return Ok(());
     }
 
-    require_supported_metadata(metadata)?;
-    Err(native_decode_unsupported(metadata, options))
+    Err(general_route_refusal(metadata, options))
 }
 
 /// Whether [`decode_into`] writes whole planes of more than 64 Mi samples for
@@ -11290,7 +11313,7 @@ fn decode_into_with_storage(
             )? {
                 Ok(())
             } else {
-                general_route_refusal(&metadata, &owned_options)
+                Err(general_route_refusal(&metadata, &owned_options))
             };
         }
         Ok(None) => decode_general_route(input, &metadata, &owned_options, &mut general, None),
