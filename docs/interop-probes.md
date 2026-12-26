@@ -40,3 +40,11 @@ absolute peak error and mean squared error. Reversible comparisons require
 exact samples. Report unbounded errors as measurements without a verdict.
 Keep private files and third-party output out of published material under the
 [provenance rules](../CONTRIBUTING.md#standards-and-implementation-provenance).
+
+## Choose the comparison
+
+| Question | Guide |
+| --- | --- |
+| Did a decoder apply an extension or merely return the coded components? | [Part 2 markers, component order and sample controls](part2-qualification.md) |
+| Did it compose a picture or return the background? | [JPX layers, frames and timing](qualify-jpx.md) |
+| Did the HTTP response carry the right packets and reconstruct the requested view? | [JPIP peer pairs and wire observer](jpip-qualification.md) |

@@ -2595,6 +2595,12 @@ separate authorised gates; native self-decoding does not prove interoperability.
 
 ## Reading our files with other programs
 
+For feature-level comparisons use the [optional probes](interop-probes.md).
+Their offline tests run in the source check. Live comparisons need a clean
+checkout, private output space and the relevant authorised tools. They do
+not run in CI. Each guide distinguishes the samples, operations and
+implementations compared. Keep informal survey results separate.
+
 `python3 scripts/run-interoperability.py` encodes pictures of its own with the
 command line, of Part 1, Part 15, a JPX file and a movie, and lets the installed
 OpenJPEG (`opj_decompress`), OpenJPH (`ojph_expand`) and FFmpeg decode them as black
