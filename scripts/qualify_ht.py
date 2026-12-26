@@ -10,7 +10,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
-from interop_probe import Probe, ProbeError, compare
+from interop_probe import Probe, ProbeError, compare  # noqa: E402
 
 
 BIN = Path("/usr/bin")
@@ -37,10 +37,10 @@ def number(data):
 
 def header(data):
     """Inspect the single-tile subset used here, never searching payload for markers."""
-    require(data.startswith(b"\xffO") and data.endswith(b"\xff\xd9"), "codestream extent")
+    require(data.startswith(b"\xff\x4f") and data.endswith(b"\xff\xd9"), "codestream extent")
     offset, segments = 2, {}
     while data[offset:offset+2] != b"\xff\x90":
-        require(data[offset:offset+1] == b"\xff", "marker prefix")
+        require(offset+4 <= len(data) and data[offset] == 0xFF, "marker prefix")
         marker, size = data[offset+1], number(data[offset+2:offset+4])
         require(marker in (0x51, 0x50, 0x52, 0x5C, 0x5D, 0x5E, 0x64)
                 and marker not in segments and 2 <= size <= len(data)-offset-2, "main header")
@@ -70,7 +70,8 @@ def inspect(data, shape, bits, style, level, *, order=0, precincts=b"", layers=1
     cap = segments.get(0x50, b"")
     require((cap[:4] == b"\0\2\0\0" and len(cap) == 6) if style & 64 else not cap, "CAP")
     require(segments.get(0x5E, b"") == (bytes([0, 0, shift]) if shift else b""), "RGN")
-    require(quant[0] & 31 == (2 if lossy else 0), "QCD")
+    require((lossy or 0x5D not in segments) and quant and quant[0] & 31 == (2 if lossy else 0)
+            and len(quant) == 1 + (3*level+1) * (2 if lossy else 1), "QCD")
     return dict(shape=shape, origin=origin, bits=bits, cod=cod.hex(), qcd=quant.hex(),
                 qcc=segments.get(0x5D, b"").hex(), cap=number(cap[4:]), shift=shift,
                 sha256=digest(data)), body
@@ -92,7 +93,7 @@ def split_guard(data, extra):
     """Move bits from every exponent to the guard field, preserving M per band."""
     segments, start, _ = header(data)
     q = segments[0x5C]
-    require(0x5D not in segments and q[0] & 31 == 0 and (q[0] >> 5)+extra <= 7
+    require(len(q) > 1 and 0x5D not in segments and q[0] & 31 == 0 and (q[0] >> 5)+extra <= 7
             and extra > 0 and all(v >= 8*extra and not v & 7 for v in q[1:]), "QCD split")
     return data[:start]+bytes([q[0]+32*extra])+bytes(v-8*extra for v in q[1:])+data[start+len(q):]
 
@@ -111,7 +112,7 @@ def pixels(data, shape, bits=8):
         match = re.fullmatch(rb"PG ML ([+-])\s*(\d+) (\d+) (\d+)", head)
         require(match and int(match[1]+match[2]) == bits
                 and (int(match[3]), int(match[4])) == shape, "PGX metadata")
-    code = "B" if bits == 8 else "h" if bits == -12 else "H" if bits == 16 else "I"
+    code = {8: "B", -12: "h", 16: "H", 17: "I"}[bits]
     require(len(payload) == shape[0]*shape[1]*struct.calcsize(code), "plane extent")
     values = [v for v, in struct.iter_unpack(">"+code, payload)]
     bias = 1 << (abs(bits)-1) if bits < 0 else 0
@@ -149,6 +150,7 @@ def read(p, name, reader, meta, expected, *, suffix="j2k", first=False):
         output = tag+".pgm"
         args = [TOOLS["ojph_expand"], "-i", source, "-o", output]
     else:
+        require(reader in ("ffmpeg", "auto"), "reader")
         args = [TOOLS["ffmpeg"], "-v", "error", *([] if reader == "auto" else ["-f", "j2k_pipe"]),
                 "-c:v", "jpeg2000", "-i", source, "-pix_fmt", "+gray", "-c:v", "pgm",
                 "-f", "image2pipe", "-"]
@@ -221,6 +223,17 @@ def mixed_kinds(mixed, ht, classic):
     return kinds
 
 
+def layer_control(parts, multiple):
+    # One block, first inclusion, one cleanup. On its second contribution the
+    # first two bits say present and included. The pass count then distinguishes
+    # two refinement passes from a contribution extending into another set.
+    require(len(parts) == 2 and all(payload for _, payload in parts), "missing layer contribution")
+    first, second = (h for h, _ in parts)
+    require(first and second and re.match("110*10", f"{number(first):0{8*len(first)}b}"),
+            "first cleanup")
+    require((second[0] >> 4) == (0b1111 if multiple else 0b1110), "second contribution")
+
+
 def structures(p):
     def case(name, coder=HT, *, shape=(W, H), samples=TEXTURE, options="", style=None,
              level=0, layers=1, order=0, origin=(0, 0), precincts=b"", shift=0):
@@ -231,14 +244,24 @@ def structures(p):
             style = 64 if coder == HT else 0
         meta, body = inspect(stream, shape, [8], style, level, layers=layers, order=order,
                              origin=origin, precincts=precincts, shift=shift)
-        payloads = [payload for _, payload in packets(body)]
+        parts = packets(body)
+        payloads = [payload for _, payload in parts]
         meta.update(writer="emuella", input=digest((p.root/src).read_bytes()),
                     bodies=[digest(b) for b in payloads])
         if layers == 2:
-            require(len(payloads) == 2 and all(payloads), "missing layer contribution")
+            layer_control(parts, name == "sets")
             prefix = read(p, name, "emuella", meta, samples, first=True)
             require(prefix and bytes(prefix) != samples and len(set(prefix)) > 1, "empty prefix")
             read(p, name, "openjpeg", meta, prefix, first=True)
+            # Leave the packet payloads intact and check whether EPH accounts
+            # for a refusal. Never infer a valid decode from process success.
+            args.remove("--eph")
+            other = name+"-no-eph"
+            alternate = encode(p, other, args, [src])
+            observed, raw = inspect(alternate, shape, [8], style, level, layers=2)
+            require(raw == body.replace(b"\xff\x92", b""), "changed contributions without EPH")
+            observed.update(writer="emuella", input=meta["input"])
+            read(p, other, "openjpeg", observed, samples)
         for reader in ("emuella", "openjpeg", "ffmpeg", "openjph"):
             if reader != "openjph" or style & 64:
                 read(p, name, reader, meta, samples)
@@ -299,8 +322,23 @@ def exchange(p):
     ):
         stream = encode(p, name, args.split(), source, name)
         meta, _ = inspect(stream, shape, [bits], 64 if bits == 8 else 0, 1, order=4, precincts=b"33")
-        meta.update(writer=name, input=digest((p.root/source).read_bytes()))
+        version = re.search(rb"\d+\.\d+\.\d+", header(stream)[0].get(0x64, b""))
+        require(version, "missing writer version in COM")
+        meta.update(writer=name, version=version[0].decode(), input=digest((p.root/source).read_bytes()))
         read(p, name, "emuella", meta, samples)
+
+
+def alignment(expected, plane, width):
+    """Count differences above one on common extents, without wrapping at edges."""
+    require(len(plane) == 2*len(expected), "16-bit plane extent")
+    counts = {}
+    for order in ("little", "big"):
+        counts[order] = {}
+        for offset in (-2*width, -2, -1, 0, 1, 2, 2*width):
+            pairs = [(v, int.from_bytes(plane[j:j+2], order))
+                     for i, v in enumerate(expected) if 0 <= (j := 2*i+offset) <= len(plane)-2]
+            counts[order][offset] = [sum(abs(x-y) > 1 for x, y in pairs), len(pairs)]
+    return counts
 
 
 def irreversible(p):
@@ -311,9 +349,9 @@ def irreversible(p):
         for c, b in enumerate(bits):
             # Exercise both endpoints and make plane substitution visible.
             top = (1 << b)-1
-            samples = [(0 if i % 5 == 0 else top if i % 5 == 1
-                        else 39*(173*x+5917*y+119*x*y+977*c) & top)
-                       for i in range(W*H) for y, x in [divmod(i, W)]]
+            samples = [39*(173*x+5917*y+119*x*y+977*c) & top for y in range(H) for x in range(W)]
+            samples[::5] = [0]*len(samples[::5])
+            samples[1::5] = [top]*len(samples[1::5])
             payload = struct.pack(f">{W*H}"+("H" if b == 16 else "I"), *samples)
             inputs.append(write(p, f"{name}-{c}.pgx", f"PG ML + {b} {W} {H}\n".encode()+payload))
         options = ["--levels", "1", "--coder", HT, "--steps", "14:0,15:0,15:0,16:0"]
@@ -348,8 +386,13 @@ def irreversible(p):
                     values = pixels((p.root/f"{tag}_{c}.pgx").read_bytes(), (W, H), b)
                 ref = inputs[c] if reader == "emuella" else f"{name}_{c}.pgx"
                 expected = pixels((p.root/ref).read_bytes(), (W, H), b)
+                layout = {}
+                if reader == "openjph":
+                    plane = data[2*W*H*c:2*W*H*(c+1)]
+                    layout = dict(alignment=alignment(expected, plane, W),
+                                  full_to_zero=sum(x == 65535 and y == 0 for x, y in zip(expected, values)))
                 p.record(case=name, reader=reader, component=c, status="measurement", reference=ref,
-                         metrics=compare(expected, values), **meta)
+                         metrics=compare(expected, values), **layout, **meta)
 
 
 def main():
