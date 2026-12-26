@@ -4,12 +4,13 @@ use crate::arguments::{Argument, Arguments, number, set};
 use crate::picture::{self, Channel, Color, Format, Picture};
 use crate::{jpx, mj2, output, parse_max_threads, print_text, read_input};
 use emuella_j2k_core::{
-    ColorModel, ComponentLayout, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions,
-    FileColorInfo, FileMetadataLimits, IccRenderingIntent, Image, ImageData, InspectOptions,
-    J2kError, JpxColorMethod, JpxFile, JpxLimits, Mj2Frame, Mj2Picture, PartialDecodeOptions,
-    Region, ResolutionLevel, TileSelection, decode, decode_jpx_layer, decode_partial,
-    decode_partial_component_info, decode_rendered_partial, decode_rendered_partial_info,
-    decode_shape, inspect, inspect_file_color, read_file_icc_profiles, read_jpx_codestream,
+    ColorModel, ComponentInfo, ComponentLayout, ComponentSelection, DecodeLimits, DecodeMode,
+    DecodeOptions, FileColorInfo, FileMetadataLimits, IccRenderingIntent, Image, ImageData,
+    InspectOptions, J2kError, JpxColorMethod, JpxFile, JpxLimits, Mj2Frame, Mj2Picture,
+    PartialDecodeOptions, Region, ResolutionLevel, TileSelection, UnsupportedFeature, decode,
+    decode_jpx_layer, decode_partial, decode_partial_component_info, decode_rendered_partial,
+    decode_rendered_partial_info, decode_shape, inspect, inspect_file_color,
+    read_file_icc_profiles, read_jpx_codestream,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -142,7 +143,7 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
     let failed = |error: String| format!("cannot decode {}: {error}", request.input.display());
     let (image, srgb) = match &request.jpx {
         None => decode_image(&bytes, &request.source).map_err(|error| {
-            let mut message = explained(&error, &bytes, &request.source);
+            let mut message = explained(&error, &bytes, &request);
             // Those options help with a file that cannot be read without them,
             // or that has several codestreams, but not with a limit.
             let helps = match inspect(&bytes, &InspectOptions::default()) {
@@ -170,7 +171,7 @@ pub(crate) fn run(arguments: Vec<OsString>) -> Result<(), String> {
             {
                 return write_frames(&file, thread, &request);
             }
-            decode_jpx(&file, from.part, &request.source).map_err(failed)?
+            decode_jpx(&file, from.part, &request).map_err(failed)?
         }
     };
     write_picture(&image, srgb, &request)
@@ -198,7 +199,7 @@ fn write_mj2(bytes: &[u8], from: &Mj2, request: &Request) -> Result<(), String> 
     let movie = mj2::read(bytes).map_err(failed)?;
     let track = mj2::track(&movie, from.track).map_err(failed)?;
     let rendered = !matches!(request.source, Source::Components(_));
-    let decode = |frame: &Mj2Frame<'_, '_>| decode_mj2(frame, from.picture, &request.source);
+    let decode = |frame: &Mj2Frame<'_, '_>| decode_mj2(frame, from.picture, request);
     let frame = match from.frames {
         mj2::Frames::Index(Some(index)) => mj2::frame(track, index),
         mj2::Frames::At { time, timescale } => mj2::frame_at(track, time, timescale),
@@ -227,8 +228,9 @@ fn write_mj2(bytes: &[u8], from: &Mj2, request: &Request) -> Result<(), String> 
 fn decode_mj2(
     frame: &Mj2Frame<'_, '_>,
     picture: Mj2Picture,
-    source: &Source,
+    request: &Request,
 ) -> Result<Image, String> {
+    let source = &request.source;
     let result = match source {
         Source::Components(options) => frame.decode_partial(picture, options),
         Source::Rendered(options) => frame.decode(picture, options),
@@ -244,15 +246,18 @@ fn decode_mj2(
             Source::RenderedPartial(options) => (options.clone(), options.any_icc_profile),
             Source::Components(_) => return error.to_string(),
         };
-        if !matches!(error, J2kError::Unsupported { .. }) {
+        if intent.is_some() || !matches!(error, J2kError::Unsupported { .. }) {
             return error.to_string();
         }
-        let with = |intent| partial.clone().with_any_icc_profile(intent);
-        let perceptual = with(Some(IccRenderingIntent::Perceptual));
-        let stored = with(None).with_icc_black_point_compensation(false);
-        if intent.is_none() && frame.decode_rendered_partial(picture, &perceptual).is_ok() {
+        let perceptual = partial
+            .clone()
+            .with_any_icc_profile(Some(IccRenderingIntent::Perceptual));
+        if frame.decode_rendered_partial(picture, &perceptual).is_ok() {
             format!("{error}; {INTENT_ADVICE}")
-        } else if frame.decode_partial(picture, &stored).is_ok() {
+        } else if frame
+            .decode_partial(picture, &partial)
+            .is_ok_and(|image| components_fit(request, &image.component_info))
+        {
             format!("{error}; {COMPONENTS_ADVICE}")
         } else {
             error.to_string()
@@ -318,11 +323,12 @@ fn write_icc_profile(request: &IccProfile) -> Result<(), String> {
 fn decode_jpx(
     file: &JpxFile<'_>,
     part: jpx::Part,
-    source: &Source,
+    request: &Request,
 ) -> Result<(Image, bool), String> {
+    let source = &request.source;
     if let jpx::Part::Codestream(index) = part {
         let bytes = read_jpx_codestream(file, index).map_err(|error| error.to_string())?;
-        return decode_image(&bytes, source).map_err(|error| explained(&error, &bytes, source));
+        return decode_image(&bytes, source).map_err(|error| explained(&error, &bytes, request));
     }
     let options = whole_layers(source)?;
     // What is rendered has the colours of sRGB, or another colour model.
@@ -743,9 +749,17 @@ const INTENT_ADVICE: &str = "--icc-intent renders through the file's ICC profile
 const COMPONENTS_ADVICE: &str = "--components all decodes the components as they are stored";
 
 /// `error`, and what serves the request instead.
-pub(crate) fn explained(error: &J2kError, bytes: &[u8], source: &Source) -> String {
+pub(crate) fn explained(error: &J2kError, bytes: &[u8], request: &Request) -> String {
     let hint = match error {
-        J2kError::Unsupported { .. } => hint(bytes, source),
+        // Component discovery can succeed even if packet decoding cannot.
+        // Changing the presentation cannot help with a coding refusal.
+        J2kError::Unsupported {
+            feature:
+                UnsupportedFeature::ColorModel
+                | UnsupportedFeature::ComponentLayout
+                | UnsupportedFeature::ContainerBox,
+            ..
+        } => hint(bytes, request),
         _ => None,
     };
     match hint {
@@ -756,41 +770,60 @@ pub(crate) fn explained(error: &J2kError, bytes: &[u8], source: &Source) -> Stri
 
 /// What serves a rendered request that the codec does not, as far as the
 /// headers tell.
-fn hint(bytes: &[u8], source: &Source) -> Option<&'static str> {
+fn hint(bytes: &[u8], request: &Request) -> Option<&'static str> {
     let any_profile = matches!(
         inspect_file_color(bytes),
         Ok(Some(FileColorInfo::AnyIccProfile))
     );
     let intent = Some(IccRenderingIntent::Perceptual);
-    let (renders, components) = match source {
+    // Neither suggestion can be added to an existing ICC intent.
+    let (renders, components) = match &request.source {
         Source::Components(_) => return None,
+        Source::Rendered(options) if options.any_icc_profile.is_some() => return None,
+        Source::RenderedPartial(options) if options.any_icc_profile.is_some() => return None,
         Source::Rendered(options) => (
             any_profile
-                && options.any_icc_profile.is_none()
                 && decode_shape(bytes, &options.clone().with_any_icc_profile(intent)).is_ok(),
             PartialDecodeOptions::default().with_limits(options.limits),
         ),
         Source::RenderedPartial(options) => (
             any_profile
-                && options.any_icc_profile.is_none()
                 && decode_rendered_partial_info(
                     bytes,
                     &options.clone().with_any_icc_profile(intent),
                 )
                 .is_ok(),
-            options
-                .clone()
-                .with_any_icc_profile(None)
-                .with_icc_black_point_compensation(false),
+            options.clone(),
         ),
     };
     if renders {
         Some(INTENT_ADVICE)
-    } else if decode_partial_component_info(bytes, &components).is_ok() {
+    } else if decode_partial_component_info(bytes, &components)
+        .is_ok_and(|infos| components_fit(request, &infos))
+    {
         Some(COMPONENTS_ADVICE)
     } else {
         None
     }
+}
+
+/// Apply the writer's checks to the descriptors alone. In particular a PGX
+/// set can hold unlike component grids that a PNG file cannot.
+fn components_fit(request: &Request, infos: &[ComponentInfo]) -> bool {
+    let per_file = if request.format == Format::Pgx {
+        1
+    } else {
+        infos.len()
+    };
+    !infos.is_empty()
+        && infos.chunks(per_file).all(|chunk| {
+            let channels = chunk
+                .iter()
+                .map(|info| Channel { info, samples: &[] })
+                .collect();
+            picture(channels, None, false, request.format, &request.output)
+                .is_ok_and(|one| picture::check(&one, request.format).is_ok())
+        })
 }
 
 /// The picture of each file to write, for `output`.
@@ -827,22 +860,36 @@ pub(crate) fn pictures<'a>(
             })
             .collect());
     }
-    let color = if matches!(request.source, Source::Components(_)) {
+    let rendered =
+        (!matches!(request.source, Source::Components(_))).then_some(image.info.color_model);
+    let picture = picture(channels, rendered, srgb, request.format, output)?;
+    Ok(vec![(output.to_owned(), picture)])
+}
+
+/// A single file of rendered channels or stored components.
+fn picture<'a>(
+    channels: Vec<Channel<'a>>,
+    rendered: Option<ColorModel>,
+    srgb: bool,
+    format: Format,
+    output: &Path,
+) -> Result<Picture<'a>, String> {
+    let color = if let Some(model) = rendered {
+        match model {
+            ColorModel::Grayscale => Color::Grey,
+            ColorModel::Rgb => Color::Rgb,
+            ColorModel::Rgba => Color::Rgba,
+            _ => Color::Other,
+        }
+    } else {
         // The caller chose the components, so their number says what they are.
         match channels.len() {
             1 => Color::Grey,
             3 => Color::Rgb,
             _ => Color::Other,
         }
-    } else {
-        match image.info.color_model {
-            ColorModel::Grayscale => Color::Grey,
-            ColorModel::Rgb => Color::Rgb,
-            ColorModel::Rgba => Color::Rgba,
-            _ => Color::Other,
-        }
     };
-    if request.format == Format::Pnm {
+    if format == Format::Pnm {
         let wanted = match output::extension(output).as_deref() {
             Some("pgm") => Some(Color::Grey),
             Some("ppm") => Some(Color::Rgb),
@@ -856,12 +903,11 @@ pub(crate) fn pictures<'a>(
             ));
         }
     }
-    let picture = Picture {
+    Ok(Picture {
         channels,
         color,
         srgb,
-    };
-    Ok(vec![(output.to_owned(), picture)])
+    })
 }
 
 /// `NAME_INDEX.pgx` for `NAME.pgx`.
@@ -889,6 +935,26 @@ mod tests {
     fn command(line: &str) -> Result<Command, String> {
         parse(line.split_whitespace().map(OsString::from).collect())
             .map(|command| command.expect("not a request for help"))
+    }
+
+    #[test]
+    fn a_coding_refusal_gets_no_component_hint_even_when_discovery_succeeds() {
+        use emuella_j2k_core::{
+            GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeOptions, encode_general,
+        };
+        let components = [GeneralEncodeComponent::new(8, false, &[42; 64], 8)];
+        let bytes = encode_general(
+            &GeneralEncodeImage::new(8, 8, &components),
+            &GeneralEncodeOptions::default(),
+        )
+        .unwrap();
+        let request = request("in.j2k out.pgm").unwrap();
+        assert_eq!(hint(&bytes, &request), Some(COMPONENTS_ADVICE));
+        let error = J2kError::Unsupported {
+            feature: UnsupportedFeature::EntropyCoder,
+            detail: "packet coding".to_owned(),
+        };
+        assert_eq!(explained(&error, &bytes, &request), error.to_string());
     }
 
     #[test]

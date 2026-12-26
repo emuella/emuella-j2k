@@ -1,12 +1,13 @@
 //! The reference images' format of ISO/IEC 15444-4:2024 B.2.6, one component
 //! to a file.
 
-use super::{Kind, Plane, Source, Space, sample_count};
+use super::{Kind, Plane, Source, Space, checked_samples};
 use crate::parse_pgx_header;
 
-pub(super) fn read(bytes: Vec<u8>, max_samples: u64) -> Result<Source, String> {
+pub(crate) fn read(bytes: Vec<u8>, previous: u64, max_samples: u64) -> Result<Source, String> {
     let header = parse_pgx_header(&bytes)?;
-    let count = sample_count(header.width, header.height, 1, max_samples)?;
+    let count = u64::from(header.width) * u64::from(header.height);
+    checked_samples(u128::from(previous) + u128::from(count), max_samples)?;
     let stored = header.bytes_per_sample();
     let samples = &bytes[header.samples..];
     if u128::from(count) * stored as u128 != samples.len() as u128 {
@@ -105,6 +106,14 @@ mod tests {
             );
             assert_eq!(values(&source, 0), expected, "{header}");
         }
+    }
+
+    #[test]
+    fn a_combined_count_beyond_u64_exceeds_even_the_largest_limit() {
+        let bytes = file("PG ML +8 1 1\n", &[0]);
+        let error = super::read(bytes, u64::MAX, u64::MAX).unwrap_err();
+        assert!(error.contains("18446744073709551616 samples"), "{error}");
+        assert!(error.contains(&u64::MAX.to_string()), "{error}");
     }
 
     #[test]

@@ -18,6 +18,7 @@ include!("../tests/native/mj2_answers.rs");
 fn main() {
     let destination = PathBuf::from(std::env::args_os().nth(1).expect("fixture directory"));
     std::fs::create_dir_all(&destination).unwrap();
+    write_missing_packets(&destination);
     let fixture = emuella_j2k_test_support::native_planes::reversible_mct_region_fixture();
     std::fs::write(destination.join("rgb-mct-256x192.j2k"), fixture.tnsot_one).unwrap();
     let mut rgb = Vec::with_capacity((fixture.width * fixture.height * 3) as usize);

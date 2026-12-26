@@ -11,6 +11,7 @@ mod png;
 mod pnm;
 
 use emuella_j2k_core::SampleFormat;
+pub(crate) use pgx::read as read_pgx;
 
 /// How to read a picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +134,7 @@ pub(crate) fn read(bytes: Vec<u8>, options: &ReadOptions) -> Result<Source, Stri
     match bytes.as_slice() {
         _ if png => png::read(&bytes, options),
         [b'P', b'1'..=b'6', ..] => pnm::read(bytes, options.max_samples),
-        [b'P', b'G', b' ', ..] => pgx::read(bytes, options.max_samples),
+        [b'P', b'G', b' ', ..] => read_pgx(bytes, 0, options.max_samples),
         [] => Err("it is empty".to_owned()),
         _ => Err("it is not a PGM, PPM, PBM, PGX or PNG file".to_owned()),
     }
@@ -145,10 +146,14 @@ fn sample_count(width: u32, height: u32, channels: usize, limit: u64) -> Result<
         return Err("it has no columns or no rows".to_owned());
     }
     let count = u128::from(width) * u128::from(height) * channels as u128;
+    checked_samples(count, limit)
+}
+
+fn checked_samples(count: u128, limit: u64) -> Result<u64, String> {
     match u64::try_from(count) {
         Ok(count) if count <= limit => Ok(count),
         _ => Err(format!(
-            "it has {count} samples, more than {limit}; --max-input-samples allows more"
+            "the picture has {count} samples, more than {limit} allowed by --max-input-samples"
         )),
     }
 }

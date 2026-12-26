@@ -198,7 +198,33 @@ static void test_general_fixture(const char *directory, const char *name, int ex
   free(bytes);
 }
 
+static void test_missing_packets(const char *directory) {
+  size_t length = 0;
+  uint8_t *bytes = general_read_file(directory, "missing-packets.j2k", &length);
+  struct MultiSourceContext context = {bytes, length};
+  EmuellaJ2kSourceV0 source = {sizeof(source), EMUELLA_J2K_ABI_VERSION, 0,
+                              (uint64_t)length, &context, multi_read_at};
+  EmuellaJ2kGeneralDecoder *decoder = NULL;
+  assert(emuella_j2k_general_decoder_create(&source, NULL, &decoder, NULL) == EMUELLA_J2K_STATUS_OK);
+  EmuellaJ2kGeneralDecodeRequestV0 request = general_request(&GENERAL_CASES[0]);
+  EmuellaJ2kImage *image = (EmuellaJ2kImage *)bytes;
+  EmuellaJ2kError *error = NULL;
+  assert(emuella_j2k_general_decode(decoder, &request, &image, &error) == EMUELLA_J2K_STATUS_INVALID_INPUT);
+  assert(image == NULL && emuella_j2k_error_status(error) == EMUELLA_J2K_STATUS_INVALID_INPUT);
+  uint8_t feature = 1, allocation_failed = 1;
+  assert(emuella_j2k_error_unsupported_feature(error, &feature) == EMUELLA_J2K_STATUS_OK);
+  assert(emuella_j2k_error_allocation_failed(error, &allocation_failed) == EMUELLA_J2K_STATUS_OK);
+  assert(feature == 0 && allocation_failed == 0);
+  char message[256];
+  assert(emuella_j2k_error_message_copy(error, (uint8_t *)message, sizeof(message)) == EMUELLA_J2K_STATUS_OK);
+  assert(strstr(message, "missing packets") != NULL && strstr(message, "tile 1") != NULL);
+  emuella_j2k_error_destroy(error);
+  emuella_j2k_general_decoder_destroy(decoder);
+  free(bytes);
+}
+
 static void test_general(const char *directory) {
+  test_missing_packets(directory);
   test_general_fixture(directory, "general-part1", 0);
   test_general_fixture(directory, "general-part1", 1);
   test_general_fixture(directory, "general-ht", 0);

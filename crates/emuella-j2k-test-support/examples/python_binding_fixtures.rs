@@ -370,6 +370,7 @@ fn request(
 fn main() {
     let destination = PathBuf::from(std::env::args_os().nth(1).expect("fixture directory"));
     std::fs::create_dir_all(&destination).unwrap();
+    capi::write_missing_packets(&destination);
     encoding::write(&destination);
     colour::write(&destination);
     let mut fixtures = Vec::new();

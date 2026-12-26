@@ -16159,6 +16159,10 @@ fn map_container_error(error: container::ContainerError) -> J2kError {
 fn map_codestream_error(error: codestream::CodestreamError) -> J2kError {
     match error {
         error if error.is_allocation_failure() => allocation_failed(),
+        error if error.missing_packets_tile().is_some() => J2kError::InvalidInput {
+            offset: None,
+            message: alloc::format!("{error}"),
+        },
         codestream::CodestreamError::Source {
             offset,
             requested,

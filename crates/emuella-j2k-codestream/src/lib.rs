@@ -1717,8 +1717,8 @@ impl fmt::Display for Marker {
 /// Codestream parser and classifier error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodestreamError {
-    /// A source could not be read, or, where [`Self::is_allocation_failure`]
-    /// says so, storage could not be had.
+    /// A source could not be read, unless [`Self::is_allocation_failure`] or
+    /// [`Self::missing_packets_tile`] identifies a codec failure.
     Source {
         offset: u64,
         requested: u64,
@@ -1747,6 +1747,33 @@ pub enum CodestreamError {
 }
 
 impl CodestreamError {
+    /// The enum is exhaustive and marker messages are static. Like an
+    /// allocation failure this reserves a read of nothing at the last offset
+    /// with no message. A positive available count holds the tile plus one,
+    /// leaving zero to storage. Source errors are disambiguated on entry.
+    fn missing_packets(tile: u16) -> Self {
+        Self::Source {
+            offset: u64::MAX,
+            requested: 0,
+            available: u64::from(tile) + 1,
+            message: String::new(),
+        }
+    }
+
+    /// The tile that ran out of payload before its next packet, if any.
+    #[must_use]
+    pub fn missing_packets_tile(&self) -> Option<u16> {
+        match self {
+            Self::Source {
+                offset: u64::MAX,
+                requested: 0,
+                available,
+                message,
+            } if message.is_empty() => u16::try_from(available.checked_sub(1)?).ok(),
+            _ => None,
+        }
+    }
+
     /// The error of storage that could not be had, which says nothing of the
     /// input.
     ///
@@ -1808,10 +1835,13 @@ impl fmt::Display for CodestreamError {
                 requested,
                 available,
                 message,
-            } => write!(
-                f,
-                "codestream source failure at byte {offset}: requested {requested} bytes, available {available} ({message})"
-            ),
+            } => match self.missing_packets_tile() {
+                Some(tile) => write!(f, "missing packets in tile {tile}"),
+                None => write!(
+                    f,
+                    "codestream source failure at byte {offset}: requested {requested} bytes, available {available} ({message})"
+                ),
+            },
             Self::TruncatedInput {
                 offset,
                 needed,
@@ -1869,9 +1899,8 @@ impl From<source::SourceError> for CodestreamError {
             available: error.available,
             message: error.message,
         };
-        // A caller's own source may give any value; only this crate reports
-        // storage.
-        if error.is_allocation_failure()
+        // A caller's source may give any values, even the reserved ones.
+        if (error.is_allocation_failure() || error.missing_packets_tile().is_some())
             && let Self::Source { message, .. } = &mut error
         {
             message.push_str("the source gave no reason");
@@ -19241,7 +19270,8 @@ fn walk_tile_packets(
                 // parsed non-empty body is checked against the physical span.
                 packed_scope_tile_part.ok_or(CodestreamError::SizeOverflow)?
             } else {
-                physical_tile_part.ok_or(CodestreamError::SizeOverflow)?
+                physical_tile_part
+                    .ok_or_else(|| CodestreamError::missing_packets(tile_rect.tile_index))?
             };
             if declared_packet_len.is_some_and(|length| length != 0)
                 && declared_tile_part.is_some_and(|declared| declared != packet_tile_part)
@@ -37591,6 +37621,30 @@ mod mixed_placeholder_tests {
 #[cfg(test)]
 mod allocation_failure_tests {
     use super::*;
+
+    #[test]
+    fn missing_packets_cannot_be_confused_with_storage_overflow_or_source_errors() {
+        for tile in [0, 1, u16::MAX] {
+            let missing = CodestreamError::missing_packets(tile);
+            assert_eq!(missing.missing_packets_tile(), Some(tile));
+            assert!(!missing.is_allocation_failure());
+            let source = source::SourceError::new(
+                source::SourceErrorKind::Io,
+                u64::MAX,
+                0,
+                u64::from(tile) + 1,
+                "",
+            );
+            let error = CodestreamError::from(source);
+            assert_eq!(error.missing_packets_tile(), None);
+            assert!(format!("{error}").contains("source failure"));
+        }
+        assert_eq!(
+            CodestreamError::allocation_failed().missing_packets_tile(),
+            None
+        );
+        assert_eq!(CodestreamError::SizeOverflow.missing_packets_tile(), None);
+    }
 
     #[test]
     fn storage_is_told_from_an_overflow_a_source_and_damage() {

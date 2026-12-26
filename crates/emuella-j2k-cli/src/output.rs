@@ -117,7 +117,7 @@ impl<'a> Files<'a> {
             None => {
                 let mut targets = lock(&self.targets);
                 let names = self.force.then_some(&mut self.temporary_names);
-                let (file, target) = create(path, existing.as_ref(), names)?;
+                let (file, target) = create(path, existing.as_ref(), names, keep_mode)?;
                 targets.push_back(target);
                 file
             }
@@ -236,6 +236,7 @@ fn create(
     path: &Path,
     existing: Option<&fs::Metadata>,
     temporary_names: Option<&mut Range<u32>>,
+    set_mode: impl FnOnce(&File, &fs::Metadata) -> std::io::Result<()>,
 ) -> Result<(File, Target), String> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -266,7 +267,7 @@ fn create(
             Err(error) => return Err(cannot_write(path, error)),
         };
         if let Some(metadata) = existing
-            && let Err(error) = keep_mode(&file, metadata)
+            && let Err(error) = set_mode(&file, metadata)
         {
             // The first error is the one to report.
             let _ = fs::remove_file(temporary);
@@ -371,4 +372,36 @@ fn same_file(output: &Path, input: &Path) -> bool {
         (Ok(output), Ok(input)) => output == input,
         _ => false,
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_replacement_is_private_before_it_takes_the_old_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = std::env::temp_dir().join(format!("emuella-mode-{}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("out");
+    fs::write(&path, b"original").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
+    let existing = fs::metadata(&path).unwrap();
+    let mode = |file: &File| file.metadata().unwrap().permissions().mode() & 0o777;
+    let mut names = 0..2;
+    let (file, target) = create(&path, Some(&existing), Some(&mut names), |file, old| {
+        assert_eq!(mode(file), 0o600);
+        assert_eq!(file.metadata()?.len(), 0);
+        keep_mode(file, old)
+    })
+    .unwrap();
+    assert_eq!(mode(&file), 0o664);
+    drop(file);
+    fs::remove_file(target.temporary.unwrap()).unwrap();
+
+    let failure = create(&path, Some(&existing), Some(&mut names), |file, _| {
+        assert_eq!(mode(file), 0o600);
+        Err(ErrorKind::PermissionDenied.into())
+    });
+    assert!(failure.is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(folder).unwrap(); // No temporary file survived the failure.
 }

@@ -46,7 +46,7 @@ files:
   --format FORMAT              j2k, jhc, jp2, jph, jpx or mj2, whatever OUTPUT's
                                name
   --force                      replace a file that exists, keeping its mode
-  --max-input-samples N        refuse a picture of more samples
+  --max-input-samples N        limit each picture, all its PGX files together
   --significant-bits           take only the bits that a PNG's sBIT chunk gives
   --palette expand|keep        turn a PNG's palette into colours, or keep it
 
@@ -67,7 +67,8 @@ coding, of every component, or after --component of that one alone:
   --levels N                   wavelet decompositions; 5
   --code-block WxH             code-block size; 64x64
   --coder CODER                classic, high-throughput or mixed
-  --ht-passes PASSES           cleanup or refinement, of high throughput
+  --ht-passes PASSES           cleanup or refinement for high-throughput or mixed
+                               coding, after --component N if only N uses it
   --style STYLE,...            bypass, reset, terminate, causal, predictable or
                                segmentation
   --precincts WxH,...          one size, or one for each resolution from the
@@ -485,21 +486,26 @@ fn format_of(output: &Path) -> Result<Format, String> {
 /// Read every input, which are one picture, or PGX files of a component each.
 /// `options` limits the samples of all together.
 fn read_sources(paths: &[PathBuf], options: &ReadOptions) -> Result<Vec<Source>, String> {
-    let mut options = *options;
     let mut sources = Vec::new();
+    let mut previous = 0;
     for path in paths {
         let name = path.display();
-        let source = source::read(read_input(path)?, &options)
-            .map_err(|error| format!("cannot read {name}: {error}"))?;
-        if paths.len() > 1 && source.kind != source::Kind::Component {
+        let bytes = read_input(path)?;
+        if paths.len() > 1 && !bytes.starts_with(b"PG ") {
             return Err(format!(
                 "{name} is not a PGX file, and only those are read several at once"
             ));
         }
-        let samples = u64::from(source.width) * u64::from(source.height);
-        options.max_samples = options
-            .max_samples
-            .saturating_sub(samples.saturating_mul(source.planes.len() as u64));
+        let source = if sources.is_empty() {
+            source::read(bytes, options)
+        } else {
+            source::read_pgx(bytes, previous, options.max_samples)
+        }
+        .map_err(|error| format!("cannot read {name}: {error}"))?;
+        // Each PGX file is one plane, and the reader checked the total.
+        if paths.len() > 1 {
+            previous += u64::from(source.width) * u64::from(source.height);
+        }
         sources.push(source);
     }
     Ok(sources)

@@ -9692,6 +9692,19 @@ mod tests {
     }
 
     #[test]
+    fn missing_inline_packets_identify_the_exhausted_tile() {
+        let spec = tiled(base(), (20, 32));
+        let whole = encode(&spec, &components(&spec, &[(8, false)]));
+        for tile in [0, 1] {
+            let mut bytes = whole.clone();
+            assert!(!take_tile_part_data(&mut bytes, tile).is_empty());
+            assert!(parse(&bytes).is_ok());
+            let error = decode_general_part1(&bytes, None, None).unwrap_err();
+            assert_eq!(error.missing_packets_tile(), Some(tile as u16));
+        }
+    }
+
+    #[test]
     fn packed_headers_of_missing_packet_data_fail_closed() {
         // Tile-parts whose data is gone, though the headers in PPT segments
         // still count on it, in the last tile-parts of the first tile and so
