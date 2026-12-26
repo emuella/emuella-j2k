@@ -1626,9 +1626,9 @@ With classic code-blocks:
   region whose image has one in component 0, and misread 16 of 17 whose
   component 0 has none.
 
-No reader we have reads a region in HT code-blocks: OpenJPEG and OpenJPH refuse
-the image, and FFmpeg gives wrong samples for most. **Regions in HT code-blocks
-are implemented from the text and self-checked**, by a decoder that reads the
+None of the three readers in this survey recovered all regions in HT
+code-blocks. OpenJPEG and OpenJPH refuse the image and FFmpeg gives wrong
+samples for most. The decoder used for our own checks also reads the
 Part 4 codestreams which have them, as [Decoding profiles](decoding-profiles.md)
 records.
 
@@ -1640,12 +1640,13 @@ records.
 - OpenJPEG and OpenJPH count as one reader of HT code-blocks, not two: we have
   not established that their decoders of them are independent. OpenJPH adds a
   second reading of the marker segments, packets and transforms around them.
-- FFmpeg is the only reader of components with both kinds of code-block, and
-  with OpenJPEG the second one of HT code-blocks. It reads up to 16 bits.
+- Of these three, FFmpeg alone reads components with both kinds of block, and
+  provides a second reading of HT blocks alongside OpenJPEG. It reads
+  up to 16 bits.
 - None of them is known to act on what CAP says of the magnitude bound and of
   heterogeneous headers. Those fields are implemented from the text and
-  self-checked. So are several HT sets in a code-block, PPT over several
-  tile-parts of a tile, no guard bits at all, image areas that end near
+  self-checked. This survey also leaves gaps for several HT sets in a
+  code-block, PPT over several tile-parts of a tile, no guard bits at all, image areas that end near
   2^32 - 1, and components above 16 bits with both kinds of code-block or a
   component transform over unlike levels.
 
@@ -1699,6 +1700,12 @@ and one guard bit. FFmpeg read the black images correctly even when their
 LL coefficients used every available plane. For readers with this
 limitation, use the general encoder with its default guard bits. These
 observations concern the tested builds and images.
+
+The [reduced comparison](ht-interoperability.md) holds the cleanup bytes
+fixed while varying the available planes and the exponent and guard split.
+The FFmpeg difference already occurs at zero levels. With seven planes it
+recovered −64 but missed −65. The same probe distinguishes several sets
+from a single set split across layers.
 
 ## Time and memory
 

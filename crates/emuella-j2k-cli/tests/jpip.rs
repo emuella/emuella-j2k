@@ -463,6 +463,42 @@ fn a_jpx_file_of_another_server_is_saved_and_not_shown() {
     assert_eq!(fs::read(folder.join("x.jpx")).unwrap(), file);
 }
 
+/// An empty cache and a server that claims discovery is complete. No image
+/// data should be requested to guess the missing size, even with room for it.
+#[test]
+fn fetch_refuses_discovery_without_the_main_header() {
+    let folder = folder("jpip-no-header");
+    let reply = b"HTTP/1.1 200 OK\r\nContent-Type: image/jpp-stream\r\nJPIP-tid: a\r\n\
+                  Connection: close\r\nContent-Length: 3\r\n\r\n\x00\x02\x00";
+    for budget in ["", "--max-bytes 0"] {
+        let (sent, requests) = std::sync::mpsc::channel();
+        let server = Listener::start(move |_, mut client| {
+            let mut lines = BufReader::new(&client).lines();
+            sent.send(lines.next().unwrap().unwrap()).unwrap();
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            client.write_all(reply).unwrap();
+        });
+        let url = format!("http://{}/image.jpc", server.address);
+        let line = format!("fetch {url} a.pgm --save a.jpc --step 1024 --max-time 5 {budget}");
+        let errors = fail(&folder, &line);
+        drop(server);
+        let requests: Vec<_> = requests.into_iter().collect();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("len=1024"));
+        assert!(!requests[0].contains("fsiz="));
+        assert!(
+            errors.contains("the server did not send the size"),
+            "{errors}"
+        );
+        assert_eq!(received(&errors), reply.len() as u64);
+        assert!(names(&folder).is_empty());
+    }
+}
+
 #[test]
 fn a_part_that_is_saved_says_what_it_lacks() {
     let folder = folder("jpip-parts");

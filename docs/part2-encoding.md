@@ -5,7 +5,8 @@ transforms, the irreversible array-based decorrelation of components, the
 variable DC offsets, the variable deadzones, the trellis coded quantisation, the
 arbitrary decomposition, the symmetric wavelet kernels and the bypass start of
 ISO/IEC 15444-2:2023, as raw J2K and HTJ2K codestreams. They are implemented from
-the text and self-checked.
+the text and self-checked. The [independent comparisons](part2-qualification.md)
+identify the specific exchanges verified with other implementations.
 
 An image encoded without them is as before: the codestream is one of Part 1 or
 Part 15, byte for byte what the encoder wrote before it knew Part 2.
@@ -855,7 +856,11 @@ and the readings that it follows. The transform of any kernel is the encoder's o
 with no function of the decoder's. The factors of 9-7 for a component that has a
 decomposition alone are the ones that both use for Part 1.
 
-**No interoperability is claimed.** OpenJPEG 2.5, OpenJPH 0.32 and FFmpeg 9 were
+The [repeatable Part 2 comparison](part2-qualification.md) checks a separate
+set of cases in both directions where a writer is available. The following
+earlier survey alone gives no interoperability guarantee.
+
+OpenJPEG 2.5, OpenJPH 0.32 and FFmpeg 9 were
 run on 28 small codestreams that use one extension each. OpenJPH refused gamma
 curves, tables and extended quantisation styles. OpenJPEG refused DC offsets,
 gamma curves and tables. FFmpeg refused extended quantisation styles. A reader

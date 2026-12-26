@@ -1,10 +1,10 @@
 # Part 2 symmetric kernels
 
-Status: decoded, from raw J2K and HTJ2K codestreams. Self-checked only: no
-independent decoder or reference image has confirmed these samples.
+Status: decoded from raw J2K and HTJ2K codestreams. See
+[evidence](#evidence) for the observed differences in lifting order.
 
 Part 1 has two wavelet transforms, the reversible 5-3 and the irreversible 9-7.
-With ISO/IEC 15444-2:2021 Annex G a codestream can describe its own, as lifting
+With ISO/IEC 15444-2:2023 Annex G a codestream can describe its own, as lifting
 steps with a filter that is symmetric about its middle sample. An ATK marker
 segment holds the steps, and COD and COC name it by index where Part 1 gives the
 transform. `crates/emuella-j2k-codestream/src/part2/kernel.rs` checks each
@@ -73,7 +73,7 @@ for kernels in use.
 
 ## Readings of the text
 
-Page numbers are PDF pages of ISO/IEC 15444-2:2021.
+Page numbers are PDF pages of ISO/IEC 15444-2:2023.
 
 | Subject | Text | Reading in use | Reason, and the other readings |
 |---|---|---|---|
@@ -144,16 +144,20 @@ normalisation in use, and all satisfy it.
 The C ABI and the Python binding decode one such codestream and must match the
 Rust facade.
 
-What remains unproved is agreement with an independent implementation: no
-optional corpus codestream uses this extension. The installed OpenJPH 0.32, run
-on codestreams that this project [encoded](part2-encoding.md#evidence), takes the
+The [Part 2 comparison](part2-qualification.md) found a difference in
+lifting order. No optional corpus codestream uses this extension.
+OpenJPH 0.32, run on codestreams that this project
+[encoded](part2-encoding.md#evidence), takes the
 lifting steps in the order of the ATK marker segment. This project starts with
 the last of them, as G.2.2.2 (page 98) does. With the steps written in the
 opposite order four such kernels came back exactly or within the steps.
 
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision
+The retrieval is [catalogued as 2021](part2-qualification.md#interpretation).
+The pages cited here are from the 2023 edition identified in that text.
+
+ISO/IEC 15444-2:2023, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: A.2.1 (PDF page 27), A.2.3 (pages
 28–30), A.3.5 (pages 38–40), Annex G (pages 96–102) and J.3.2 (pages 144–145).
 ISO/IEC 15444-1:2024, retrieval revision

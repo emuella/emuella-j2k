@@ -1,9 +1,9 @@
 # Part 2 trellis coded quantisation
 
-Status: decoded, from raw J2K and HTJ2K codestreams. Self-checked only: no
-independent decoder or reference image has confirmed these samples.
+Status: decoded from raw J2K and HTJ2K codestreams. See
+[evidence](#evidence) for comparisons with scalar reconstruction.
 
-Trellis coded quantisation (ISO/IEC 15444-2:2021 Annex D) codes each
+Trellis coded quantisation (ISO/IEC 15444-2:2023 Annex D) codes each
 coefficient with one of two quantisers whose values interleave. Which one
 depends on the parities of the indices before it in the code-block, so a
 decoder that follows them recovers a step of half the signalled size without
@@ -52,7 +52,7 @@ marker segment or the decomposition levels, is invalid input.
 
 ## Readings of the text
 
-Page numbers are PDF pages of ISO/IEC 15444-2:2021.
+Page numbers are PDF pages of ISO/IEC 15444-2:2023.
 
 | Subject | Text | Reading in use | Reason, and the other readings |
 |---|---|---|---|
@@ -104,12 +104,17 @@ trellis with other connections or signs would lose that gain.
 The C ABI and the Python binding decode one such codestream and must match the
 Rust facade.
 
-What remains unproved is agreement with an independent implementation: no
-optional corpus codestream uses this extension.
+In the [Part 2 comparison](part2-qualification.md) OpenJPEG returned the
+same values as scalar reconstruction of the indices for classic and HT
+blocks. This does not establish agreement on full trellis reconstruction.
+No optional corpus codestream uses this extension.
 
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision
+The retrieval is [catalogued as 2021](part2-qualification.md#interpretation).
+The pages cited here are from the 2023 edition identified in that text.
+
+ISO/IEC 15444-2:2023, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: A.2.4 (PDF pages 31–33) and Annex D
 (pages 57–63). ISO/IEC 15444-1:2024, retrieval revision
 `34e5d1639b9f121807e620c001893ca9d2c8f977`: A.6.4, A.6.5, D.1, D.3 and E.1.

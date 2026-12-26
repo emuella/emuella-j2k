@@ -1,10 +1,10 @@
 # Part 2 visual masking
 
 Status: decoded, from raw J2K and HTJ2K codestreams with an irreversible
-wavelet transform. Implemented from the text and self-checked: no independent
-decoder or reference image has confirmed these samples.
+wavelet transform. See [evidence](#evidence) for the mask tested with
+other readers.
 
-With ISO/IEC 15444-2:2021 Annex E an encoder compresses the range of each
+With ISO/IEC 15444-2:2023 Annex E an encoder compresses the range of each
 wavelet coefficient by an amount that depends on the coefficients coded before
 it, so that one step quantises busy areas more coarsely than smooth ones. A VMS
 marker segment (A.3.2, PDF pages 35–36) gives the parameters.
@@ -59,7 +59,7 @@ tile-component masks nothing, and neither of the first two rules applies to it.
 
 ## Readings of the text
 
-Page numbers are PDF pages of ISO/IEC 15444-2:2021. |φ| is the number of
+Page numbers are PDF pages of ISO/IEC 15444-2:2023. |φ| is the number of
 coefficients in a neighbourhood.
 
 | Subject | Text | Reading in use | Reason, and the other readings |
@@ -116,12 +116,16 @@ The C ABI and the Python binding decode one codestream that uses this extension
 and must match the Rust facade. The `general_part1_decode` fuzz target decodes
 Part 2 codestreams through the facade.
 
-What remains unproved is agreement with an independent implementation: no
-optional corpus codestream uses this extension.
+In the [Part 2 comparison](part2-qualification.md) FFmpeg returned the
+unmasked values for both classic and HT blocks, as did OpenJPH for HT.
+No optional corpus codestream uses this extension.
 
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision
+The retrieval is [catalogued as 2021](part2-qualification.md#interpretation).
+The pages cited here are from the 2023 edition identified in that text.
+
+ISO/IEC 15444-2:2023, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: A.3.2 (PDF pages 35–36) and Annex E
 (pages 68–71). ISO/IEC 15444-1:2024, retrieval revision
 `34e5d1639b9f121807e620c001893ca9d2c8f977`: B.7, E.1 and H.1.

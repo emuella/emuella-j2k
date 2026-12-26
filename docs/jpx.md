@@ -9,8 +9,9 @@ Composition box, one picture at a time, and `compose_jpx_thread` goes on with
 the instructions of Compositing Layer Extensions boxes. `write_jpx`
 [writes a file](#writing-a-file) with any of this.
 
-Clauses that name no part are of ISO/IEC 15444-2:2021 (Rec. ITU-T T.801),
-retrieval revision `cfb91bb6371f797e23b4a589faa555746fef4be6`. Those that name
+Clauses that name no part are of ISO/IEC 15444-2:2023 (Rec. ITU-T T.801),
+the edition identified by the text at retrieval revision
+`cfb91bb6371f797e23b4a589faa555746fef4be6`, catalogued as 2021. Those that name
 Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 `34e5d1639b9f121807e620c001893ca9d2c8f977`. Pages are PDF pages.
 
@@ -607,6 +608,10 @@ depth or the box limit.
 
 ## Evidence
 
+The [repeatable picture comparison](qualify-jpx.md) checks complete layers
+and frames against project-authored maps. It distinguishes a reader giving
+the background alone from one giving a composed picture.
+
 This is implemented from the text and self-checked, but for what
 [other programs](#as-read-by-other-programs) could read and for
 [three measured files](#annex-h-of-isoiec-15444-4). The tests in
@@ -636,8 +641,8 @@ scaling, both kinds of opacity over opaque, partly opaque and empty pictures, 8
 and 16 bits, sequences, layers that do not persist, layers that are used again,
 and sets that repeat with and without an end. They state instructions that never
 make a picture and hostile sizes, cut a file whose instructions have every
-parameter at every byte, and change each of its bytes. Nothing independent has
-checked them.
+parameter at every byte, and change each of its bytes. These are internal
+checks.
 
 Layer extensions and presentation threads are implemented from the text and
 self-checked in the same way. The tests in
@@ -702,16 +707,16 @@ opacity by a `cdef` or an `opct` box, a palette, the baseline brand, metadata,
 resolutions, two layers, two registered codestreams of the same and of half the
 size, compositions with offsets and turned layers, an extension, and a codestream
 in a `j2cx` box. The two that nothing read have a codestream in pieces, in order
-and out of order: no installed program looks for an `ftbl` box.
+and out of order: no reader in that comparison found the `ftbl` box.
 No JPX file that holds a codestream with extensions of Part 2 was given to another
 program.
 
 So other programs have checked the structure of the written files up to their
-codestreams, and the colour, palette and `cdef` boxes in `jp2h`. None of them
+codestreams, and the colour, palette and `cdef` boxes in `jp2h`. None of the readers in that comparison
 reads a `jplh`, `creg`, `comp` or `jclx` box, or writes a JPX file. Registration,
 composition, threads, pieces and every reading above on the samples of a layer or
-a picture remain implemented from the text and self-checked, but for what the
-files of Annex H show.
+a picture have no independent confirmation from that survey. The files of
+Annex H provide separate measurements.
 
 ### Annex H of ISO/IEC 15444-4
 

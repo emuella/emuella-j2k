@@ -1,10 +1,9 @@
 # Part 2 DC offsets, deadzone adjustments and precinct lengths
 
-Status: the variable DC offsets of ISO/IEC 15444-2:2021 Annex B and the
+Status: the variable DC offsets of ISO/IEC 15444-2:2023 Annex B and the
 variable scalar quantisation of Annex C are decoded from raw J2K and HTJ2K
 codestreams, and codestreams that carry the precinct lengths of A.3.14 are
-decoded. All three are implemented from the text and self-checked: no
-independent decoder or reference image has confirmed them.
+decoded. See [evidence](#evidence) for the settings tested.
 
 - A DCO marker segment gives each codestream component an offset that takes
   the place of the Part 1 DC level shift (A.3.1, PDF pages 34–35, and B.2, page
@@ -66,7 +65,7 @@ These are invalid input:
 
 ## Readings of the text
 
-Page numbers are PDF pages of ISO/IEC 15444-2:2021.
+Page numbers are PDF pages of ISO/IEC 15444-2:2023.
 
 | Subject | Text | Reading in use | Reason, and the other reading |
 |---|---|---|---|
@@ -120,12 +119,17 @@ adjustments of zero and precinct lengths each leave a decode as it was.
 The C ABI and the Python binding decode one codestream with all three and must
 match the Rust facade.
 
-What remains unproved is agreement with an independent implementation: no
-optional corpus codestream uses these extensions.
+In the [Part 2 comparison](part2-qualification.md) OpenJPEG returned the
+ordinary level-shift and scalar-quantisation control values on the offset
+and deadzone cases respectively. That comparison did not test precinct
+lengths. No optional corpus codestream uses these extensions.
 
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision
+The retrieval is [catalogued as 2021](part2-qualification.md#interpretation).
+The pages cited here are from the 2023 edition identified in that text.
+
+ISO/IEC 15444-2:2023, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: A.2.4 (PDF pages 31–33), A.3.1
 (pages 34–35), A.3.14 (pages 51–52), Annex B (pages 53–54) and Annex C (pages
 55–56). ISO/IEC 15444-1:2024, retrieval revision

@@ -1,10 +1,11 @@
 # Part 2 non-linear point transforms
 
-Status: the three transforms of ISO/IEC 15444-2:2021 Annex K, a gamma curve, a
+Status: the three transforms of ISO/IEC 15444-2:2023 Annex K, a gamma curve, a
 look-up table and the conversion of binary complement to sign-magnitude, are
-decoded from raw J2K and HTJ2K codestreams. They are implemented from the text
-and self-checked: no independent decoder has confirmed the curves and tables yet.
-[Evidence](#evidence) says what was measured against reference images.
+decoded from raw J2K and HTJ2K codestreams. The [Part 2 comparison](part2-qualification.md)
+found agreement on reversible signed conversion. It did not establish
+agreement on gamma curves or tables. See [evidence](#evidence) for the
+measurements against reference images.
 
 A codestream may store image components after a non-linear curve. NLT marker
 segments give the inverse curve and the depth of its results (A.3.10, PDF pages
@@ -70,7 +71,7 @@ checked against that component.
 
 ## Readings of the text
 
-Page numbers are PDF pages of ISO/IEC 15444-2:2021.
+Page numbers are PDF pages of ISO/IEC 15444-2:2023.
 
 | Subject | Text | Reading in use | Reason, and the other reading |
 |---|---|---|---|
@@ -126,10 +127,11 @@ with that of the platform.
 The C ABI and the Python binding decode one such codestream and must match the
 Rust facade.
 
-What remains unproved is agreement with an independent implementation. Signed
-tables have no external reference at all. For the sign-magnitude conversion there
-are only the codestreams of our own encoder, which one other decoder [read as we
-do](part2-encoding.md#evidence), except at the ends of the range of 8 bits.
+The [repeatable comparison](part2-qualification.md) omits signed tables.
+For sign-magnitude conversion it checks signed HT codestreams with OpenJPH
+in both directions, including the ends of the range. It also
+isolates an eight-bit irreversible discrepancy seen in the
+[earlier survey](part2-encoding.md#evidence).
 The optional codestream `nlt1.j2k` codes a gamma curve after the Part 1
 irreversible component transform. It has references without error bounds, so the
 distance from them is only [measured](testing.md#annex-h-measurements): every
@@ -137,6 +139,9 @@ component is within 2 of its reference.
 
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision
+The retrieval is [catalogued as 2021](part2-qualification.md#interpretation).
+The pages cited here are from the 2023 edition identified in that text.
+
+ISO/IEC 15444-2:2023, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: A.3.10 (PDF pages 46–48) and Annex
 K (pages 146–150).

@@ -59,6 +59,6 @@ client.close();
 - **It blocks**, and sends one request at a time.
 
 [`docs/jpip.md`](../../docs/jpip.md#the-server) describes the server and the
-client, their limits and the readings chosen. They are implemented from the text
-and self-checked: no other JPIP program has been tried with either. The package is
-not published.
+client, their limits and the readings chosen. The
+[independent comparisons](../../docs/jpip-qualification.md) describe which
+requests worked with CADI 3.1 and which failed. The package is not published.

@@ -10,9 +10,10 @@ edition 2 (12/2022), retrieval revision
 `22382b710222cc98b16da9afde6421abf07c39ef`. Pages are PDF pages. A third edition
 (June 2026) exists. This project does not hold it and claims nothing of it.
 
-What is described here is implemented from the text and self-checked. No other
-JPIP program has been tried against it, and conformance to a profile of Annex J
-(pages 107 to 110) is not claimed.
+Emuella implements the protocol from the text. The
+[independent comparisons](jpip-qualification.md) cover a small subset of the
+client and server over HTTP. Conformance to a profile of Annex J (pages 107 to
+110) is not claimed.
 
 ## Parts
 
@@ -337,7 +338,7 @@ the original. These differ:
 
 - Each tile has one tile-part, in the order of the tiles.
 - Packet headers are in the packets. TLM, PLM, PLT, PPM and PPT are left out, and
-  so are the precinct lengths of Part 2, RLT (ISO/IEC 15444-2:2021 A.3.14, PDF
+  so are the precinct lengths of Part 2, RLT (ISO/IEC 15444-2:2023 A.3.14, PDF
   pages 51 and 52), since what they say would be false. They are the only marker
   segments of Part 2 with the lengths of packets.
 - Rsiz no longer declares Part 2 where RLT was all that the headers use of it, or
@@ -552,8 +553,14 @@ The error has the reason that the last response gave. Reason 7, a limit of the
 response, may also mean that the server was busy and out of time, so another try
 later can help. Reason 255 may stand for a fault that passes.
 
-A client that knows nothing of an image can fetch a query without a window. That
-brings the headers, after which `Client::image_size` has the size.
+A client that knows nothing of an image can use `Query::default()` to request
+the headers without image data (C.4.2, page 45 and C.5.1, page 54). Check
+`Client::image_size` even after the server reports that the window is complete.
+It returns `None` if the cache still lacks a readable image area. For example,
+an EOR with reason 2 alone leaves a new client without a size. A caller that
+already knows the frame size can set `Query::fsiz` on the first request and
+[fetch the window directly](../crates/emuella-jpip-http/examples/qualify.rs).
+
 `Client::image_area` tells where the image is on its reference grid. The frame of a
 resolution runs from the start to the end of that area, each divided by the power of
 two and rounded up, and that is not always the size divided.
@@ -909,5 +916,6 @@ is told. A run of two seconds is one of the tests:
   64 MiB of what it was after the first. These are looked at only where the system
   has `/proc`.
 
-No other JPIP program has read these data-bins, or talked to this server or this
-client.
+The [optional CADI comparisons](jpip-qualification.md) exercise the client and
+server separately, including cases in which a successful HTTP response does
+not yield the requested picture.
