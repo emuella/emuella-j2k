@@ -855,7 +855,11 @@ and the readings that it follows. The transform of any kernel is the encoder's o
 with no function of the decoder's. The factors of 9-7 for a component that has a
 decomposition alone are the ones that both use for Part 1.
 
-**No interoperability is claimed.** OpenJPEG 2.5, OpenJPH 0.32 and FFmpeg 9 were
+The [repeatable Part 2 comparison](part2-qualification.md) checks a separate
+set of cases in both directions where a writer is available. The following
+earlier survey alone gives no interoperability guarantee.
+
+OpenJPEG 2.5, OpenJPH 0.32 and FFmpeg 9 were
 run on 28 small codestreams that use one extension each. OpenJPH refused gamma
 curves, tables and extended quantisation styles. OpenJPEG refused DC offsets,
 gamma curves and tables. FFmpeg refused extended quantisation styles. A reader

@@ -126,10 +126,11 @@ with that of the platform.
 The C ABI and the Python binding decode one such codestream and must match the
 Rust facade.
 
-What remains unproved is agreement with an independent implementation. Signed
-tables have no external reference at all. For the sign-magnitude conversion there
-are only the codestreams of our own encoder, which one other decoder [read as we
-do](part2-encoding.md#evidence), except at the ends of the range of 8 bits.
+Signed tables have no external reference. For sign-magnitude conversion the
+[repeatable comparison](part2-qualification.md) checks signed HT codestreams
+with OpenJPH in both directions, including the ends of the range. It also
+isolates an eight-bit irreversible discrepancy seen in the
+[earlier survey](part2-encoding.md#evidence).
 The optional codestream `nlt1.j2k` codes a gamma curve after the Part 1
 irreversible component transform. It has references without error bounds, so the
 distance from them is only [measured](testing.md#annex-h-measurements): every

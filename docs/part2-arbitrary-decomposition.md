@@ -158,8 +158,10 @@ wide index. Another combines a wide index with an ADS in a tile-part header.
 The C ABI and the Python binding decode one such codestream and must match the
 Rust facade.
 
-What remains unproved is agreement with an independent implementation: no
-optional corpus codestream uses this extension.
+The [independent comparison](part2-qualification.md) found exact agreement
+with OpenJPH on one HT stream with a wide DFS index selected by COC.
+That result does not cover the compact writer or ADS. No optional corpus
+codestream uses this extension.
 
 ## References
 
