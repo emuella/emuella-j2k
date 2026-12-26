@@ -33,42 +33,27 @@ origins and dimensions. RPCL and PCRL progression is admitted only over
 components whose sampling separations are powers of two, as ISO/IEC
 15444-1:2024 B.12.1.3 and B.12.1.4 require; other separations are refused as
 invalid input and decode through CPRL or the layer- and resolution-major
-orders. Full-image
-`DecodeMode::Components` requests are served, for all or selected components;
-for a raw J2K or HTJ2K codestream, or a JP2 or JPH file, whose codestream
-this path admits, they are served with a quality-layer limit as well, and so
-are component-mode partial requests that the domain adapter does not admit.
-Full-image rendered requests for these raw codestreams and for JP2 files that
-wrap them are served by the
-[general presentation](jp2-presentation.md#general-presentation); rendered
-requests keep the existing single-layer rule for quality-layer limits.
+orders.
 
-Every decode runs on this path. A request that one of the admission
-predicates kept from retired routes admits goes to the domain adapter, route
-`general-part1-domain-adapter`, and every other request to the general path,
-route `general-part1`
-([retired bounded routes](#retired-bounded-routes)). Two kinds of kept
-predicate send no request to the domain adapter: `decode` serves a
-one-component native HTJ2K component-grid admission on the general path, since
-that codestream has no component transformation, and the predicates of the
-retired full-image HT routes R7 and R8 only bound the requests that
-`decode_htj2k_with_workspace` serves, as `decode` does, rather than declining
-them with `Ok(None)`. With the `std` feature,
-a component request that an HT admission predicate admits but whose request
-the domain adapter refuses as `Unsupported`, such as a reduction, a component
-selection or a window outside the admitted shape, is served by the general
-path: full-image `DecodeMode::Components` requests through `decode`,
-`decode_shape`, `decode_component_info`, `decode_into` and
-`IncrementalDecoder`, and partial requests through `decode_partial`,
-`decode_partial_into` and their descriptions. A refusal other than
-`Unsupported`, such as damaged data, still fails closed, and when the general
-path refuses the codestream as well, the domain adapter's refusal stands.
+Full-image `DecodeMode::Components` requests can select all or some components
+and limit the quality layers. The [general presentation](jp2-presentation.md#general-presentation)
+serves full rendered requests for raw J2K and HTJ2K codestreams and for JP2
+and JPH files. Full rendered requests refuse explicit quality-layer limits.
 
-`decode_partial` serves component requests for these inputs, for the whole
-image, a `Region` or a `TileSelection`, at full resolution or at
-`ResolutionLevel::Reduced { discard_levels }`, with or without
-`max_quality_layers`, where the domain adapter does not admit the request, so a
-request that the adapter serves keeps its route and output. A reduction by d
+The general decoder reports `general-part1` or, for the component-zero
+selections described below, `general-part1-domain-adapter`. The adapter
+preserves samples before the inverse component transformation. Once it
+accepts a request, a reconstruction failure is final. A one-component HT
+grid needs no adapter because the two domains coincide. With `std`, an HT
+grid can admit a codestream while declining a particular selection,
+reduction or window. In that case an `Unsupported` result can still allow
+general admission for that request. Other errors, including damaged data,
+stand. The narrower [HT workspace admission](#htj2k-decoding-and-support-admission)
+governs when that API returns `Ok(None)`.
+
+`decode_partial` accepts the whole image, a `Region` or a `TileSelection`,
+at full resolution or at `ResolutionLevel::Reduced { discard_levels }`,
+with or without `max_quality_layers`. A reduction by d
 levels returns each selected component on its own grid with the reduced
 tile-component bounds ⌈tc / 2^d⌉ of ISO/IEC 15444-1:2024 B.5, equation B-14
 (pages 85–86), and `ImageInfo` reports the reduced image area; tiles and
@@ -88,8 +73,8 @@ reference grid. A region whose projection holds no sample of a selected
 component, or of the reference grid, returns `InvalidParameter`. A tile
 selection is the region of that tile's part of the image area. A region equal
 to the whole image is the whole-image request. `decode_partial_info` describes
-exactly the image the decode returns, choosing its route as the decode does,
-and refuses a request that the decode refuses with the decode's error.
+the output geometry for the same request as the decode. A damaged packet
+can still cause reconstruction to fail after a successful description.
 `decode_partial_component_info` matches the decode whenever it resolves
 descriptors. A partial request that the domain adapter does not admit, for
 example a whole-image request for every component of a single-tile 9/7
@@ -214,12 +199,26 @@ the codestream-component admissions below
 ([general Part 1 component decode](#general-part-1-component-decode)); the
 native HTJ2K routes that once served selected HTONLY profiles are retired
 ([retired bounded routes](#retired-bounded-routes)).
-`decode_htj2k_with_workspace` follows `decode`: a request that it serves
-returns the image that `decode` returns, without the workspace; it keeps every
-refusal and error of `decode` unchanged, including those for rendered
-requests, and still returns `Ok(None)` for an all-component request of the
-inputs that the retired routes never served. This is not general Part 15 or
-JPEG 2000 conformance.
+`decode_htj2k_with_workspace` is a compatibility operation with a distinct
+return contract. Its workspace retains no storage. Use `decode` when every
+supported format should produce an image or an error.
+
+| Input or request | `decode_htj2k_with_workspace` | `decode` |
+|---|---|---|
+| Admitted raw lossless HT greyscale, native components | `Ok(Some(image))` | `Ok(image)` |
+| Ordinary classic Part 1 greyscale, all components | `Ok(None)` | `Ok(image)` |
+| That lossless HT input at 16 bits, rendered | `Unsupported` with `ColorModel` | Rendered image |
+| Component index 1 on that single-component HT input | `Unsupported` with `ComponentLayout` | `InvalidParameter` |
+| Empty bytes | `TruncatedInput` | `TruncatedInput` |
+
+These are [tested examples](../crates/emuella-j2k-test-support/tests/decode_choices.rs).
+`None` also occurs for all-component requests on some supported HT inputs.
+It is neither a format test nor the result of catching every error.
+Input validation and budget checks can fail before the optional decision.
+For an unsupported raw HT or JPH component request, the general decoder
+can still supply an image. If that retry fails or needs the domain adapter,
+the initial refusal stands. This retry excludes rendered requests.
+See [choosing a decoder](rust-api.md#choosing-a-decoder) for migration.
 
 HTMIX codestreams decode through the general Part 1 path
 ([HTMIX decoding](htmix-decoding.md)), independently of MULTIHT permission

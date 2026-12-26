@@ -1,7 +1,7 @@
 # General Part 1 decode path
 
-The general Part 1 path decodes any classic Part 1 codestream, and any
-HTJ2K codestream whose code-blocks are all HT code-blocks (ISO/IEC 15444-15),
+The general Part 1 path decodes classic Part 1 and HTJ2K codestreams
+(including [HTMIX](htmix-decoding.md))
 inside a construct-based admission envelope, deriving each behaviour from the
 standard rather than from a profile. This document is its design record. The
 public contract for each admitted request lives in the
@@ -9,49 +9,34 @@ public contract for each admitted request lives in the
 
 ## Place in the decode route
 
-Every decode runs on this path. `decode` first tests the admission predicates
-kept from the retired bounded routes: a request that one admits goes to the
-path's domain adapter, which returns codestream components before the inverse
-component transformation, and every other request goes to the path itself
-([retired bounded routes](decoding-profiles.md#retired-bounded-routes)). A
-one-component native HTJ2K component-grid admission goes to the path itself,
-since its codestream and image domains coincide, and the predicates kept from
-the retired full-image HT routes R7 and R8 only bound the requests that
-`decode_htj2k_with_workspace` serves. Their
-admission and outputs are those of the routes they replaced. The path is
-reached for raw J2K and HTJ2K codestreams and for [JP2 and JPH
-files](jp2-presentation.md#component-mode) in `DecodeMode::Components`, and in
-`DecodeMode::Rendered` for raw codestreams and JP2 and JPH files through the
-[general presentation](jp2-presentation.md#general-presentation). A full-image
-`DecodeMode::Components` request with a quality-layer limit, for a raw J2K or
-HTJ2K codestream, or a JP2 or JPH file, whose codestream this path admits,
-skips the domain adapter, whose admissions refuse such a limit. Rendered
-requests keep their existing layer-limit handling. Native component samples
-remain the compatibility anchor. `decode_partial`, its target and component
-information, `decode_partial_into`, `IncrementalDecoder` and partial work plans
-serve a raw codestream, or a JP2 or JPH file, whose codestream this path admits
-for any request that the domain adapter does not admit: the whole image, a
-region or a tile, at full or reduced resolution, for all or selected
-components, with or without a quality-layer limit. A reduction synthesises only
-the retained levels rather than cropping or resampling a full decode. A region
-or tile reads the packets of only the tiles it intersects and decodes, in them,
-only the code-blocks whose coefficients reach it through the synthesis filters
-(ISO/IEC 15444-1:2024 Annex F); no partial request is served by cropping a full
-decode. `decode_shape` and inspection support status use the same admission
-predicate, so a shape or a `Supported` status is only reported for a request
-the path can decode.
+The general decoder reconstructs components of raw J2K and HTJ2K
+codestreams and [JP2 and JPH files](jp2-presentation.md#component-mode).
+For specific in-memory component-zero selections its
+[domain adapter](decoding-profiles.md#general-part-1-component-decode)
+preserves the samples before the inverse component transformation.
+A quality-layer limit bypasses those full-image admissions.
+[General presentation](jp2-presentation.md#general-presentation) resolves
+rendered channels. Full-image rendering refuses explicit layer limits.
+
+Partial requests can select the whole image, a region or a tile, at full or
+reduced resolution, for all or selected components, with or without a
+quality-layer limit. A reduction synthesises only the retained levels. A
+region or tile reads packets only from intersecting tiles and decodes only
+the code-blocks whose coefficients reach it through the synthesis filters
+(ISO/IEC 15444-1:2024 Annex F). No partial request crops a full decode.
+Inspection classifies the input. `decode_shape` checks a particular request,
+which can still fail when reconstructing samples.
 
 ## Open-once source, cancellation and threading
 
 `SourceDecoder<S>` serves the general path from a positioned
 `CodestreamSource` without holding the codestream in memory. Opening scans the
 main header and every tile-part header once with the `Part1SourceIndex`
-scanner, under the same `Part1SourceIndexLimits`, in a general mode: a final
-tile-part whose Psot is zero runs to the EOC that ends the source (ISO/IEC
-15444-1 A.4.2), and the strict-native origin checks of the index do not
-apply. The scan checks the tile-part sequence against any TLM and the packet
-organisation markers, then admits the retained header bytes as the in-memory
-path does. The decoder keeps those compact header bytes, the parse whose
+scanner under the same `Part1SourceIndexLimits`. A final tile-part whose
+Psot is zero runs to the EOC that ends the source (ISO/IEC 15444-1 A.4.2).
+Only the index additionally requires Part 1 inspection. The scan checks
+the tile-part sequence against any TLM and the packet organisation markers,
+then admits the retained header bytes as the in-memory path does. The decoder keeps those compact header bytes, the parse whose
 marker offsets index them, the admission and each tile-part payload's source
 position. A request plans from them without a read, then reads only the
 tile-part payloads of the tiles it needs, validating each span against the
@@ -149,24 +134,18 @@ dropped, and storage that would exceed it is freed. `retained_bytes`
 reports what is kept and `release_retained` frees it. Nothing kept changes a
 decoded sample, an error or the bytes a request reads.
 
-A decode can take its coefficient planes and per-thread scratch from a
-caller's `GeneralPart1Storage`, named by `GeneralPart1Control`'s `storage`,
-which keeps them within the same 64 MiB bound and keeps no plan. A
-`SourceDecoder` decode given one uses it in place of its own storage and
-still uses and keeps its tile plans. `Part1DecodeWorkspace` holds one:
-`execute_prepared_part1_decode` uses it for every prepared request, a source
-index's included, and `decode_partial_into_with_workspace` for the requests
-this path serves. The workspace's capacity accessors, and the C ABI's
-workspace fields, report the largest plane and scratch it keeps.
+With `std`, `Part1DecodeWorkspace` retains up to 64 MiB of coefficient
+planes and per-thread scratch. It holds no tile plans. Prepared execution
+uses that workspace even when an index supplies the tile plans.
+`SourceDecoder` manages its own storage. See
+[caller-owned output](caller-owned-output.md#validation-failures-and-reuse)
+for the memory calls that can reuse scratch.
 
-`SourceDecoder`'s `_with_work` methods also return each request's
-`Part1DecodeWork`: decoded code-blocks and their coefficients, and the
-coefficients, values, lifting updates and output samples of each whole or
-windowed synthesis. The prepared items decode on this path, and
+`SourceDecoder` methods ending in `_with_work` report `Part1DecodeWork`,
+including decoded code-blocks, coefficients and synthesis operations.
 `execute_prepared_part1_decode` reports the same counts for the same
-request.
-The counts depend only on the request, not on the thread budget or on what
-was kept.
+request when collection is enabled, and zeroes by default. Counts depend
+on the reconstruction requested, independently of thread budget and reuse.
 
 ## Admission
 

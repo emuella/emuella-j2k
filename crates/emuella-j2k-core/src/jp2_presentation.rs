@@ -240,11 +240,9 @@ impl Plan {
     }
 }
 
-/// Hand a rendered request that the retired bounded JP2 presentation
-/// admitted to the general presentation, by refusing it as unsupported
-/// before the kept admission predicates run, where that presentation ran.
-/// Every caller of those predicates, the full decode and its shape, falls
-/// back to the general presentation on such a refusal of a rendered request.
+/// The first presentation check in full-image discovery and execution.
+/// A recognised mapped JP2 request returns Unsupported here so the caller
+/// resolves the channels with the general presentation.
 pub(crate) fn hand_off_to_general_presentation(
     input: &[u8],
     metadata: &Metadata,

@@ -1,12 +1,12 @@
-//! Rendered presentation of inputs that only the general Part 1 path decodes.
+//! Rendered presentation on the general Part 1 decoder.
 //!
 //! A JP2 or JPH file's palette, component mapping and channel definitions
 //! (ISO/IEC 15444-1:2024 I.5.3.4 to I.5.3.6, as ISO/IEC 15444-15:2019 Annex D
 //! extends them for JPH) are applied to the image components the general
 //! path reconstructs, at any precision the path admits, either sign and any
 //! component count. A raw codestream carries no channel metadata, so one
-//! component renders as greyscale and three as RGB, as on the
-//! profile-scoped routes. Enumerated sYCC is converted to sRGB, and so are
+//! component renders as greyscale and three as RGB.
+//! Enumerated sYCC is converted to sRGB, and so are
 //! channels that a restricted ICC profile describes (I.5.3.3) or that a JPH file
 //! gives code points of Rec. ITU-T H.273. See
 //! docs/jp2-presentation.md for the contract. A caller can opt in to any ICC
@@ -90,11 +90,10 @@ pub(crate) fn channel_format(bits: u8, signed: bool) -> Result<SampleFormat> {
     SampleFormat::with_byte_order(bits, signed, (bits > 8).then_some(SampleEndian::Little))
 }
 
-/// Resolve a rendered request that the full decode refused as unsupported,
-/// both its kept admission predicates and the general Part 1 component path,
-/// for a JP2 or JPH file or raw codestream whose codestream the general Part 1
-/// admission accepts and whose components hold at most 64 Mi samples. Returns
-/// `None` when the general path does not apply, so that refusal stands.
+/// Resolve the whole-image presentation for discovery, owned or caller-owned
+/// decoding and diagnostics. Check the codestream admission and output bounds
+/// before reconstruction. Return `None` when presentation does not apply,
+/// so the caller can preserve its original refusal.
 pub(crate) fn for_request<'a>(
     input: &'a [u8],
     metadata: &Metadata,

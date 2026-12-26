@@ -152,14 +152,22 @@ The selected independent U8 full-image profile has the maintained
 [native-plane publication contract](native-planes.md#atomic-full-image-publication-contract).
 [JP2 mapped presentation](jp2-presentation.md) and
 [eight-component coding](native-eight-components.md) own their distinct
-publication guarantees. Do not extend those guarantees to prepared, partial
-or neighbouring profiles.
+publication guarantees.
 
-Caller-owned output alone does not imply zero allocation, zero copy or a
-performance advantage. `decode_partial_into_with_workspace` keeps
-the [general Part 1 path's](general-part1-decode.md) coefficient planes and
-scratch in a `Part1DecodeWorkspace` between calls, and so does
-`decode_into_with_workspace` for component requests that path serves; rendered
-requests leave the workspace unused. This example needs no prepared
-state or shared workspace. Keep any reuse, execution limits and source lifetime
-assumptions within the [positioned-source contract](part1-source-index.md).
+| Operation | Publication on failure |
+|---|---|
+| `decode_into`, `decode_partial_into` and their workspace variants | General Part 1 component writes wait for all required tiles. The same guarantee applies with or without retained scratch. Use the profile contracts above for other full-image writes. |
+| `decode_rendered_partial_into` | Decoding and rendering must complete before the caller's storage changes. Mixed channel formats are refused. |
+| `execute_prepared_part1_decode` | Validates planar rows before tile decoding. Failure, including a read error, leaves them unchanged. |
+| `SourceDecoder::decode_into`, `decode_into_with_stop` and `decode_into_with_work` | A failed or cancelled request leaves the target unchanged. Use the layout from the request itself. |
+
+`decode_into_with_workspace` and `decode_partial_into_with_workspace`
+can retain scratch for direct writes. Copying an owned presentation result
+uses no caller scratch. A raw Part 2 decode can use the workspace in either
+mode. With `std`, `Part1DecodeWorkspace` retains up to 64 MiB by capacity.
+Without `std` it retains nothing. `clear()` keeps the capacity. Drop the
+workspace to release it. The compatibility setting
+`set_lossy_ht_spatial_region_memory_limit` records a value only, so use
+[request limits](rust-api.md#caller-decode-limits) to budget output.
+Caller storage does not guarantee zero allocations or copies. See
+[choosing a decoder](rust-api.md#choosing-a-decoder) for execution and reuse.
