@@ -10,9 +10,10 @@ edition 2 (12/2022), retrieval revision
 `22382b710222cc98b16da9afde6421abf07c39ef`. Pages are PDF pages. A third edition
 (June 2026) exists. This project does not hold it and claims nothing of it.
 
-What is described here is implemented from the text and self-checked. No other
-JPIP program has been tried against it, and conformance to a profile of Annex J
-(pages 107 to 110) is not claimed.
+Emuella implements the protocol from the text. The
+[independent comparisons](jpip-qualification.md) cover a small subset of the
+client and server over HTTP. Conformance to a profile of Annex J (pages 107 to
+110) is not claimed.
 
 ## Parts
 
@@ -909,5 +910,6 @@ is told. A run of two seconds is one of the tests:
   64 MiB of what it was after the first. These are looked at only where the system
   has `/proc`.
 
-No other JPIP program has read these data-bins, or talked to this server or this
-client.
+The [optional CADI comparisons](jpip-qualification.md) exercise the client and
+server separately, including cases in which a successful HTTP response does
+not yield the requested picture.
