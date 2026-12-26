@@ -117,6 +117,16 @@ fn main() {
     std::fs::write(destination.join("described.planes"), planes.concat()).unwrap();
     std::fs::write(destination.join("described.icc"), described_icc_profile()).unwrap();
 
+    // A JPX file that also lists JP2. Two distinct constant grey planes make
+    // the ordinary reader's first image and explicit layer selection observable.
+    let streams = [11, 82].map(|value| {
+        emuella_j2k::JpxCodestreamSource::new(jpx_codestream((3, 2), &[8], |_, _, _| value))
+    });
+    let layers = emuella_j2k::JpxContents::new(streams.into(), jpx_color(17));
+    let jpx = emuella_j2k::write_jpx(&layers).unwrap();
+    let dual = jpx_add(&jpx, b"ftyp", 8, b"jp2 ");
+    std::fs::write(destination.join("jpx-two-images.jpx"), dual).unwrap();
+
     let shared = jpx_fixtures(&grey_icc_profile());
     for fixture in shared
         .iter()

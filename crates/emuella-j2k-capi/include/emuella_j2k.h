@@ -1229,6 +1229,24 @@ typedef struct EmuellaJ2kSourceIndexOptionsV0 {
 } EmuellaJ2kSourceIndexOptionsV0;
 
 /**
+ * The File Type box of a JP2 or JPH file. A brand is exactly four bytes,
+ * including any spaces or zero bytes. The decoder's format is reported
+ * separately by `emuella_j2k_container_decoder_info`.
+ */
+typedef struct EmuellaJ2kContainerFileTypeV0 {
+  size_t struct_size;
+  uint32_t abi_version;
+  uint32_t reserved;
+  /**
+   * Number of four-byte entries for
+   * `emuella_j2k_container_decoder_copy_compatible_brands`.
+   */
+  size_t compatible_brand_count;
+  uint8_t brand[4];
+  uint8_t reserved_bytes[4];
+} EmuellaJ2kContainerFileTypeV0;
+
+/**
  * One grid resolution of a JP2 or JPH Resolution box, as stored: vertical and
  * horizontal numerator, denominator and exponent, in reference grid points
  * per metre.
@@ -4282,6 +4300,23 @@ EmuellaJ2kStatus emuella_j2k_container_decode_with(const struct EmuellaJ2kContai
                                                    struct EmuellaJ2kError **error_output);
 
 /**
+ * Copy all compatible brands in file order, including duplicates, four bytes
+ * per entry with no terminators. A capacity below four times
+ * `compatible_brand_count` returns `INVALID_ARGUMENT` without writing anything.
+ * Bytes beyond the list are untouched. This call makes no source reads.
+ *
+ * # Safety
+ * `decoder` must be null or an exact live container decoder kept alive for the
+ * call. Supply `capacity` writable bytes at `destination` (null is allowed
+ * for an empty list) and, if non-null, one error pointer at `error_output`.
+ * Both outputs must be exclusive and disjoint from each other and the handle.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decoder_copy_compatible_brands(const struct EmuellaJ2kContainerDecoder *decoder,
+                                                                      uint8_t *destination,
+                                                                      size_t capacity,
+                                                                      struct EmuellaJ2kError **error_output);
+
+/**
  * Open a container decoder over a JP2 or JPH file.
  *
  * Opening reads the whole source once, in one positioned read, into
@@ -4379,6 +4414,21 @@ EmuellaJ2kStatus emuella_j2k_container_decoder_describe(const struct EmuellaJ2kC
  * not be used again or destroyed concurrently.
  */
 void emuella_j2k_container_decoder_destroy(struct EmuellaJ2kContainerDecoder *decoder);
+
+/**
+ * Report the brand and compatible brand count without reading the source.
+ * A JPX file listing JP2 compatibility opens here as JP2. With several
+ * contiguous codestreams, only the first is available, as native components.
+ * For layers, frames and JPX departures use `emuella_j2k_jpx_file_create_positioned`.
+ *
+ * # Safety
+ * `decoder` must be null or an exact live container decoder kept alive for the
+ * call. Supply exclusive writable storage for one `output` and, if non-null,
+ * one error pointer at `error_output`, disjoint from each other and the handle.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decoder_file_type(const struct EmuellaJ2kContainerDecoder *decoder,
+                                                         struct EmuellaJ2kContainerFileTypeV0 *output,
+                                                         struct EmuellaJ2kError **error_output);
 
 /**
  * Copy the container properties that inspection reported: the format,

@@ -163,13 +163,31 @@ other input fail with `EMUELLA_J2K_STATUS_UNSUPPORTED`; use the general decoder
 for them. Damaged or truncated files fail here with their typed status.
 
 `emuella_j2k_container_decoder_info` fills `EmuellaJ2kContainerInfoV0` with
-the format, whether the facade can render the file and, if not, the refused
+the format, the facade's rendering support classification and any refused
 feature, the codestream count, and any stored capture and default display
 resolution from the Resolution box. Each resolution is a vertical and
 horizontal numerator, denominator and decimal exponent, in grid points per
 metre. `emuella_j2k_container_decoder_rendered_shape` reports the whole-image
 rendered width, height, codestream, colour and output channel counts, and
 colour model.
+
+Use `emuella_j2k_container_decoder_file_type` for the original four-byte
+brand and `compatible_brand_count`. Provide four bytes per entry to
+`emuella_j2k_container_decoder_copy_compatible_brands`. Compare those bytes
+by length, including any spaces and NULs. Both calls work on either kind
+of container decoder without further reads. A short buffer is unchanged.
+
+A JPX file listing `jp2 ` compatibility can open as JP2. When there are
+several contiguous codestreams, `codestream_count` reports them and only
+the first is accessible, in component mode. The in-memory inspector can
+classify the first image as supported even when the positioned inspector,
+rendered shape query and decode all refuse presentation of that file.
+Use `emuella_j2k_container_decoder_rendered_shape` for a whole-image
+rendering check. To inspect departures or choose a layer, open the
+[JPX reader](#jpx-files) explicitly and select a zero-based layer with
+`emuella_j2k_jpx_file_decode_layer`.
+The native test `test_jpx_ordinary_boundary` reads the first codestream
+and selects the second layer of the same file through those two APIs.
 
 An `EmuellaJ2kContainerDecodeRequestV0` has the general request's layout and
 rules, with `mode` in place of the reserved byte:

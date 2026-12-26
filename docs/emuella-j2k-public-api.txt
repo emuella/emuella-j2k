@@ -164,6 +164,8 @@ pub emuella_j2k::ContainerInfo::brand: core::option::Option<alloc::string::Strin
 pub emuella_j2k::ContainerInfo::compatible_brands: alloc::vec::Vec<alloc::string::String>
 pub emuella_j2k::ContainerInfo::codestream_count: u32
 pub emuella_j2k::ContainerInfo::resolution: core::option::Option<emuella_j2k::ResolutionInfo>
+pub emuella_j2k::ContainerInfo::brand_bytes: [u8; 4]
+pub emuella_j2k::ContainerInfo::compatible_brand_bytes: alloc::vec::Vec<[u8; 4]>
 impl core::clone::Clone for emuella_j2k::ContainerInfo
 impl core::cmp::Eq for emuella_j2k::ContainerInfo
 impl core::cmp::PartialEq for emuella_j2k::ContainerInfo

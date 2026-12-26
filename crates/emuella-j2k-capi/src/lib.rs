@@ -5342,6 +5342,112 @@ unsafe { decoder(&mut source) };
     }
 
     #[test]
+    fn container_brands_keep_raw_bytes_order_and_duplicates_without_reads() {
+        let grey = container_fixtures().swap_remove(0).bytes;
+        let mut bytes = jpx_add(&grey, b"ftyp", 8, b"\x80\0. jp2 ");
+        let at = jpx_find(&bytes, b"ftyp").start + 8;
+        bytes[at..at + 4].copy_from_slice(b"\xff.\0 ");
+        let metadata = inspect(&bytes, &InspectOptions::default())
+            .unwrap()
+            .container
+            .unwrap();
+        assert_eq!(metadata.brand.as_deref(), Some("... "));
+        assert_eq!(metadata.compatible_brands, ["... ", "jp2 ", "jp2 "]);
+        assert_eq!(metadata.brand_bytes, *b"\xff.\0 ");
+        assert_eq!(
+            metadata.compatible_brand_bytes,
+            [*b"\x80\0. ", *b"jp2 ", *b"jp2 "]
+        );
+
+        for positioned in [false, true] {
+            let mut source = general_source(&bytes);
+            // SAFETY: The boxed source stays live through decoder destruction.
+            let (status, decoder, error) = unsafe {
+                if positioned {
+                    files::tests::positioned_create(&mut source, None, None)
+                } else {
+                    container_create(&mut source, None)
+                }
+            };
+            assert_eq!(status, 0);
+            assert!(error.is_null());
+            source.reads.lock().unwrap().clear();
+            let mut info = EmuellaJ2kContainerFileTypeV0::default();
+            let mut list = [0xa5; 13];
+            // SAFETY: The decoder stays live. Outputs are disjoint local storage.
+            unsafe {
+                assert_eq!(
+                    emuella_j2k_container_decoder_file_type(decoder, &mut info, ptr::null_mut()),
+                    0
+                );
+                assert_eq!(info.brand, metadata.brand_bytes);
+                assert_eq!(info.compatible_brand_count, 3);
+                let copy = |list: &mut [u8]| {
+                    emuella_j2k_container_decoder_copy_compatible_brands(
+                        decoder,
+                        list.as_mut_ptr(),
+                        list.len(),
+                        ptr::null_mut(),
+                    )
+                };
+                assert_eq!(copy(&mut list[..11]), EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
+                assert_eq!(list, [0xa5; 13]);
+                assert_eq!(copy(&mut list), 0);
+                assert_eq!(&list[..12], metadata.compatible_brand_bytes.as_flattened());
+                assert_eq!(list[12], 0xa5);
+                assert_eq!(
+                    emuella_j2k_container_decoder_file_type(
+                        decoder,
+                        ptr::null_mut(),
+                        ptr::null_mut()
+                    ),
+                    EMUELLA_J2K_STATUS_INVALID_ARGUMENT
+                );
+                assert_eq!(
+                    emuella_j2k_container_decoder_copy_compatible_brands(
+                        decoder,
+                        ptr::null_mut(),
+                        12,
+                        ptr::null_mut()
+                    ),
+                    EMUELLA_J2K_STATUS_INVALID_ARGUMENT
+                );
+                emuella_j2k_container_decoder_destroy(decoder);
+            }
+            assert!(source.reads.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_jp2_brand_can_have_an_empty_compatibility_list() {
+        let mut bytes = container_fixtures().swap_remove(0).bytes;
+        bytes.splice(jpx_find(&bytes, b"ftyp"), jpx_box(b"ftyp", b"jp2 \0\0\0\0"));
+        let mut source = general_source(&bytes);
+        let mut info = EmuellaJ2kContainerFileTypeV0::default();
+        // SAFETY: The source stays live, info is disjoint and the copy names zero bytes.
+        unsafe {
+            let (status, decoder, _) = container_create(&mut source, None);
+            assert_eq!(status, 0);
+            assert_eq!(
+                emuella_j2k_container_decoder_file_type(decoder, &mut info, ptr::null_mut()),
+                0
+            );
+            assert_eq!(info.brand, *b"jp2 ");
+            assert_eq!(info.compatible_brand_count, 0);
+            assert_eq!(
+                emuella_j2k_container_decoder_copy_compatible_brands(
+                    decoder,
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut()
+                ),
+                0
+            );
+            emuella_j2k_container_decoder_destroy(decoder);
+        }
+    }
+
+    #[test]
     fn container_requests_match_the_in_memory_facade() {
         let explicit = EmuellaJ2kContainerOptionsV0 {
             struct_size: size_of::<EmuellaJ2kContainerOptionsV0>(),

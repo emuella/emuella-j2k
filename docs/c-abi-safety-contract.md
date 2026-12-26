@@ -185,8 +185,30 @@ has one, otherwise `UNSUPPORTED`.
 Inspection results cross the boundary as plain data: the format, the
 rendering support classification with its refused feature, the codestream
 count and the stored capture and default display resolutions. A
-whole-image rendered shape reports the facade's `decode_shape`. Decoded images
-reuse the immutable image handle; a rendered channel's descriptor reports a
+whole-image rendered shape reports the facade's `decode_shape`.
+
+Both constructors retain the facade's File Type box information. The additive
+`emuella_j2k_container_decoder_file_type` reports the four brand bytes and
+the compatible brand count in a separate output structure, preserving the
+size of `EmuellaJ2kContainerInfoV0`. A single
+`emuella_j2k_container_decoder_copy_compatible_brands` copies the entire list
+through the existing bounded byte copy. It preserves file order, duplicates
+and non-printable bytes. Neither query reads the source. A short destination
+returns `INVALID_ARGUMENT` with all bytes unchanged. Use the stored bytes
+for comparisons, since the facade's display strings substitute dots for
+non-printable values. Brand compatibility never selects JPX operations.
+In particular, `codestream_count` counts contiguous codestream boxes. It
+cannot be used to select a second image or infer a layer count. Open
+`emuella_j2k_jpx_file_create_positioned` explicitly for JPX codestreams,
+layers, frames and departures. The existing inspection classifications
+remain distinct. In memory a file with multiple codestreams can report
+`SUPPORTED` for its first image even though positioned inspection checks
+the entire presentation. On the two-image JPX fixture, both rendered
+shape queries and both rendered decodes refuse `UNSUPPORTED` with
+`EMUELLA_J2K_FEATURE_CONTAINER_BOX`.
+
+Decoded images reuse the immutable image handle. A rendered channel's
+descriptor reports a
 reserved source-component value that no codestream component can have, and a
 new accessor reports the image's colour model. Existing images always carry a
 source index, so their descriptors are unchanged. Error handles additionally

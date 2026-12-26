@@ -4,6 +4,14 @@
  * facade's packed planes when the case decodes. CONTAINER_FIXTURES and
  * CONTAINER_CASES mirror container_fixtures.rs, in the same order. */
 
+ASSERT_LAYOUT(EmuellaJ2kContainerFileTypeV0, 32, 8);
+ASSERT_OFFSET(EmuellaJ2kContainerFileTypeV0, struct_size, 0);
+ASSERT_OFFSET(EmuellaJ2kContainerFileTypeV0, abi_version, 8);
+ASSERT_OFFSET(EmuellaJ2kContainerFileTypeV0, reserved, 12);
+ASSERT_OFFSET(EmuellaJ2kContainerFileTypeV0, compatible_brand_count, 16);
+ASSERT_OFFSET(EmuellaJ2kContainerFileTypeV0, brand, 24);
+ASSERT_OFFSET(EmuellaJ2kContainerFileTypeV0, reserved_bytes, 28);
+
 struct ContainerFixture {
   const char *name;
   const char *extension;
@@ -172,6 +180,15 @@ static void test_container_fixture(const char *directory, const struct Container
   assert(info.format == (strcmp(fixture->extension, "jph") == 0 ? EMUELLA_J2K_FORMAT_JPH
                                                                : EMUELLA_J2K_FORMAT_JP2));
   assert(info.codestream_count == 1);
+  EmuellaJ2kContainerFileTypeV0 type;
+  assert(emuella_j2k_container_decoder_file_type(decoder, &type, NULL) == EMUELLA_J2K_STATUS_OK);
+  assert(type.struct_size == sizeof(type) && type.abi_version == EMUELLA_J2K_ABI_VERSION);
+  assert(type.reserved == 0 && type.compatible_brand_count == 1);
+  assert(memcmp(type.brand, info.format == EMUELLA_J2K_FORMAT_JPH ? "jph " : "jp2 ", 4) == 0);
+  uint8_t brand[4];
+  assert(emuella_j2k_container_decoder_copy_compatible_brands(decoder, brand, sizeof(brand), NULL) ==
+         EMUELLA_J2K_STATUS_OK);
+  assert(memcmp(brand, type.brand, sizeof(brand)) == 0);
   EmuellaJ2kRenderedShapeV0 shape;
   EmuellaJ2kError *error = NULL;
   EmuellaJ2kStatus status = emuella_j2k_container_decoder_rendered_shape(decoder, &shape, &error);

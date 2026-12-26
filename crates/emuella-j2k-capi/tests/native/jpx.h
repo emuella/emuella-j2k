@@ -801,6 +801,73 @@ static void test_jpx_refusals(const char *directory) {
   emuella_j2k_jpx_file_destroy(NULL);
 }
 
+/* An ordinary JP2 read sees the first codestream as components. The JPX
+ * reader can choose the second layer of the very same file. */
+static void test_jpx_ordinary_boundary(const char *directory) {
+  size_t length = 0;
+  uint8_t *bytes = general_read_file(directory, "jpx-two-images.jpx", &length);
+  struct FileSource context = {{bytes, length}, 0, NULL};
+  EmuellaJ2kSourceV0 source = file_source(&context);
+  uint8_t pixels[6];
+  EmuellaJ2kImage *image = NULL;
+  for (int positioned = 0; positioned <= 1; ++positioned) {
+    EmuellaJ2kContainerDecoder *decoder = NULL;
+    if (positioned)
+      JPX_OK(emuella_j2k_container_decoder_create_positioned(&source, NULL, NULL, &decoder, NULL));
+    else
+      JPX_OK(emuella_j2k_container_decoder_create(&source, NULL, &decoder, NULL));
+    size_t at_open = context.read;
+    EmuellaJ2kContainerInfoV0 info;
+    JPX_OK(emuella_j2k_container_decoder_info(decoder, &info, NULL));
+    assert(info.format == EMUELLA_J2K_FORMAT_JP2 && info.codestream_count == 2);
+    /* Memory inspection can classify the first image as supported. Rendering
+     * checks the whole file, as positioned inspection already does. */
+    assert(info.support == (positioned ? EMUELLA_J2K_SUPPORT_UNSUPPORTED
+                                       : EMUELLA_J2K_SUPPORT_SUPPORTED));
+    assert(info.unsupported_feature == (positioned ? EMUELLA_J2K_FEATURE_CONTAINER_BOX
+                                                   : EMUELLA_J2K_FEATURE_NONE));
+    EmuellaJ2kContainerFileTypeV0 type;
+    JPX_OK(emuella_j2k_container_decoder_file_type(decoder, &type, NULL));
+    assert(memcmp(type.brand, "jpx ", 4) == 0 && type.compatible_brand_count == 2);
+    uint8_t list[8];
+    JPX_OK(emuella_j2k_container_decoder_copy_compatible_brands(decoder, list, sizeof(list), NULL));
+    assert(memcmp(list, "jp2 jpx ", sizeof(list)) == 0 && context.read == at_open);
+
+    EmuellaJ2kContainerDecodeRequestV0 request;
+    ENCODE_INIT(request);
+    request.max_threads = 1;
+    EmuellaJ2kRenderedShapeV0 shape;
+    EmuellaJ2kError *error = NULL;
+    assert(emuella_j2k_container_decoder_rendered_shape(decoder, &shape, &error) ==
+           EMUELLA_J2K_STATUS_UNSUPPORTED);
+    assert(container_take_feature(error, EMUELLA_J2K_STATUS_UNSUPPORTED) ==
+           EMUELLA_J2K_FEATURE_CONTAINER_BOX);
+    assert(emuella_j2k_container_decode(decoder, &request, &image, &error) ==
+           EMUELLA_J2K_STATUS_UNSUPPORTED);
+    assert(image == NULL);
+    assert(container_take_feature(error, EMUELLA_J2K_STATUS_UNSUPPORTED) ==
+           EMUELLA_J2K_FEATURE_CONTAINER_BOX);
+    request.mode = EMUELLA_J2K_DECODE_MODE_COMPONENTS;
+    JPX_OK(emuella_j2k_container_decode(decoder, &request, &image, NULL));
+    JPX_OK(emuella_j2k_image_copy(image, pixels, sizeof(pixels), 3, NULL));
+    for (size_t at = 0; at < sizeof(pixels); ++at)
+      assert(pixels[at] == 11);
+    emuella_j2k_image_destroy(image);
+    emuella_j2k_container_decoder_destroy(decoder);
+  }
+
+  EmuellaJ2kJpxFileInfoV0 info;
+  EmuellaJ2kJpxFile *file = jpx_open(bytes, length, &info);
+  free(bytes);
+  assert(info.codestream_count == 2 && info.layer_count == 2);
+  JPX_OK(emuella_j2k_jpx_file_decode_layer(file, 1, NULL, NULL, &image, NULL));
+  JPX_OK(emuella_j2k_image_copy(image, pixels, sizeof(pixels), 3, NULL));
+  for (size_t at = 0; at < sizeof(pixels); ++at)
+    assert(pixels[at] == 82);
+  emuella_j2k_image_destroy(image);
+  emuella_j2k_jpx_file_destroy(file);
+}
+
 static void test_jpx(const char *directory) {
   static const char *const names[] = {
       "any_icc",
@@ -823,6 +890,7 @@ static void test_jpx(const char *directory) {
   };
   for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); ++index)
     test_jpx_answers(directory, names[index]);
+  test_jpx_ordinary_boundary(directory);
   test_jpx_many_layers(directory);
   test_jpx_refusals(directory);
 }

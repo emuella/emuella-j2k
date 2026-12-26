@@ -356,6 +356,8 @@ mod htj2k_encode_tests {
             Some(ContainerInfo {
                 brand: Some("jph ".into()),
                 compatible_brands: vec!["jph ".into()],
+                brand_bytes: *b"jph ",
+                compatible_brand_bytes: vec![*b"jph "],
                 codestream_count: 1,
                 resolution: None,
             })
@@ -6818,12 +6820,18 @@ impl CodestreamKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContainerInfo {
+    /// Brand for display. Bytes outside printable ASCII are shown as dots.
     pub brand: Option<String>,
+    /// Compatible brands for display, with the same substitution as [`Self::brand`].
     pub compatible_brands: Vec<String>,
     pub codestream_count: u32,
     /// The Resolution box (`res `) in the JP2 Header box, when present.
     /// Rendering does not depend on it.
     pub resolution: Option<ResolutionInfo>,
+    /// The four bytes of the File Type box's brand, without substitution.
+    pub brand_bytes: [u8; 4],
+    /// Compatible brands as stored, preserving every byte, order and duplicates.
+    pub compatible_brand_bytes: Vec<[u8; 4]>,
 }
 
 /// The capture and default display grid resolutions of a JP2 or JPH file's
@@ -16416,7 +16424,20 @@ fn container_info(container: &container::Container, input: &[u8]) -> Result<Cont
                 .default_display
                 .map(GridResolution::from_container),
         });
+    let mut compatible_brand_bytes = Vec::new();
+    compatible_brand_bytes
+        .try_reserve_exact(container.file_type.compatible_brands.len())
+        .map_err(|_| allocation_failed())?;
+    compatible_brand_bytes.extend(
+        container
+            .file_type
+            .compatible_brands
+            .iter()
+            .map(|brand| brand.as_bytes()),
+    );
     Ok(ContainerInfo {
+        brand_bytes: container.file_type.brand.as_bytes(),
+        compatible_brand_bytes,
         brand: Some(container.file_type.brand.as_ascii_lossy()),
         compatible_brands: container
             .file_type
