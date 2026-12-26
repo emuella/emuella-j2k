@@ -7,7 +7,7 @@ does here, and the readings of the text.
 
 | File | Text | Rendered by |
 |---|---|---|
-| JPX | ISO/IEC 15444-2:2021 M.11.7.3.4, pages 198 and 199 | `decode_jpx_layer`, `compose_jpx` and `compose_jpx_thread` |
+| JPX | ISO/IEC 15444-2:2023 M.11.7.3.4, pages 198 and 199 | `decode_jpx_layer`, `compose_jpx` and `compose_jpx_thread` |
 | JPH | ISO/IEC 15444-15:2019 D.4.3, page 63 | `decode`, `decode_into`, `decode_rendered_partial` and the other requests for a rendered image |
 
 `inspect_color_code_points` gives the code points of a JPH file as they are
@@ -158,7 +158,7 @@ not at hand.
 
 | Text | Doubt | Reading |
 |---|---|---|
-| The edition. ISO/IEC 15444-2:2021 cites ISO/IEC 23091-2 without a date, and ISO/IEC 15444-15:2019 cites Rec. ITU-T H.273 (12/2016), whose twin was then ISO/IEC 23001-8 | The two differ | That of 2025 for both. A value that both have means the same but for 13, below. Matrices 15 to 17 came after 2016, so a JPH file that keeps to its own reference has none |
+| The edition. ISO/IEC 15444-2:2023 cites ISO/IEC 23091-2 without a date, and ISO/IEC 15444-15:2019 cites Rec. ITU-T H.273 (12/2016), whose twin was then ISO/IEC 23001-8 | The two differ | That of 2025 for both. A value that both have means the same but for 13, below. Matrices 15 to 17 came after 2016, so a JPH file that keeps to its own reference has none |
 | Clause 8.2, value 13, and clause 8.3, value 1 | Earlier editions put sYCC with matrix 1, and gave 13 one function | The current ones: sYCC is matrix 5, and 13 has negative light unless the matrix is 0. A signal below 0 or above 1 is where the two would differ |
 | Clause 8.2, values that describe a camera, not a display | A standard display for some of them, BT.1886, has another function. It is not at hand, and the text does not require it | The inverse of the function that the text gives |
 | Clause 8.2, values 1, 6, 7, 11 to 15 | The constants alpha and beta are given in decimals, and as the numbers for which the two pieces of the curve join smoothly | Those numbers |

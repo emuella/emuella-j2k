@@ -6,7 +6,7 @@ encoder. See [evidence](#evidence) for the bypass settings tested.
 
 With selective arithmetic coding bypass, Part 1 writes the significance and
 refinement passes of a code-block raw from its fifth significant bit-plane. With
-ISO/IEC 15444-2:2021 Annex P a codestream can start that at the second, third
+ISO/IEC 15444-2:2023 Annex P a codestream can start that at the second, third
 or fourth instead. A COD marker segment gives the start in its SXcod field.
 `crates/emuella-j2k-codestream/src/part2/block_coder.rs` finds the start of each
 tile. Packet headers and the block decoder of `emuella-j2k-tier1` then take the
@@ -47,7 +47,7 @@ marker segment that declares the extension.
 
 ## Readings of the text
 
-Page numbers are PDF pages of ISO/IEC 15444-2:2021.
+Page numbers are PDF pages of ISO/IEC 15444-2:2023.
 
 | Subject | Text | Reading in use | Reason, and the other readings |
 |---|---|---|---|
@@ -85,7 +85,10 @@ corpus codestream uses this extension.
 
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision
+The retrieval is [catalogued as 2021](part2-qualification.md#interpretation).
+The pages cited here are from the 2023 edition identified in that text.
+
+ISO/IEC 15444-2:2023, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: A.2.3 (PDF pages 28–30), A.3.13
 (page 51) and Annex P (pages 402–403). ISO/IEC 15444-1:2024, retrieval revision
 `34e5d1639b9f121807e620c001893ca9d2c8f977`: D.6.

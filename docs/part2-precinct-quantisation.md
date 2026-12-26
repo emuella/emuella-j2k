@@ -4,7 +4,7 @@ Status: decoded from raw J2K and HTJ2K codestreams. See
 [evidence](#evidence) for the precinct overrides tested.
 
 Part 1 quantises a sub-band in one way throughout a tile. With ISO/IEC
-15444-2:2021 A.3.11 and A.3.12 a codestream can give one precinct of a
+15444-2:2023 A.3.11 and A.3.12 a codestream can give one precinct of a
 resolution level its own steps, guard bits and quantisation style. A QPD marker
 segment does so for all components and a QPC for one.
 `crates/emuella-j2k-codestream/src/part2/precinct_quantiser.rs` keeps the
@@ -61,7 +61,7 @@ segment. A fault in one that no such packet uses may stay unreported.
 
 ## Readings of the text
 
-Page numbers are PDF pages of ISO/IEC 15444-2:2021.
+Page numbers are PDF pages of ISO/IEC 15444-2:2023.
 
 | Subject | Text | Reading in use | Reason, and the other readings |
 |---|---|---|---|
@@ -113,7 +113,10 @@ extension.
 
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision
+The retrieval is [catalogued as 2021](part2-qualification.md#interpretation).
+The pages cited here are from the 2023 edition identified in that text.
+
+ISO/IEC 15444-2:2023, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: A.2.1 and A.2.2 (PDF page 27), A.2.4
 (pages 31–33), A.3.11 and A.3.12 (pages 48–51) and F.2.4 (pages 75–77).
 ISO/IEC 15444-1:2024, retrieval revision

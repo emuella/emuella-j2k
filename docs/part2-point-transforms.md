@@ -1,6 +1,6 @@
 # Part 2 non-linear point transforms
 
-Status: the three transforms of ISO/IEC 15444-2:2021 Annex K, a gamma curve, a
+Status: the three transforms of ISO/IEC 15444-2:2023 Annex K, a gamma curve, a
 look-up table and the conversion of binary complement to sign-magnitude, are
 decoded from raw J2K and HTJ2K codestreams. The [Part 2 comparison](part2-qualification.md)
 found agreement on reversible signed conversion. It did not establish
@@ -71,7 +71,7 @@ checked against that component.
 
 ## Readings of the text
 
-Page numbers are PDF pages of ISO/IEC 15444-2:2021.
+Page numbers are PDF pages of ISO/IEC 15444-2:2023.
 
 | Subject | Text | Reading in use | Reason, and the other reading |
 |---|---|---|---|
@@ -139,6 +139,9 @@ component is within 2 of its reference.
 
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision
+The retrieval is [catalogued as 2021](part2-qualification.md#interpretation).
+The pages cited here are from the 2023 edition identified in that text.
+
+ISO/IEC 15444-2:2023, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: A.3.10 (PDF pages 46–48) and Annex
 K (pages 146–150).

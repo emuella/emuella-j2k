@@ -1640,12 +1640,13 @@ records.
 - OpenJPEG and OpenJPH count as one reader of HT code-blocks, not two: we have
   not established that their decoders of them are independent. OpenJPH adds a
   second reading of the marker segments, packets and transforms around them.
-- Of these three, FFmpeg alone reads components with both kinds of block, and is
-  with OpenJPEG the second one of HT code-blocks. It reads up to 16 bits.
+- Of these three, FFmpeg alone reads components with both kinds of block, and
+  provides a second reading of HT blocks alongside OpenJPEG. It reads
+  up to 16 bits.
 - None of them is known to act on what CAP says of the magnitude bound and of
   heterogeneous headers. Those fields are implemented from the text and
-  self-checked. This survey also leaves gaps for several HT sets in a code-block, PPT over several
-  tile-parts of a tile, no guard bits at all, image areas that end near
+  self-checked. This survey also leaves gaps for several HT sets in a
+  code-block, PPT over several tile-parts of a tile, no guard bits at all, image areas that end near
   2^32 - 1, and components above 16 bits with both kinds of code-block or a
   component transform over unlike levels.
 

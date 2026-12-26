@@ -338,7 +338,7 @@ the original. These differ:
 
 - Each tile has one tile-part, in the order of the tiles.
 - Packet headers are in the packets. TLM, PLM, PLT, PPM and PPT are left out, and
-  so are the precinct lengths of Part 2, RLT (ISO/IEC 15444-2:2021 A.3.14, PDF
+  so are the precinct lengths of Part 2, RLT (ISO/IEC 15444-2:2023 A.3.14, PDF
   pages 51 and 52), since what they say would be false. They are the only marker
   segments of Part 2 with the lengths of packets.
 - Rsiz no longer declares Part 2 where RLT was all that the headers use of it, or

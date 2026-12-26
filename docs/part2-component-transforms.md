@@ -1,6 +1,6 @@
 # Part 2 component transforms
 
-Status: the array-based transforms of ISO/IEC 15444-2:2021 Annex J,
+Status: the array-based transforms of ISO/IEC 15444-2:2023 Annex J,
 decorrelation and dependency, and the wavelet-based transforms are decoded,
 irreversible and reversible, from raw J2K and HTJ2K codestreams. See
 [evidence](#evidence) for the independent comparisons and measurements
@@ -106,7 +106,7 @@ that need Annex J and that the header parser leaves to this decoder:
 
 ## Readings of the text
 
-Page numbers are PDF pages of ISO/IEC 15444-2:2021.
+Page numbers are PDF pages of ISO/IEC 15444-2:2023.
 
 | Subject | Text | Reading in use | Reason, and the other reading |
 |---|---|---|---|
@@ -212,7 +212,10 @@ its own, and not that the components are in the right order.
 
 ## References
 
-ISO/IEC 15444-2:2021, retrieval revision
+The retrieval is [catalogued as 2021](part2-qualification.md#interpretation).
+The pages cited here are from the 2023 edition identified in that text.
+
+ISO/IEC 15444-2:2023, retrieval revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`: A.3.6 to A.3.9 (PDF pages 40–46),
 Table A.8 (page 29), Annex J.1 to J.3.2 (pages 130–145), and O.3.2 and O.3.3
 (pages 393–397). ISO/IEC 15444-1:2024, retrieval revision

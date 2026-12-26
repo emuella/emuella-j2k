@@ -5,7 +5,8 @@ transforms, the irreversible array-based decorrelation of components, the
 variable DC offsets, the variable deadzones, the trellis coded quantisation, the
 arbitrary decomposition, the symmetric wavelet kernels and the bypass start of
 ISO/IEC 15444-2:2023, as raw J2K and HTJ2K codestreams. They are implemented from
-the text and self-checked.
+the text and self-checked. The [independent comparisons](part2-qualification.md)
+identify the specific exchanges verified with other implementations.
 
 An image encoded without them is as before: the codestream is one of Part 1 or
 Part 15, byte for byte what the encoder wrote before it knew Part 2.
