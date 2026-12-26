@@ -188,9 +188,10 @@ wants it asks for it.
 
 The adapter calls only the facade's safe `inspect`, `decode_shape`, `decode`,
 `decode_partial`, `decode_partial_info`, `decode_partial_component_info`,
-`decode_component_info`, `decode_rendered_partial` and
-`decode_rendered_partial_info` operations on the retained bytes. Container
-parsing, colour specification, palette, component mapping, channel
+`decode_component_info`, `decode_rendered_partial`, `decode_rendered_partial_info`,
+`decode_rendered_description` and `decode_rendered_partial_description` operations
+on the retained bytes. Container parsing, colour specification, palette,
+component mapping, channel
 definitions, opacity, premultiplied opacity, the Resolution box, component
 mode, reconstruction and every refusal remain facade-owned. A container
 request reuses the general request's checks and layout, with a mode byte in
@@ -199,9 +200,26 @@ mode calls `decode` for the whole image and `decode_rendered_partial` for a
 window or reduction, so the facade decides what it renders. The adapter itself
 rejects only an unknown mode and a whole-image rendered request in the
 codestream component domain, which the full rendered request cannot express.
-Rendered channels have no pre-decode descriptors in the facade, so a rendered
-description request fails with the facade's refusal of the request when it
-has one, otherwise `UNSUPPORTED`.
+
+`emuella_j2k_container_decoder_describe` continues to refuse rendered requests
+with the facade's refusal when it has one, otherwise `UNSUPPORTED` with
+`EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT`. For rendered mode use
+`emuella_j2k_container_decoder_describe_rendered`. It takes the decode request
+and optional ICC options and checks the same limits for a whole or partial
+rendering. Component mode gives `INVALID_ARGUMENT`. Both constructors support
+the query without further source reads or sample reconstruction. The
+positioned decoder calls the facade's `rendered_description` or
+`rendered_partial_description`. Success describes the planned output.
+Packet damage and invalid palette indices can still prevent decoding.
+
+The caller owns the returned immutable inspection handle, independent of
+the decoder, and destroys it once with `emuella_j2k_inspection_destroy`.
+`emuella_j2k_inspection_color_model` reports its colour model separately,
+preserving the layout of `EmuellaJ2kImageInfoV0`. Inspect each channel in
+output order, including its own geometry, precision, sign and byte order.
+Rendered channels have `EMUELLA_J2K_SOURCE_COMPONENT_NONE`. Both RGBA models
+order red, green, blue, then opacity. `EMUELLA_J2K_COLOR_MODEL_RGBA_PREMULTIPLIED`
+means the colour values already include the opacity factor.
 
 Inspection results cross the boundary as plain data: the format, the
 rendering support classification with its refused feature, the codestream
@@ -1046,9 +1064,10 @@ native tests compare rendered and component-mode descriptors, colour models and
 padded plane copies, or the refusal status and feature, with the in-memory
 facade on project-authored JP2 and JPH files covering greyscale with a
 Resolution box, RGB, palette with component mapping, reordered channel
-definitions with opacity and premultiplied opacity, HTJ2K in JPH and a
-malformed restricted ICC profile. They also cover the single whole-file read, the
-file-size ceiling, request validation, fail-closed creation on damaged and
+definitions with opacity and premultiplied opacity, HTJ2K and code points in
+JPH, a malformed restricted ICC profile and off-grid sYCC crops at full and
+reduced resolution. Both crops must decode with the facade's exact samples.
+The tests also cover the single whole-file read, the file-size ceiling, request validation, fail-closed creation on damaged and
 truncated files and raw codestreams, panic containment and, in Rust,
 concurrent requests on one container decoder.
 For encoding, Rust tests give every parameter that the C ABI has to it and to

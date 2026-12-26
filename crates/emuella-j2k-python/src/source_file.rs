@@ -83,6 +83,52 @@ impl SourceFileDecoder {
         shape_dict(py, &shape)
     }
 
+    /// Describe the channels of `decode(mode="rendered", ...)` in output
+    /// order without reading the source. See `Decoder.describe_rendered`.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (*, region=None, tile=None, reduce=0, components=None,
+        max_quality_layers=None, component_domain="image", max_threads=None,
+        max_output_samples=None, any_icc_profile=None, icc_black_point_compensation=false))]
+    fn describe_rendered<'py>(
+        &self,
+        py: Python<'py>,
+        region: Option<(u32, u32, u32, u32)>,
+        tile: Option<(u32, u32)>,
+        reduce: u8,
+        components: Option<Vec<u16>>,
+        max_quality_layers: Option<u16>,
+        component_domain: &str,
+        max_threads: Option<usize>,
+        max_output_samples: Option<u64>,
+        any_icc_profile: Option<&str>,
+        icc_black_point_compensation: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let request = request(
+            "rendered",
+            partial_options(
+                region,
+                tile,
+                reduce,
+                components,
+                max_quality_layers,
+                component_domain,
+                max_threads,
+                max_output_samples,
+            )?,
+            rendered_options(any_icc_profile, icc_black_point_compensation)?,
+        )?;
+        let rendered = py
+            .detach(|| match &request {
+                Request::Rendered(options) => self.decoder.rendered_description(options),
+                Request::RenderedPartial(options) => {
+                    self.decoder.rendered_partial_description(options)
+                }
+                Request::Components(_) => unreachable!("rendered mode requested"),
+            })
+            .map_err(|error| self.source.error(py, error))?;
+        description(py, &rendered.image, &rendered.channels)
+    }
+
     /// Describe the image and components that a component-mode `decode` with
     /// the same arguments returns, without reading the source. A rendered
     /// request raises what `Decoder.describe` raises for it.

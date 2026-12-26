@@ -229,8 +229,21 @@ rules, with `mode` in place of the reserved byte:
   facade's rendered partial decode, which serves the files that it renders whole.
 
 `emuella_j2k_container_decoder_describe` describes component-mode output
-without decoding. Rendered channels have no descriptors before decode, so a
-rendered description request fails with `EMUELLA_J2K_STATUS_UNSUPPORTED`.
+without decoding and continues to refuse rendered requests. To plan a whole
+or partial rendering, call
+`emuella_j2k_container_decoder_describe_rendered(decoder, &request, icc, &inspection, &error)`
+with the same rendered request and optional ICC options as the decode.
+Both kinds of decoder answer without source reads or pixel reconstruction.
+A successful description cannot rule out packet damage or invalid palette
+indices.
+
+Use `emuella_j2k_inspection_image_info` and `emuella_j2k_inspection_color_model`
+for the window and colour model. Read each output channel's precision, sign,
+byte order and geometry with `emuella_j2k_inspection_component_info`. For
+example, 8-bit red, green and blue can be followed by 12-bit opacity. In
+`EMUELLA_J2K_COLOR_MODEL_RGBA_PREMULTIPLIED` the colours already include
+the opacity factor. Release the handle with `emuella_j2k_inspection_destroy`.
+
 `emuella_j2k_container_decode` returns an `EmuellaJ2kImage` that the existing
 accessors and copy functions read. A rendered channel's `source_component` is
 `EMUELLA_J2K_SOURCE_COMPONENT_NONE`, and `emuella_j2k_image_color_model`
@@ -273,7 +286,8 @@ differences:
 ### ICC profiles
 
 A rendered request serves the ICC profiles that Part 1 admits, and refuses any
-other. `emuella_j2k_container_decode_with` and
+other. `emuella_j2k_container_decode_with`,
+`emuella_j2k_container_decoder_describe_rendered` and
 `emuella_j2k_container_decoder_rendered_shape_with` take an
 `EmuellaJ2kIccOptionsV0`, whose `any_profile_intent` lets the facade render
 through every profile that it can evaluate, with the intent that is named. Set

@@ -85,6 +85,18 @@ unsafe {
 ```
 
 ```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_inspection_color_model;
+emuella_j2k_inspection_color_model(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_inspection_color_model;
+// SAFETY: null pointers are accepted for destruction or rejected before access.
+unsafe {
+    emuella_j2k_inspection_color_model(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
 use emuella_j2k_capi::emuella_j2k_inspection_component_info;
 emuella_j2k_inspection_component_info(std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut());
 ```
@@ -409,6 +421,18 @@ use emuella_j2k_capi::emuella_j2k_container_decoder_describe;
 // SAFETY: null pointers are rejected before access.
 unsafe {
     emuella_j2k_container_decoder_describe(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_container_decoder_describe_rendered;
+emuella_j2k_container_decoder_describe_rendered(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_container_decoder_describe_rendered;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_container_decoder_describe_rendered(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
 }
 ```
 

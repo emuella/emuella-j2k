@@ -2471,7 +2471,7 @@ typedef struct EmuellaJ2kGeneralDecodeWorkV0 {
 } EmuellaJ2kGeneralDecodeWorkV0;
 
 /**
- * Geometry and sample representation of one output plane.
+ * Geometry and sample representation of a native component or rendered channel.
  */
 typedef struct EmuellaJ2kComponentInfoV0 {
   size_t struct_size;
@@ -4454,9 +4454,8 @@ EmuellaJ2kStatus emuella_j2k_container_decoder_create_positioned(const struct Em
  * Describe the image and components that `emuella_j2k_container_decode`
  * returns for a component-mode `request`, without decoding samples, through
  * the facade's `decode_partial_info` and `decode_partial_component_info`.
- * Rendered channels are described only by the decoded image, so a rendered
- * request fails: with the facade's refusal of the request when it has one,
- * otherwise `UNSUPPORTED` with `EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT`.
+ * A rendered request retains its previous refusal. Use
+ * `emuella_j2k_container_decoder_describe_rendered` for rendered channels.
  *
  * # Safety
  * `decoder` must be null or an exact live container decoder from this
@@ -4477,6 +4476,30 @@ EmuellaJ2kStatus emuella_j2k_container_decoder_describe(const struct EmuellaJ2kC
                                                         const struct EmuellaJ2kContainerDecodeRequestV0 *request,
                                                         struct EmuellaJ2kInspection **output,
                                                         struct EmuellaJ2kError **error_output);
+
+/**
+ * Describe a whole or partial rendered request without reading the source
+ * or reconstructing samples. Use the request and optional `icc` of
+ * `emuella_j2k_container_decode_with`. Component mode is `INVALID_ARGUMENT`.
+ * Packet or palette-index damage can still prevent decoding.
+ *
+ * Read the image geometry and colour model with
+ * `emuella_j2k_inspection_image_info` and `emuella_j2k_inspection_color_model`.
+ * Use `emuella_j2k_inspection_component_info` in output order for each channel's
+ * geometry and sample format. Each has `EMUELLA_J2K_SOURCE_COMPONENT_NONE`.
+ * Destroy a successful result with `emuella_j2k_inspection_destroy`.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_container_decoder_describe` apply. A
+ * non-null `icc` must provide a readable, initialised size/version prefix and,
+ * when it advertises the full size, the complete initialised structure, for
+ * this call and disjoint from writable outputs.
+ */
+EmuellaJ2kStatus emuella_j2k_container_decoder_describe_rendered(const struct EmuellaJ2kContainerDecoder *decoder,
+                                                                 const struct EmuellaJ2kContainerDecodeRequestV0 *request,
+                                                                 const struct EmuellaJ2kIccOptionsV0 *icc,
+                                                                 struct EmuellaJ2kInspection **output,
+                                                                 struct EmuellaJ2kError **error_output);
 
 /**
  * Destroy a container decoder after all calls using it have quiesced.
@@ -5548,6 +5571,20 @@ void emuella_j2k_image_destroy(struct EmuellaJ2kImage *image);
 EmuellaJ2kStatus emuella_j2k_image_info(const struct EmuellaJ2kImage *image,
                                         struct EmuellaJ2kImageInfoV0 *output,
                                         struct EmuellaJ2kError **error_output);
+
+/**
+ * Copy the inspection's colour model as an `EMUELLA_J2K_COLOR_MODEL_*`
+ * value. Rendered RGB channels are red, green and blue, in that order.
+ * Both RGBA models add opacity last. In `RGBA_PREMULTIPLIED` the colour
+ * channels already include the opacity factor.
+ *
+ * # Safety
+ * The obligations of `emuella_j2k_inspection_image_info` apply, with
+ * writable storage for one byte at `output`.
+ */
+EmuellaJ2kStatus emuella_j2k_inspection_color_model(const struct EmuellaJ2kInspection *inspection,
+                                                    uint8_t *output,
+                                                    struct EmuellaJ2kError **error_output);
 
 /**
  * Copy one inspected component descriptor into caller-owned storage.

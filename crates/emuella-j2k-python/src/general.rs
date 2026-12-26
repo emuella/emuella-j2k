@@ -15,8 +15,9 @@ use emuella_j2k_core::{
     IccRenderingIntent, Image, ImageData, ImageInfo, InputFormat, InspectOptions, Metadata,
     PartialDecodeOptions, Region, ResolutionLevel, SampleEndian, SampleFormat, SupportStatus,
     TileSelection, UnsupportedFeature, decode, decode_component_info, decode_partial,
-    decode_partial_component_info, decode_partial_info, decode_rendered_partial,
-    decode_rendered_partial_info, decode_shape, inspect,
+    decode_partial_component_info, decode_partial_info, decode_rendered_description,
+    decode_rendered_partial, decode_rendered_partial_description, decode_rendered_partial_info,
+    decode_shape, inspect,
 };
 use numpy::{IntoPyArray, PyArrayMethods};
 use pyo3::exceptions::PyException;
@@ -377,7 +378,7 @@ pub(crate) fn undescribed(py: Python<'_>) -> PyErr {
     unsupported(
         py,
         "component_layout",
-        "rendered channels are described only by the decoded image".into(),
+        "use describe_rendered() for rendered channels".into(),
     )
 }
 
@@ -398,7 +399,7 @@ pub(crate) fn shape_dict<'py>(
     Ok(dict)
 }
 
-/// Describe the image and components of a component-mode request.
+/// Describe native components or rendered channels in output order.
 pub(crate) fn description<'py>(
     py: Python<'py>,
     image: &ImageInfo,
@@ -675,11 +676,56 @@ impl Decoder {
         shape_dict(py, &shape)
     }
 
+    /// Describe the channels of `decode(mode="rendered", ...)` in output
+    /// order without reconstructing pixels. Packet or palette-index damage
+    /// can still prevent decoding.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (*, region=None, tile=None, reduce=0, components=None,
+        max_quality_layers=None, component_domain="image", max_threads=None,
+        max_output_samples=None, any_icc_profile=None, icc_black_point_compensation=false))]
+    fn describe_rendered<'py>(
+        &self,
+        py: Python<'py>,
+        region: Option<(u32, u32, u32, u32)>,
+        tile: Option<(u32, u32)>,
+        reduce: u8,
+        components: Option<Vec<u16>>,
+        max_quality_layers: Option<u16>,
+        component_domain: &str,
+        max_threads: Option<usize>,
+        max_output_samples: Option<u64>,
+        any_icc_profile: Option<&str>,
+        icc_black_point_compensation: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let request = request(
+            "rendered",
+            partial_options(
+                region,
+                tile,
+                reduce,
+                components,
+                max_quality_layers,
+                component_domain,
+                max_threads,
+                max_output_samples,
+            )?,
+            rendered_options(any_icc_profile, icc_black_point_compensation)?,
+        )?;
+        let rendered = py
+            .detach(|| match &request {
+                Request::Rendered(options) => decode_rendered_description(&self.bytes, options),
+                Request::RenderedPartial(options) => {
+                    decode_rendered_partial_description(&self.bytes, options)
+                }
+                Request::Components(_) => unreachable!("rendered mode requested"),
+            })
+            .map_err(|error| codec_error(py, error))?;
+        description(py, &rendered.image, &rendered.channels)
+    }
+
     /// Describe the image and components a component-mode `decode` with the
-    /// same arguments returns, without decoding samples. Rendered channels are
-    /// described only by the decoded image, so a rendered request raises the
-    /// facade's refusal of it, or otherwise `UnsupportedError` with feature
-    /// `"component_layout"`.
+    /// same arguments returns, without decoding samples. A rendered request
+    /// retains its previous refusal. Use `describe_rendered` for those channels.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (*, mode="components", region=None, tile=None, reduce=0, components=None,
         max_quality_layers=None, component_domain="image", max_threads=None,
@@ -842,7 +888,7 @@ impl DecodedImage {
         self.color_model
     }
 
-    /// One descriptor dictionary per plane, as `Decoder.describe` reports.
+    /// One descriptor dictionary per plane in output order.
     #[getter]
     fn components<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         component_list(py, &self.components)

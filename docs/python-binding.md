@@ -49,12 +49,34 @@ red = rendered.planes[0]  # a numpy array of shape (height, width)
 | `info` | `inspect` | dictionary of format, support status, image, codestream kind and container boxes |
 | `rendered_shape(**icc)` | `decode_shape` | dictionary describing the whole-image rendered output, with the two ICC arguments below |
 | `describe(**request)` | `decode_partial_info` and `decode_partial_component_info` | dictionary of the window, colour model and component descriptors |
+| `describe_rendered(**request)` | `decode_rendered_description` or `decode_rendered_partial_description` | dictionary of the window, colour model and rendered channels in output order |
 | `decode(**request)` | `decode_partial`, `decode` or `decode_rendered_partial` | `DecodedImage` |
 
 `describe` answers component-mode requests only. For a rendered request it
 first raises the facade's own refusal, if any, and otherwise raises
-`UnsupportedError` with feature `"component_layout"`, because the facade
-describes rendered components only after decoding them.
+`UnsupportedError` with feature `"component_layout"`. For the channels of
+`decode(mode="rendered", ...)`, use `describe_rendered` with the same
+arguments except `mode`. It checks limits and plans the output without
+reconstructing pixels. Damaged packets and invalid palette indices can
+still prevent decoding.
+
+This example uses a 4:2:0 sYCC file that admits the crop and reduction.
+
+```python
+request = dict(region=(1, 2, 9, 4), reduce=1)
+plan = decoder.describe_rendered(**request)
+for channel in plan["components"]:
+    print(channel["width"], channel["height"], channel["dtype"])
+image = decoder.decode(mode="rendered", **request)
+assert image.components == plan["components"]
+```
+
+Each rendered channel has `source_component=None`. Use its own geometry,
+`precision`, `signed` and native NumPy `dtype`, since opacity can have a
+different precision from colour. The `color_model` specifies the order.
+Greyscale has one channel. RGB is red, green, blue. Both `"rgba"` and
+`"rgba_premultiplied"` add opacity last. In the latter the colours already
+include the opacity factor.
 
 ### Requests
 
@@ -141,6 +163,7 @@ window = decoder.decode(mode="rendered", region=(40_000, 25_000, 1024, 1024))
 | `info` | `metadata` | the dictionary that `Decoder.info` is, though `support_detail` can give a more exact reason |
 | `rendered_shape(**icc)` | `rendered_shape` | what `Decoder.rendered_shape` returns, without a read |
 | `describe(**request)` | `partial_info` and `partial_component_info` | what `Decoder.describe` returns or raises, without a read |
+| `describe_rendered(**request)` | `rendered_description` or `rendered_partial_description` | the rendered channel description, without another source read |
 | `decode(cancel=None, **request)` | `decode_partial_with_stop`, `decode_rendered_with_stop` or `decode_rendered_partial_with_stop` | `DecodedImage` |
 | `retained_bytes`, `release_retained()` | the same names | as for `SourceDecoder` |
 
@@ -1139,7 +1162,10 @@ For decoding, the example writes the project-authored general-path and
 container inputs that the C ABI tests also use, with the facade's inspection,
 descriptions, refusals and packed planes. The tests require the binding to
 answer every request as the facade does and to return arrays equal to the
-facade's planes, and check damaged input and invalid requests. A synthetic file
+facade's planes, and check damaged input and invalid requests. The same tests
+compare rendered descriptions with the facade and decoded channels, including
+an off-grid sYCC region at full and reduced resolution and RGBA with 8-bit
+colours and 12-bit opacity. A synthetic file
 with an ICC profile covers the arguments that render it and parts of it.
 
 `SourceDecoder` answers the requests of raw codestreams from paths, from memory

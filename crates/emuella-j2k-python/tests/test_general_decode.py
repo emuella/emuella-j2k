@@ -6,6 +6,7 @@ inputs, a `manifest.json` of the facade's inspection, descriptions and
 refusals, and `.planes` files of the facade's packed planes.
 """
 
+import io
 import json
 import os
 import pathlib
@@ -168,6 +169,48 @@ class FacadeParity(unittest.TestCase):
                         self.assert_refusal(expected["error"], lambda: decoder.describe(**kwargs))
                     else:
                         self.assertEqual(decoder.describe(**kwargs), expected)
+
+    def test_rendered_descriptions(self):
+        for fixture in self.manifest["fixtures"]:
+            data = (self.root / fixture["file"]).read_bytes()
+            decoders = [(emuella_j2k.Decoder(data), None)]
+            if fixture["info"]["container"] is not None:
+                decoders.append((emuella_j2k.SourceFileDecoder(io.BytesIO(data)), "source"))
+            for index, case in enumerate(fixture["cases"]):
+                kwargs = request_kwargs(case["request"])
+                if kwargs.pop("mode") != "rendered":
+                    continue
+                for decoder, key in decoders:
+                    with self.subTest(fixture=fixture["name"], case=index, source=key):
+                        answers = case[key] if key else case
+                        expected = answers["describe_rendered"]
+                        decoded = answers["decode"]
+                        if "error" in expected:
+                            self.assert_refusal(
+                                expected["error"], lambda: decoder.describe_rendered(**kwargs)
+                            )
+                            self.assertEqual(expected, decoded)
+                            continue
+                        described = decoder.describe_rendered(**kwargs)
+                        self.assertEqual(described, expected)
+                        self.assertEqual(
+                            described,
+                            {name: decoded[name] for name in ("width", "height", "color_model", "components")},
+                        )
+                        for channel in described["components"]:
+                            self.assertIsNone(channel["source_component"])
+
+    def test_mixed_opacity_and_premultiplication(self):
+        for name, model in (("alpha", "rgba"), ("premultiplied", "rgba_premultiplied")):
+            data = (self.root / f"container-{name}.jp2").read_bytes()
+            for decoder in (emuella_j2k.Decoder(data), emuella_j2k.SourceFileDecoder(io.BytesIO(data))):
+                with self.subTest(model=model, decoder=type(decoder).__name__):
+                    plan = decoder.describe_rendered()
+                    self.assertEqual(plan["color_model"], model)
+                    channels = plan["components"]
+                    self.assertEqual([c["precision"] for c in channels], [8, 8, 8, 12])
+                    self.assertEqual([c["dtype"] for c in channels], ["uint8"] * 3 + ["uint16"])
+                    self.assertEqual(channels, decoder.decode(mode="rendered").components)
 
     def test_decode_refusals(self):
         for fixture in self.manifest["fixtures"]:

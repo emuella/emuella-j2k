@@ -144,7 +144,7 @@ pub struct EmuellaJ2kImageInfoV0 {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-/// Geometry and sample representation of one output plane.
+/// Geometry and sample representation of a native component or rendered channel.
 pub struct EmuellaJ2kComponentInfoV0 {
     pub struct_size: usize,
     pub abi_version: u32,
@@ -1225,6 +1225,33 @@ pub unsafe extern "C" fn emuella_j2k_inspection_image_info(
     };
     // SAFETY: The export contract reserves the error slot and keeps any workspace alive
     // through panic recovery. The closure upholds each individual pointer obligation.
+    unsafe { boundary(error_output, ptr::null(), operation) }
+}
+
+#[unsafe(no_mangle)]
+/// Copy the inspection's colour model as an `EMUELLA_J2K_COLOR_MODEL_*`
+/// value. Rendered RGB channels are red, green and blue, in that order.
+/// Both RGBA models add opacity last. In `RGBA_PREMULTIPLIED` the colour
+/// channels already include the opacity factor.
+///
+/// # Safety
+/// The obligations of `emuella_j2k_inspection_image_info` apply, with
+/// writable storage for one byte at `output`.
+pub unsafe extern "C" fn emuella_j2k_inspection_color_model(
+    inspection: *const EmuellaJ2kInspection,
+    output: *mut u8,
+    error_output: *mut *mut EmuellaJ2kError,
+) -> EmuellaJ2kStatus {
+    let operation = || {
+        // SAFETY: The caller keeps the matching handle live throughout this call.
+        let inspection = unsafe {
+            handle_ref::<EmuellaJ2kInspection, InspectionState>(inspection, "inspection")
+        }?;
+        let model = color_model(inspection.image.color_model);
+        // SAFETY: The caller supplies exclusive, disjoint storage for one byte.
+        unsafe { checked_write(output, model, "color_model_output") }
+    };
+    // SAFETY: The caller reserves the error slot. No workspace is involved.
     unsafe { boundary(error_output, ptr::null(), operation) }
 }
 
@@ -2482,7 +2509,7 @@ fn rendered_description_refusal() -> AbiFailure {
     AbiFailure {
         status: EMUELLA_J2K_STATUS_UNSUPPORTED,
         feature: EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT,
-        message: "rendered channels are described only by the decoded image".into(),
+        message: "use emuella_j2k_container_decoder_describe_rendered for rendered channels".into(),
     }
 }
 
@@ -2724,9 +2751,8 @@ pub unsafe extern "C" fn emuella_j2k_container_decoder_rendered_shape(
 /// Describe the image and components that `emuella_j2k_container_decode`
 /// returns for a component-mode `request`, without decoding samples, through
 /// the facade's `decode_partial_info` and `decode_partial_component_info`.
-/// Rendered channels are described only by the decoded image, so a rendered
-/// request fails: with the facade's refusal of the request when it has one,
-/// otherwise `UNSUPPORTED` with `EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT`.
+/// A rendered request retains its previous refusal. Use
+/// `emuella_j2k_container_decoder_describe_rendered` for rendered channels.
 ///
 /// # Safety
 /// `decoder` must be null or an exact live container decoder from this
