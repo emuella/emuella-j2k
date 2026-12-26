@@ -317,6 +317,18 @@ unsafe {
 ```
 
 ```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_general_decode_with_work;
+emuella_j2k_general_decode_with_work(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_general_decode_with_work;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_general_decode_with_work(std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
 use emuella_j2k_capi::emuella_j2k_container_decoder_create;
 emuella_j2k_container_decoder_create(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
 ```
@@ -349,6 +361,30 @@ use emuella_j2k_capi::emuella_j2k_container_decoder_info;
 // SAFETY: null pointers are rejected before access.
 unsafe {
     emuella_j2k_container_decoder_info(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_container_decoder_file_type;
+emuella_j2k_container_decoder_file_type(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_container_decoder_file_type;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_container_decoder_file_type(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+}
+```
+
+```compile_fail,E0133
+use emuella_j2k_capi::emuella_j2k_container_decoder_copy_compatible_brands;
+emuella_j2k_container_decoder_copy_compatible_brands(std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut());
+```
+```no_run
+use emuella_j2k_capi::emuella_j2k_container_decoder_copy_compatible_brands;
+// SAFETY: null pointers are rejected before access.
+unsafe {
+    emuella_j2k_container_decoder_copy_compatible_brands(std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null_mut());
 }
 ```
 

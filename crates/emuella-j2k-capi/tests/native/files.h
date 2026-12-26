@@ -379,6 +379,17 @@ static void test_general_cancellation(const char *directory) {
   assert(emuella_j2k_general_decode_cancellable(decoder, &request, cancel, &image, NULL) ==
          EMUELLA_J2K_STATUS_CANCELLED);
   assert(image == NULL);
+  EmuellaJ2kGeneralDecodeWorkV0 report;
+  memset(&report, 0x5a, sizeof(report));
+  const EmuellaJ2kGeneralDecodeWorkV0 before = report;
+  assert(emuella_j2k_general_decode_with_work(decoder, &request, cancel, &image, &report, NULL) ==
+         EMUELLA_J2K_STATUS_CANCELLED);
+  assert(image == NULL && memcmp(&report, &before, sizeof(report)) == 0);
+  assert(emuella_j2k_cancel_reset(cancel) == EMUELLA_J2K_STATUS_OK);
+  assert(emuella_j2k_general_decode_with_work(decoder, &request, cancel, &image, &report, NULL) ==
+         EMUELLA_J2K_STATUS_OK);
+  assert(image != NULL && report.struct_size == sizeof(report));
+  emuella_j2k_image_destroy(image);
   assert(emuella_j2k_general_decode_cancellable(decoder, &request, NULL, &image, NULL) ==
          EMUELLA_J2K_STATUS_OK);
   assert(image != NULL);

@@ -126,7 +126,9 @@ pub struct EmuellaJ2kSourceIndexOptionsV0 {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-/// Reference-image properties or decoded image properties.
+/// Reference-image properties or decoded image properties. The sample
+/// fields are image-level. For mixed precision, signedness or subsampling,
+/// use each `EmuellaJ2kComponentInfoV0` for the plane's format and geometry.
 pub struct EmuellaJ2kImageInfoV0 {
     pub struct_size: usize,
     pub abi_version: u32,
@@ -142,11 +144,13 @@ pub struct EmuellaJ2kImageInfoV0 {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-/// Native raw-component geometry and sample representation.
+/// Geometry and sample representation of one output plane.
 pub struct EmuellaJ2kComponentInfoV0 {
     pub struct_size: usize,
     pub abi_version: u32,
     pub reserved: u32,
+    /// Native source index for raw and general decodes. Rendered channels
+    /// use `EMUELLA_J2K_SOURCE_COMPONENT_NONE`.
     pub source_component: u16,
     pub bits_per_sample: u8,
     pub is_signed: u8,
@@ -283,7 +287,8 @@ pub struct EmuellaJ2kGeneralDecodeRequestV0 {
     /// Zero keeps the facade's default thread budget, one thread unless the
     /// library is built with the facade's `parallel` feature, which makes it
     /// rayon's current pool size; otherwise the most threads one decode may
-    /// use, counting the calling thread. Output does not change.
+    /// use, counting the calling thread. The facade caps this budget at 64.
+    /// Output does not change.
     pub max_threads: u32,
     pub reserved_word: u32,
     /// Zero keeps the built-in output-sample budget; otherwise the budget for
@@ -306,7 +311,8 @@ pub const EMUELLA_J2K_DECODE_MODE_RENDERED: u8 = 0;
 /// Native codestream components, without the container's presentation boxes.
 pub const EMUELLA_J2K_DECODE_MODE_COMPONENTS: u8 = 1;
 
-/// Inspection admits rendering of the whole file.
+/// Inspection reports support. Check rendered shape for presentation of
+/// the whole file, particularly when several codestreams are present.
 pub const EMUELLA_J2K_SUPPORT_SUPPORTED: u8 = 0;
 /// Inspection refuses rendering; the feature field names the reason.
 pub const EMUELLA_J2K_SUPPORT_UNSUPPORTED: u8 = 1;
@@ -316,27 +322,42 @@ pub const EMUELLA_J2K_SUPPORT_UNKNOWN: u8 = 2;
 /// No unsupported feature: the value for every result other than an
 /// `UNSUPPORTED` facade refusal.
 pub const EMUELLA_J2K_FEATURE_NONE: u8 = 0;
+/// Input file or codestream family or profile.
 pub const EMUELLA_J2K_FEATURE_INPUT_FORMAT: u8 = 1;
+/// Requested encoded output format.
 pub const EMUELLA_J2K_FEATURE_OUTPUT_FORMAT: u8 = 2;
+/// Container box or presentation structure.
 pub const EMUELLA_J2K_FEATURE_CONTAINER_BOX: u8 = 3;
+/// Codestream marker or marker segment.
 pub const EMUELLA_J2K_FEATURE_MARKER_SEGMENT: u8 = 4;
+/// Packet progression order.
 pub const EMUELLA_J2K_FEATURE_PROGRESSION_ORDER: u8 = 5;
+/// Wavelet transform or decomposition.
 pub const EMUELLA_J2K_FEATURE_WAVELET_TRANSFORM: u8 = 6;
+/// Entropy coding mode.
 pub const EMUELLA_J2K_FEATURE_ENTROPY_CODER: u8 = 7;
+/// Colour interpretation or conversion.
 pub const EMUELLA_J2K_FEATURE_COLOR_MODEL: u8 = 8;
+/// Component selection or storage layout.
 pub const EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT: u8 = 9;
+/// Region, tile or reduced-resolution request.
 pub const EMUELLA_J2K_FEATURE_PARTIAL_DECODE_MODE: u8 = 10;
+/// Incremental input operation.
 pub const EMUELLA_J2K_FEATURE_INCREMENTAL_INPUT: u8 = 11;
 /// A feature added by a later facade release that has no value here yet.
 pub const EMUELLA_J2K_FEATURE_OTHER: u8 = 255;
 
+/// No colour interpretation inferred.
 pub const EMUELLA_J2K_COLOR_MODEL_UNKNOWN: u8 = 0;
+/// One greyscale channel.
 pub const EMUELLA_J2K_COLOR_MODEL_GRAYSCALE: u8 = 1;
+/// Red, green and blue.
 pub const EMUELLA_J2K_COLOR_MODEL_RGB: u8 = 2;
 /// Red, green, blue and straight (unassociated) alpha.
 pub const EMUELLA_J2K_COLOR_MODEL_RGBA: u8 = 3;
 /// Red, green, blue and premultiplied alpha, returned as stored.
 pub const EMUELLA_J2K_COLOR_MODEL_RGBA_PREMULTIPLIED: u8 = 4;
+/// Luma and two chroma channels.
 pub const EMUELLA_J2K_COLOR_MODEL_YCBCR: u8 = 5;
 /// Cyan, magenta, yellow and black, as a layer of a JPX file has them.
 pub const EMUELLA_J2K_COLOR_MODEL_CMYK: u8 = 6;
@@ -448,6 +469,15 @@ pub struct EmuellaJ2kContainerDecodeRequestV0 {
     pub reserved_word: u32,
     pub max_output_samples: u64,
 }
+
+// Both arrays are part of the existing V0 layouts. Keep their literal
+// lengths for cbindgen and check them against the advertised slot count.
+const _: fn(
+    EmuellaJ2kGeneralDecodeRequestV0,
+) -> [u16; EMUELLA_J2K_GENERAL_COMPONENT_SLOTS as usize] = |request| request.components;
+const _: fn(
+    EmuellaJ2kContainerDecodeRequestV0,
+) -> [u16; EMUELLA_J2K_GENERAL_COMPONENT_SLOTS as usize] = |request| request.components;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1667,8 +1697,9 @@ pub unsafe extern "C" fn emuella_j2k_image_info(
 }
 
 #[unsafe(no_mangle)]
-/// Copy opt-in work observations; return UNSUPPORTED without modifying output
-/// when collection was disabled for this image.
+/// Copy opt-in regional work observations. Return `UNSUPPORTED` without
+/// modifying output for images without them. For a general decode, use
+/// `emuella_j2k_general_decode_with_work` at decode time.
 ///
 /// # Safety
 /// `image` must be null or an exact live image handle from this library,
@@ -2237,7 +2268,8 @@ pub unsafe extern "C" fn emuella_j2k_general_decoder_describe(
 /// descriptor and copy operations. Samples wider than eight bits occupy their
 /// precision rounded up to whole bytes, in the byte order each component
 /// descriptor reports. The image carries no work observations, so
-/// `emuella_j2k_image_decode_work` returns `UNSUPPORTED`. Failure clears
+/// `emuella_j2k_image_decode_work` returns `UNSUPPORTED`. To obtain execution
+/// counters use `emuella_j2k_general_decode_with_work` instead. Failure clears
 /// `output` to null and publishes no partial image. The decoder holds no
 /// mutable request state, and concurrent calls on one decoder are permitted.
 ///
@@ -4605,6 +4637,10 @@ unsafe { decoder(&mut source) };
                 );
             }
             let expected_component = facade_component_fields(component);
+            assert_ne!(
+                decoded.source_component, EMUELLA_J2K_SOURCE_COMPONENT_NONE,
+                "{label}"
+            );
             assert_eq!(component_fields(&described), expected_component, "{label}");
             assert_eq!(component_fields(&decoded), expected_component, "{label}");
             let sample_bytes = usize::from(component.sample_format.bits_per_sample).div_ceil(8);
@@ -4781,9 +4817,80 @@ unsafe { decoder(&mut source) };
     }
 
     #[test]
+    fn inline_slots_limit_selection_length_only() {
+        use emuella_j2k::{
+            GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeOptions, encode_general,
+        };
+
+        let count = EMUELLA_J2K_GENERAL_COMPONENT_SLOTS + 1;
+        let planes: Vec<_> = (0..count).map(|index| [index as u8; 4]).collect();
+        let components: Vec<_> = planes
+            .iter()
+            .map(|plane| GeneralEncodeComponent::new(8, false, plane, 2))
+            .collect();
+        let bytes = encode_general(
+            &GeneralEncodeImage::new(2, 2, &components),
+            &GeneralEncodeOptions::default(),
+        )
+        .unwrap();
+        let mut source = general_source(&bytes);
+        // SAFETY: The boxed source stays live and unchanged through decoder destruction.
+        let (status, decoder) = unsafe { general_create(&mut source, None) };
+        assert_eq!(status, EMUELLA_J2K_STATUS_OK);
+        let all = general_request_for(&GENERAL_CASES[0]);
+        let mut selected = all;
+        selected.component_count = EMUELLA_J2K_GENERAL_COMPONENT_SLOTS;
+        for (slot, index) in selected.components.iter_mut().zip((1..count).rev()) {
+            *slot = index;
+        }
+        for (request, expected) in [
+            (all, (0..count).collect::<Vec<_>>()),
+            (selected, (1..count).rev().collect()),
+        ] {
+            // SAFETY: The decoder stays live. The returned image is read into
+            // disjoint local outputs and destroyed after the last observation.
+            unsafe {
+                let (status, image) = general_decode_status(decoder, &request);
+                assert_eq!(status, EMUELLA_J2K_STATUS_OK);
+                let mut info = EmuellaJ2kImageInfoV0::default();
+                assert_eq!(emuella_j2k_image_info(image, &mut info, ptr::null_mut()), 0);
+                assert_eq!(usize::from(info.component_count), expected.len());
+                for (index, source) in expected.into_iter().enumerate() {
+                    let mut component = EmuellaJ2kComponentInfoV0::default();
+                    assert_eq!(
+                        emuella_j2k_image_component_info_at(
+                            image,
+                            index as u16,
+                            &mut component,
+                            ptr::null_mut()
+                        ),
+                        0
+                    );
+                    assert_eq!(component.source_component, source);
+                }
+                emuella_j2k_image_destroy(image);
+            }
+        }
+        // SAFETY: The decoder has no active calls.
+        unsafe { emuella_j2k_general_decoder_destroy(decoder) };
+    }
+
+    #[test]
+    fn the_largest_thread_budget_uses_the_facade_cap() {
+        let mut request = general_request_for(&GENERAL_CASES[0]);
+        request.max_threads = u32::MAX;
+        let options = general_options(&request).unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(options.limits.max_threads, u32::MAX as usize);
+        assert_eq!(
+            options.limits.decode_threads(),
+            DecodeLimits::BUILT_IN_MAX_THREADS
+        );
+    }
+
+    #[test]
     fn general_requests_validate_before_reads_or_publication() {
         type Mutation = fn(&mut EmuellaJ2kGeneralDecodeRequestV0);
-        let mutations: [(&str, Mutation); 16] = [
+        let mutations: [(&str, Mutation); 15] = [
             ("reserved", |request| request.reserved = 1),
             ("reserved byte", |request| request.reserved_byte = 1),
             ("reserved word", |request| request.reserved_word = 1),
@@ -4814,10 +4921,6 @@ unsafe { decoder(&mut source) };
             }),
             ("zero size", |request| request.struct_size = 0),
             ("abi version", |request| request.abi_version += 1),
-            ("thread bound overflow", |request| {
-                request.max_threads = u32::MAX;
-                request.reserved_word = 1;
-            }),
         ];
         let fixture = general_fixtures().into_iter().nth(1).unwrap();
         let mut source = general_source(&fixture.bytes);
@@ -4839,6 +4942,23 @@ unsafe { decoder(&mut source) };
         }
         let request = general_request_for(&GENERAL_CASES[0]);
         let mut image = ptr::NonNull::dangling().as_ptr();
+        let mut aligned = [0xabab_u64; 13];
+        let misaligned = aligned.as_mut_ptr().cast::<u8>().wrapping_add(1).cast();
+        // SAFETY: The misaligned pointer is rejected before access. All
+        // storage is disjoint and the decoder remains live.
+        let status = unsafe {
+            emuella_j2k_general_decode_with_work(
+                decoder,
+                &request,
+                ptr::null(),
+                &mut image,
+                misaligned,
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(status, EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
+        assert!(image.is_null());
+        assert_eq!(aligned, [0xabab_u64; 13]);
         // SAFETY: Null handles and requests are rejected before access; outputs are local.
         unsafe {
             assert_eq!(
@@ -5286,6 +5406,7 @@ unsafe { decoder(&mut source) };
         decoder: *const EmuellaJ2kContainerDecoder,
         fixture: &ContainerFixture,
         case: &ContainerCase,
+        positioned: bool,
     ) {
         let request = container_request_for(case);
         let expected = case.facade(&fixture.bytes);
@@ -5311,21 +5432,24 @@ unsafe { decoder(&mut source) };
         // SAFETY: The caller keeps the decoder live.
         let described = unsafe { container_describe_result(decoder, &request) };
         if case.rendered {
-            // Rendered channels are described only after decode.
-            let expected = match &expected {
-                Err(error) if case.region.is_some() => expected_refusal(error),
-                _ => [3, 9],
-            };
-            match described {
-                Err(refusal) if case.region.is_some() || expected == [3, 9] => {
-                    if case.region.is_none() {
-                        assert_eq!(refusal[0], 3, "{label}");
-                    } else {
-                        assert_eq!(refusal, expected, "{label}");
-                    }
+            // The original whole-image memory query asks for native descriptors
+            // and refuses rendered layout before resolving colour. The positioned
+            // and partial queries check presentation first.
+            let layout = [
+                EMUELLA_J2K_STATUS_UNSUPPORTED as u8,
+                EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT,
+            ];
+            let refusal = match &expected {
+                Err(error) if positioned || case.region.is_some() || case.discard_levels != 0 => {
+                    expected_refusal(error)
                 }
-                other => panic!("{label}: rendered description {:?}", other.err()),
-            }
+                _ => layout,
+            };
+            assert_eq!(
+                described.err(),
+                Some(refusal),
+                "{label}, positioned={positioned}"
+            );
         } else {
             let inspection = described.unwrap_or_else(|refusal| {
                 panic!("{label}: component description refused {refusal:?}")
@@ -5598,8 +5722,26 @@ unsafe { decoder(&mut source) };
                 for (index, case) in CONTAINER_CASES.iter().enumerate() {
                     let label = format!("{} case {index}", fixture.name);
                     // SAFETY: The decoder is live until destroyed below.
-                    unsafe { assert_container_case(&label, decoder, &fixture, case) };
+                    unsafe {
+                        assert_container_case(&label, decoder, &fixture, case, options.is_none())
+                    };
                 }
+                let selection = ContainerCase {
+                    components: &[0],
+                    ..CONTAINER_CASES[0]
+                };
+                let refusal = selection.facade(&fixture.bytes).unwrap_err();
+                assert_eq!(expected_refusal(&refusal), [3, 9]);
+                // SAFETY: The decoder is live until destroyed below.
+                unsafe {
+                    assert_container_case(
+                        "whole rendered selection",
+                        decoder,
+                        &fixture,
+                        &selection,
+                        options.is_none(),
+                    )
+                };
                 // Component mode decodes every fixture, including the one
                 // whose rendering is refused.
                 assert!(CONTAINER_CASES[2].facade(&fixture.bytes).is_ok());
@@ -5998,6 +6140,7 @@ unsafe { decoder(&mut source) };
                                     decoder,
                                     fixture,
                                     &CONTAINER_CASES[index],
+                                    false,
                                 );
                             }
                         }

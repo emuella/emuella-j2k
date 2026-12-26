@@ -37,9 +37,56 @@ fn main() {
             &general.bytes,
         )
         .unwrap();
+        let source = emuella_j2k::SliceSource::new(&general.bytes);
+        let decoder = emuella_j2k::SourceDecoder::open(source).unwrap();
         for (index, case) in GENERAL_CASES.iter().enumerate() {
-            let image = emuella_j2k::decode_partial(&general.bytes, &case.options())
+            let options = case.options();
+            let image = emuella_j2k::decode_partial(&general.bytes, &options)
                 .unwrap_or_else(|error| panic!("{} case {index}: {error}", general.name));
+            let (positioned, work) = decoder.decode_with_work(&options, None).unwrap();
+            assert_eq!(image, positioned);
+            // Native-endian u64 fields for the consumers built on this host.
+            // Each descriptor and the work report have ten values, in the
+            // order compared in general.h, independent of the C conversion.
+            let mut fields = vec![
+                work.code_blocks_decoded,
+                work.tier1_coefficients,
+                work.dwt_samples,
+                work.synthesis_coefficients_loaded,
+                work.synthesis_horizontal_values,
+                work.synthesis_vertical_values,
+                work.synthesis_lifting_updates,
+                work.synthesis_output_samples,
+                work.windowed_synthesis_component_tiles,
+                work.full_synthesis_component_tiles,
+            ];
+            for component in &image.component_info {
+                let format = component.sample_format;
+                fields.extend([
+                    u64::from(component.source_component.unwrap()),
+                    u64::from(format.bits_per_sample),
+                    u64::from(format.signed),
+                    match format.byte_order {
+                        None => 0,
+                        Some(emuella_j2k::SampleEndian::Little) => 1,
+                        Some(emuella_j2k::SampleEndian::Big) => 2,
+                    },
+                    u64::from(component.horizontal_separation),
+                    u64::from(component.vertical_separation),
+                    u64::from(component.width),
+                    u64::from(component.height),
+                    u64::from(component.x_origin),
+                    u64::from(component.y_origin),
+                ]);
+            }
+            std::fs::write(
+                destination.join(format!("{}-{index}.observations", general.name)),
+                fields
+                    .into_iter()
+                    .flat_map(u64::to_ne_bytes)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
             let emuella_j2k::ImageData::Planes(planes) = image.data else {
                 panic!("{} case {index}: facade output is not planar", general.name);
             };

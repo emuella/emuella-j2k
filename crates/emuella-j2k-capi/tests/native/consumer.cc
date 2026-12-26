@@ -311,6 +311,7 @@ int main(int argc, char **argv) {
   assert(emuella_j2k_decode_component_region(decoder, workspace, &request, &image, nullptr) == EMUELLA_J2K_STATUS_OK);
   EmuellaJ2kComponentInfoV0 decoded_component{};
   assert(emuella_j2k_image_component_info(image, &decoded_component, nullptr) == EMUELLA_J2K_STATUS_OK);
+  assert(decoded_component.source_component == request.component);
   assert(decoded_component.width == 2 && decoded_component.height == 2);
   assert(decoded_component.x_origin == 1 && decoded_component.y_origin == 1);
   std::vector<std::uint8_t> samples(4);

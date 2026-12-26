@@ -228,6 +228,12 @@ static void test_container_fixture(const char *directory, const struct Container
   request = container_request(&CONTAINER_CASES[0]);
   request.component_domain = EMUELLA_J2K_COMPONENT_DOMAIN_CODESTREAM;
   assert(emuella_j2k_container_decode(decoder, &request, &image, NULL) == EMUELLA_J2K_STATUS_INVALID_ARGUMENT);
+  request = container_request(&CONTAINER_CASES[0]);
+  request.component_count = 1;
+  assert(emuella_j2k_container_decode(decoder, &request, &image, &error) ==
+         EMUELLA_J2K_STATUS_UNSUPPORTED);
+  assert(image == NULL && container_take_feature(error, EMUELLA_J2K_STATUS_UNSUPPORTED) ==
+         EMUELLA_J2K_FEATURE_COMPONENT_LAYOUT);
   request = container_request(&CONTAINER_CASES[2]);
   request.max_output_samples = 1;
   assert(emuella_j2k_container_decode(decoder, &request, &image, NULL) == EMUELLA_J2K_STATUS_RESOURCE_LIMIT);
