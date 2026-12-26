@@ -899,6 +899,11 @@ fn info_describes_a_file_in_text_and_json() {
     assert_eq!(succeed(&folder, "info in.jph"), text);
     let json = include_str!("info.json").replace("\"BYTES\"", &input.len().to_string());
     assert_eq!(succeed(&folder, "info in.jph --json"), json);
+
+    // A script can pass an arbitrary file name after the option terminator.
+    fs::rename(folder.join("in.jph"), folder.join("--json")).unwrap();
+    assert_eq!(succeed(&folder, "info --json -- --json"), json);
+    assert!(!fail(&folder, "info --json --json").is_empty());
 }
 
 #[test]

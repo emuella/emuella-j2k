@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # These are explicit verification consumers, not reduced-route eligibility.
 # New contract guides remain full-only under documentation-policy.json.
 SURFACES = {"README.md": ["rust,no_run"], "docs/README.md": [],
-            "docs/getting-started.md": ["rust"], "docs/rust-api.md": [],
+            "docs/getting-started.md": ["rust"], "docs/rust-api.md": [], "docs/application-api.md": [],
             "docs/caller-owned-output.md": ["rust"], "docs/error-handling.md": ["rust"]}
 # Guides whose examples are not Rust: only their local references are checked.
 REFERENCE_GUIDES = ("docs/wasm.md",)

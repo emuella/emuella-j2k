@@ -1,5 +1,11 @@
 # Release preparation
 
+Review [application compatibility](application-api.md#reviewing-changes)
+against the previous revision and any published baseline. Include the
+affected interfaces, version decisions and migration examples in the release
+notes. The [first-release proposal](application-api.md#proposed-first-release-policy)
+still needs a decision before publication.
+
 A release candidate must be built from one reviewed commit. Before publishing:
 
 1. Run `sh scripts/check.sh` from the clean candidate checkout and retain its

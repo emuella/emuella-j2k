@@ -85,8 +85,9 @@ bytes. The constructor copies the data and inspects it once.
 
 `describe` answers component requests only. For a rendered request it throws
 the facade's refusal, if any, and otherwise an `UnsupportedError` with feature
-`"component_layout"`, because rendered channels are described only by the
-decoded image.
+`"component_layout"`. In this package, read the rendered channels on the
+decoded image. The separate [rendered description](jp2-presentation.md#discovering-rendered-channels)
+available in Rust has no JavaScript binding.
 
 A raw codestream that uses [extensions of Part 2](part2-signalling.md) decodes as
 it does natively, with every option.
@@ -758,11 +759,13 @@ fixtures of the Python binding are its inputs.
   what may be asked before encoding and every refusal of this package.
 - `tests/interface.mjs` covers the forms of input and options of the decoder,
   sizes beyond 32 bits, every kind of refusal and who owns a result.
-- `tests/declarations.mjs` shows that the declarations export what the module
-  does, and that the module takes every property that they offer. Where the
-  machine has `tsc` or Deno, or `EMUELLA_TSC` names a compiler, that also checks
-  `tests/types.mjs` and the example. Otherwise the test prints that this part
-  was skipped.
+- `tests/declarations.mjs` compares the named exports and checks option
+  properties. A small round trip checks the generated declarations
+  and the lifetime of the result after `free()` even without a compiler.
+  The test rejects a rename in both files and a required decode argument.
+  Where the machine has `tsc` or Deno, or `EMUELLA_TSC` names a compiler,
+  the compiler checks `tests/types.mjs` and the example. Otherwise the test
+  reports that it skipped this part.
 - `tests/example.mjs` runs the example's worker and server in Node.
 - `tests/memory.mjs` shows that memory does not grow over repeated calls, nor
   with the length of a movie that is written. It leaves the module little

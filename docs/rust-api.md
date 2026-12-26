@@ -1,6 +1,8 @@
 # Rust application API
 
 Start applications with the `emuella-j2k` package and `emuella_j2k` imports.
+See [application choices and compatibility](application-api.md) to compare
+interfaces and plan a migration.
 The [getting-started example](getting-started.md) creates, inspects and decodes
 an image entirely in memory. The API is preparing its first release and may
 change. Choose a supported input **and request** from the
@@ -366,31 +368,22 @@ implementation, is recorded in the
 when that surface changes without a reviewed snapshot update or names an item
 the facade does not export.
 
-Types expected to grow are `#[non_exhaustive]`:
+Check the snapshot or Rustdoc for `#[non_exhaustive]` on each type.
 
-- enums `J2kError`, `UnsupportedFeature`, `SupportStatus`, `InputFormat`,
-  `CodestreamKind`, `OutputFormat`, `ColorModel`, `WaveletTransform`,
-  `EntropyCoder`, `MetadataKind`, `EncodeQuality`, `Part2Extension` and
-  `SourceErrorKind`: give an exhaustive `match` a wildcard arm;
-- options and limits `DecodeOptions`, `InspectOptions`, `PartialDecodeOptions`,
-  `DecodeLimits`, `EncodeOptions`, `Htj2kEncodeOptions`, `Htj2kLossyEncodeOptions`,
-  `Part1ExecutionOptions`, `LosslessEncodeLimits` and `Part1SourceIndexLimits`:
-  start from `Default::default()` or `Htj2kLossyEncodeOptions::new`, then use
-  the `with_<field>` setters or assign the public fields;
-- the `GeneralEncode` types: start from `new` or `Default::default()` in the
-  same way, and give a `match` on one of the enums a wildcard arm.
-  `GeneralEncodeRequirements` is only returned;
-- `SourceError`: source implementations construct it with `SourceError::new`;
-- returned records `Metadata`, `CodestreamInfo`, `Part2Info`,
-  `Part2MarkerSegment`, `ContainerInfo`,
-  `DecodeShape`, `ComponentInfo`, `Part1SourceInspection`, `Part1DecodeWork`,
-  `LosslessEncodeRequirements` and `SourceMetrics`: read their fields; callers
-  do not construct them, except that a source implementation may start
-  `SourceMetrics` from `Default::default()`.
+- Match `J2kError`, `ColorModel`, `ComponentDomain` and `DataBinRebuild`
+  with a wildcard arm. These enums can gain variants.
+- Build options and limits from `Default::default()` or their constructor,
+  such as `Htj2kLossyEncodeOptions::new`. Use the `with_<field>` setters
+  or assign public fields. Source implementations use `SourceError::new`
+  and can start `SourceMetrics` from `Default::default()`.
+- Read fields on returned records such as `ContainerInfo`, `ComponentInfo`,
+  `RenderedDescription`, `Part1DecodeWork` and `GeneralEncodePacketState`.
+  Include `..` when destructuring them.
 
-`ImageInfo`, `SampleFormat`, `Region`, `TileSize`, `TileSelection`, `TileGrid`,
-`Part1ComponentDecodeRequest`, `TileRegionRequest` and the remaining enums are
-fixed value types.
+Fixed types include `ImageInfo`, `SampleFormat`, `Region`, `TileSize`,
+`TileSelection`, `TileGrid`, `Part1ComponentDecodeRequest`, `TileRegionRequest`,
+`ComponentLayout` and `ProgressionOrder`. Adding a field to a fixed record
+or a variant to an exhaustive enum can break a caller.
 
 `SampleFormat` stores each sample in `bytes_per_sample()` bytes, the
 precision rounded up to whole bytes, in its declared byte order; signed
