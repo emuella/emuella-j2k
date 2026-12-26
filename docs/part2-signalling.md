@@ -16,7 +16,8 @@ check, and a Part 2 marker in it stays an unknown marker.
 
 These extensions of ISO/IEC 15444-2:2023 decode from raw J2K and HTJ2K
 codestreams, alone and together. Annex H of ISO/IEC 15444-4 has four
-codestreams that use the first two; the others are self-checked. Each document
+codestreams that use the first two. The [Part 2 comparison](part2-qualification.md)
+checks individual extensions with synthetic codestreams. Each document
 lists the cases of its extension that are refused by name, the readings
 of the text, and the evidence.
 

@@ -2,8 +2,7 @@
 
 Status: decoded, from raw J2K codestreams and the classic code-blocks of raw
 HTJ2K codestreams, and [encoded](part2-encoding.md#bypass-start) by the general
-encoder. Self-checked only: no independent decoder or reference image
-has confirmed these samples.
+encoder. See [evidence](#evidence) for the bypass settings tested.
 
 With selective arithmetic coding bypass, Part 1 writes the significance and
 refinement passes of a code-block raw from its fifth significant bit-plane. With
@@ -79,8 +78,10 @@ together with
 [precinct-dependent quantisation](part2-precinct-quantisation.md) and must match
 the Rust facade.
 
-What remains unproved is agreement with an independent implementation: no
-optional corpus codestream uses this extension.
+In the [Part 2 comparison](part2-qualification.md), OpenJPEG read the mixed
+baseline with the usual bypass start exactly. None of the readers in that
+comparison returned the expected samples for the earlier start. No optional
+corpus codestream uses this extension.
 
 ## References
 

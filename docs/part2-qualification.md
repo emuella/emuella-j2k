@@ -50,7 +50,7 @@ components. Marker inspection stops at SOD.
 | --- | --- |
 | [Component stages](part2-component-transforms.md) | Two non-commuting permutations and offsets, then reversed MCO as a control. For reversible dependency and wavelet stages, the probe adds its own CBD, MCT, MCC and MCO to ordinary packets and computes the three output planes independently. It checks for the unmodified planes and for substitution of the Part 1 RCT. |
 | [Point transforms](part2-point-transforms.md) | Remove NLT and its declaration. Check the mapped negative integers separately, also through the peer for signed OpenJPH output. Gamma and table results are measured against the source. Signed gamma remains [unresolved](part2-point-transforms.md#readings-of-the-text). |
-| [Offsets and quantisers](part2-offsets-and-deadzones.md) | Replace the offset of 112 with 128. Replace extended deadzone and [trellis](part2-trellis-quantisation.md) styles with ordinary expounded steps. Agreement with the latter can reflect approximate reconstruction. |
+| [Offsets and quantisers](part2-offsets-and-deadzones.md) | Replace the offset of 112 with 128. Replace extended deadzone and [trellis](part2-trellis-quantisation.md) styles with ordinary expounded steps and withdraw their Part 2 declarations in Rsiz. Agreement with the latter can reflect approximate reconstruction. |
 | [Visual masking](part2-visual-masking.md) and [precinct quantisation](part2-precinct-quantisation.md) | Authored header changes to zero-level packet data with unit steps. In one case a point-wise mask squares magnitudes, with no neighbour bits retained. In the other, two precincts have step 1.5, with a component override of 1.25 on the second. Compare with the unmodified stream. |
 | [Decomposition](part2-arbitrary-decomposition.md) | Component 1 has a horizontal split selected by COC. Test compact DFS and a separately authored, unambiguous wide index 1. Change the axis as a control. For ADS, test two levels of splitting with implicit and explicit sub-level structure, then disable the further splits. |
 | [Kernels](part2-symmetric-kernels.md) | Substitute the default kernel. Compare equivalent 8- and 16-bit lifting parameters in HT. For two accepted HT forms, also swap the two ATK steps in isolation as a diagnostic. The altered order can break normalisation and cannot qualify a stream. |
@@ -59,8 +59,10 @@ components. Marker inspection stops at SOD.
 The probe verifies identical packet data across the DFS widths, ADS
 representations and equivalent integer kernels. Some negative controls
 invalidate the packet interpretation. A refusal of such a control has no
-sample result. A reader matching an alternative reconstruction is marked
-`matches-control` even when the reader produced an image of the right size.
+sample result. The scalar quantisation controls must decode with matching
+packet data and different sample values. A reader matching an alternative
+reconstruction is marked `matches-control` even when the reader produced
+an image of the right size.
 Only exact reversible samples can earn `exact`. Each plane has a mismatch
 count, absolute peak and mean squared error. Irreversible results have no
 pass threshold. For the two decoder-only quantisation examples the calculated
@@ -96,8 +98,14 @@ the `j2k_pipe` demuxer and automatic pixel format conversion disabled.
   dependency and wavelet cases FFmpeg produced exactly the Part 1 RCT result,
   and OpenJPH returned the unmodified planes for HT. OpenJPEG read the mixed
   bypass baseline exactly, but failed with the earlier start.
-* No other independent reversible matches were established. OpenJPH terminated
-  abnormally during the HT table calibration. That pairing is excluded.
+* OpenJPEG returned the scalar control values in all four deadzone and
+  trellis cases. The controls keep the signalled step and guard bits, with
+  Rsiz zero for classic blocks and 0x4000 for HT. A
+  [declared but unused extension](part2-signalling.md#what-callers-see)
+  would change which requests Emuella admits.
+* This comparison established no other independent reversible matches.
+  OpenJPH terminated abnormally during the HT table calibration. That
+  pairing is excluded.
   OpenJPH and OpenJPEG are not independent HT block lineages. See also
   [Emuella's provenance](../THIRD_PARTY.md). There is no independent writer
   evidence here for extensions other than sign-magnitude.
@@ -106,7 +114,8 @@ the `j2k_pipe` demuxer and automatic pixel format conversion disabled.
 
 The reviewed ISO/IEC 15444-2 text (revision
 `cfb91bb6371f797e23b4a589faa555746fef4be6`) is catalogued as 2021 but
-identifies itself as 2023 on PDF pages 1 and 3. See A.2.3 Table A.8 (page 29),
+identifies itself as 2023 on PDF pages 1 and 3. See A.2.1 Table A.2 (page 27),
+A.2.3 Table A.8 (page 29), A.2.4 Table A.12 (page 32),
 A.3.3 Equation A-2 and Table A.25 (page 37), G.2.2.2 (page 98), J.2.1
 (page 131), J.3.1.2.3 (pages 142–143), J.3.2.1 (page 144), E.3 Equation E-4 (page 70)
 and K.2.3 (page 150). ISO/IEC 15444-1:2024 (revision

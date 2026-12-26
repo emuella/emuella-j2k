@@ -1,7 +1,7 @@
 # Part 2 trellis coded quantisation
 
-Status: decoded, from raw J2K and HTJ2K codestreams. Self-checked only: no
-independent decoder or reference image has confirmed these samples.
+Status: decoded from raw J2K and HTJ2K codestreams. See
+[evidence](#evidence) for comparisons with scalar reconstruction.
 
 Trellis coded quantisation (ISO/IEC 15444-2:2021 Annex D) codes each
 coefficient with one of two quantisers whose values interleave. Which one
@@ -104,8 +104,10 @@ trellis with other connections or signs would lose that gain.
 The C ABI and the Python binding decode one such codestream and must match the
 Rust facade.
 
-What remains unproved is agreement with an independent implementation: no
-optional corpus codestream uses this extension.
+In the [Part 2 comparison](part2-qualification.md) OpenJPEG returned the
+same values as scalar reconstruction of the indices for classic and HT
+blocks. This does not establish agreement on full trellis reconstruction.
+No optional corpus codestream uses this extension.
 
 ## References
 

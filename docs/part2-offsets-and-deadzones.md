@@ -3,8 +3,7 @@
 Status: the variable DC offsets of ISO/IEC 15444-2:2021 Annex B and the
 variable scalar quantisation of Annex C are decoded from raw J2K and HTJ2K
 codestreams, and codestreams that carry the precinct lengths of A.3.14 are
-decoded. All three are implemented from the text and self-checked: no
-independent decoder or reference image has confirmed them.
+decoded. See [evidence](#evidence) for the settings tested.
 
 - A DCO marker segment gives each codestream component an offset that takes
   the place of the Part 1 DC level shift (A.3.1, PDF pages 34–35, and B.2, page
@@ -120,8 +119,10 @@ adjustments of zero and precinct lengths each leave a decode as it was.
 The C ABI and the Python binding decode one codestream with all three and must
 match the Rust facade.
 
-What remains unproved is agreement with an independent implementation: no
-optional corpus codestream uses these extensions.
+In the [Part 2 comparison](part2-qualification.md) OpenJPEG returned the
+ordinary level-shift and scalar-quantisation control values on the offset
+and deadzone cases respectively. That comparison did not test precinct
+lengths. No optional corpus codestream uses these extensions.
 
 ## References
 

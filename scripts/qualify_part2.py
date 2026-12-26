@@ -312,15 +312,18 @@ def control(case, data, folder):
     parts, tail = headers(data)
     h = dict(parts)
     f = case.feature
-    if NLT in h:
-        parts = [(t, v) for t, v in parts if t != NLT]
+    if NLT in h or f in ("deadzone", "trellis"):
+        # Removing the only Part 2 operation also withdraws its declaration.
+        # Preserve HT signalling, the guard bits and the expounded step.
         parts = replace(parts, SIZ, bytes([64 if case.ht else 0, 0]) + h[SIZ][2:])
+        if NLT in h:
+            parts = [(t, v) for t, v in parts if t != NLT]
+        else:
+            parts = replace(parts, QCD, bytes([(h[QCD][0] & 224) | 2]) + h[QCD][-2:])
     elif f == "offset":
         parts = replace(parts, DCO, bytes([0, 128]))
     elif f == "stages":
         parts = replace(parts, MCO, b"\2\2\1")
-    elif f in ("deadzone", "trellis"):
-        parts = replace(parts, QCD, bytes([(h[QCD][0] & 224) | 2]) + h[QCD][-2:])
     elif f.startswith("dfs"):
         parts = replace(parts, DFS, h[DFS][:-1] + b"\xc0")  # vertical
     elif f.startswith("ads"):
@@ -403,6 +406,8 @@ def check_case(p, folder, case, data, *, inbound=False):
     require(alternative != data, f"{case.name} needs a distinguishing control")
     (folder / "control.j2c").write_bytes(alternative)
     other = ours(p, folder, case, "control.j2c", "alternate")
+    if case.feature in ("deadzone", "trellis"):
+        require(other is not None, f"{case.name} plain quantisation control failed")
     require(other != actual, f"{case.name} insensitive to the control")
     if case.signed and not case.measure:
         require(other == (mapped(expected[0], case.bits),), "signed NLT control mismatch")

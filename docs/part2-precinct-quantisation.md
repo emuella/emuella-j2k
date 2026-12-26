@@ -1,7 +1,7 @@
 # Part 2 precinct-dependent quantisation
 
-Status: decoded, from raw J2K and HTJ2K codestreams. Self-checked only: no
-independent decoder or reference image has confirmed these samples.
+Status: decoded from raw J2K and HTJ2K codestreams. See
+[evidence](#evidence) for the precinct overrides tested.
 
 Part 1 quantises a sub-band in one way throughout a tile. With ISO/IEC
 15444-2:2021 A.3.11 and A.3.12 a codestream can give one precinct of a
@@ -107,8 +107,9 @@ The C ABI and the Python binding decode one codestream that uses this extension
 together with the [early bypass](part2-block-coder.md) and must match the Rust
 facade.
 
-What remains unproved is agreement with an independent implementation: no
-optional corpus codestream uses this extension.
+The [Part 2 comparison](part2-qualification.md) did not establish agreement
+on the QPD and QPC overrides. No optional corpus codestream uses this
+extension.
 
 ## References
 

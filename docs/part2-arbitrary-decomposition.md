@@ -1,7 +1,8 @@
 # Part 2 arbitrary decomposition
 
-Status: decoded, from raw J2K and HTJ2K codestreams. Self-checked only: no
-independent decoder or reference image has confirmed these samples.
+Status: decoded from raw J2K and HTJ2K codestreams. The
+[independent comparison](#evidence) includes an exact result for a wide DFS
+index selected by COC in an HT codestream.
 
 Part 1 splits a tile-component into four at each decomposition level and
 splits the low part again. With ISO/IEC 15444-2:2023 Annex F a level can split

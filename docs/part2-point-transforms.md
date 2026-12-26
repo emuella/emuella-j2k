@@ -2,9 +2,10 @@
 
 Status: the three transforms of ISO/IEC 15444-2:2021 Annex K, a gamma curve, a
 look-up table and the conversion of binary complement to sign-magnitude, are
-decoded from raw J2K and HTJ2K codestreams. They are implemented from the text
-and self-checked: no independent decoder has confirmed the curves and tables yet.
-[Evidence](#evidence) says what was measured against reference images.
+decoded from raw J2K and HTJ2K codestreams. The [Part 2 comparison](part2-qualification.md)
+found agreement on reversible signed conversion. It did not establish
+agreement on gamma curves or tables. See [evidence](#evidence) for the
+measurements against reference images.
 
 A codestream may store image components after a non-linear curve. NLT marker
 segments give the inverse curve and the depth of its results (A.3.10, PDF pages
@@ -126,9 +127,9 @@ with that of the platform.
 The C ABI and the Python binding decode one such codestream and must match the
 Rust facade.
 
-Signed tables have no external reference. For sign-magnitude conversion the
-[repeatable comparison](part2-qualification.md) checks signed HT codestreams
-with OpenJPH in both directions, including the ends of the range. It also
+The [repeatable comparison](part2-qualification.md) omits signed tables.
+For sign-magnitude conversion it checks signed HT codestreams with OpenJPH
+in both directions, including the ends of the range. It also
 isolates an eight-bit irreversible discrepancy seen in the
 [earlier survey](part2-encoding.md#evidence).
 The optional codestream `nlt1.j2k` codes a gamma curve after the Part 1

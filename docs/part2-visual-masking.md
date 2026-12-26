@@ -1,8 +1,8 @@
 # Part 2 visual masking
 
 Status: decoded, from raw J2K and HTJ2K codestreams with an irreversible
-wavelet transform. Implemented from the text and self-checked: no independent
-decoder or reference image has confirmed these samples.
+wavelet transform. See [evidence](#evidence) for the mask tested with
+other readers.
 
 With ISO/IEC 15444-2:2021 Annex E an encoder compresses the range of each
 wavelet coefficient by an amount that depends on the coefficients coded before
@@ -116,8 +116,9 @@ The C ABI and the Python binding decode one codestream that uses this extension
 and must match the Rust facade. The `general_part1_decode` fuzz target decodes
 Part 2 codestreams through the facade.
 
-What remains unproved is agreement with an independent implementation: no
-optional corpus codestream uses this extension.
+In the [Part 2 comparison](part2-qualification.md) FFmpeg returned the
+unmasked values for both classic and HT blocks, as did OpenJPH for HT.
+No optional corpus codestream uses this extension.
 
 ## References
 

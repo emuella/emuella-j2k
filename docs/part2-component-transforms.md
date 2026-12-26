@@ -2,9 +2,9 @@
 
 Status: the array-based transforms of ISO/IEC 15444-2:2021 Annex J,
 decorrelation and dependency, and the wavelet-based transforms are decoded,
-irreversible and reversible, from raw J2K and HTJ2K codestreams. They are implemented from the text and self-checked: no
-independent decoder has confirmed them yet. [Evidence](#evidence) says what was
-measured against reference images.
+irreversible and reversible, from raw J2K and HTJ2K codestreams. See
+[evidence](#evidence) for the independent comparisons and measurements
+against reference images.
 
 A codestream may code components that are not those of its image. The decoder
 reconstructs the *codestream components* as Part 1 or Part 15 describes, then
@@ -198,8 +198,11 @@ its arithmetic starts from, irreversibly after rounding and reversibly.
 The C ABI and the Python binding decode one such codestream and must match the
 Rust facade.
 
-What remains unproved is agreement with an independent implementation. The
-optional codestreams `mct1.j2k`, `mct2.j2k` and `mct3o.j2k` have references
+The [Part 2 comparison](part2-qualification.md) did not establish agreement
+on the two-stage permutation, dependency or wavelet cases. The OpenJPEG
+matrix request wrote no Part 2 stages.
+
+The optional codestreams `mct1.j2k`, `mct2.j2k` and `mct3o.j2k` have references
 without error bounds, so the distance from them is only
 [measured](testing.md#annex-h-measurements). Every component of all three is
 within 1 of its reference. The order of the `mct1` and `mct2` references, a sort

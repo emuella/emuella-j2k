@@ -93,6 +93,37 @@ class Part2Tests(unittest.TestCase):
         with self.assertRaises(q.ObservationError):
             q.authored(case, q.assemble(parts, tail))
 
+    def test_plain_quantiser_control_withdraws_part2_and_keeps_packets(self):
+        tail = b"\xff\x93\0\xff\xd9"
+        for name in ("classic", "ht"):
+            ht = name == "ht"
+            rsiz = 0x4000 if ht else 0
+            guard = 0x60 if ht else 0x40
+            for feature, flag, style, adjustment in (
+                ("deadzone", 2, 4, b"\x40\0"), ("trellis", 4, 10, b""),
+            ):
+                with self.subTest(coder=name, feature=feature):
+                    case = self.cases[f"{name}-{feature}"]
+                    siz = struct.pack(">H8IH", rsiz | 0x8000 | flag, q.W, q.H,
+                                      0, 0, q.W, q.H, 0, 0, 1) + b"\7\1\1"
+                    cap = [(q.CAP, b"\0\2\0\0\0\x20")] if ht else []
+                    step = b"\x28\0"
+                    qcd = bytes([guard | style]) + adjustment + step
+                    data = q.assemble([(q.SIZ, siz), *cap, (q.QCD, qcd)], tail)
+                    plain = q.control(case, data, self.folder)
+                    self.assertEqual(q.headers(plain), ([
+                        (q.SIZ, rsiz.to_bytes(2) + siz[2:]), *cap,
+                        (q.QCD, bytes([guard | 2]) + step),
+                    ], tail))
+
+    def test_plain_quantiser_control_requires_decoded_samples(self):
+        case = self.cases["ht-trellis"]
+        with patch.object(q, "signals", return_value={}), \
+             patch.object(q, "control", return_value=b"plain"), \
+             patch.object(q, "ours", side_effect=[case.planes, None]):
+            with self.assertRaisesRegex(q.ObservationError, "quantisation control"):
+                q.check_case(None, self.folder, case, b"extended")
+
     def test_peer_controls_and_exceptions(self):
         case = self.cases["ht-sign-8"]
         other = (q.mapped(case.planes[0], 8),)
