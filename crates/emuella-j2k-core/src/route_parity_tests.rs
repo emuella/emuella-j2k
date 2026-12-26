@@ -4148,21 +4148,16 @@ fn retired_compatibility_crop_outputs_are_reproduced() {
     }
 }
 
-/// The result of the native HTJ2K routes alone, without the general
-/// fallback of [`decode_htj2k_with_workspace`].
-fn native_only(input: &[u8], options: &DecodeOptions) -> Result<Option<Image>> {
+/// The initial result of [`decode_htj2k_with_workspace`] before a component retry.
+fn before_retry(input: &[u8], options: &DecodeOptions) -> Result<Option<Image>> {
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     enforce_decode_limits(input, &metadata, options)?;
-    decode_native_htj2k_with_workspace(input, &metadata, options, &general)?
+    htj2k_workspace_admission(input, &metadata, options, &general)?
         .image(input, &metadata, options, general)
 }
 
-/// The Python binding's request: every component in component mode. The
-/// native routes refuse it for the scalar-derived fixture and the native
-/// grid in planar layout, and [`decode_htj2k_with_workspace`] serves both as
-/// [`decode`] and the general path do. Every other input keeps the native
-/// result, including the two interleaved refusals that `decode` also
-/// refuses.
+/// Test all-component requests in component mode. A retry succeeds for the
+/// planar scalar-derived and native grid fixtures. Interleaved refusals stand.
 #[test]
 fn python_all_component_requests_follow_the_general_path() {
     let inputs = [
@@ -4215,7 +4210,7 @@ fn python_all_component_requests_follow_the_general_path() {
                 .with_target_layout(layout);
             let workspace =
                 decode_htj2k_with_workspace(input, &options, &mut Htj2kDecodeWorkspace::new());
-            match native_only(input, &options) {
+            match before_retry(input, &options) {
                 Err(refusal @ J2kError::Unsupported { .. }) => {
                     match decode_with_route(input, &options) {
                         Ok((image, DecodeRoute::GeneralPart1)) => {

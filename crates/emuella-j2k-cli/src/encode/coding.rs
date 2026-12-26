@@ -178,7 +178,11 @@ impl CodingOptions {
     /// use.
     pub(super) fn check(&self, coding: &GeneralEncodeCoding) -> Result<(), String> {
         if self.ht_passes.is_some() && coding.block_coder == GeneralEncodeBlockCoder::Classic {
-            return Err("--ht-passes is for the high-throughput and mixed coders".to_owned());
+            return Err(
+                "--ht-passes requires the high-throughput or mixed coder. For one component, \
+                 put --ht-passes after --component N --coder high-throughput or --component N --coder mixed"
+                    .to_owned(),
+            );
         }
         Ok(())
     }

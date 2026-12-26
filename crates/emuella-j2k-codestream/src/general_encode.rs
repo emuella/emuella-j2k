@@ -1206,6 +1206,60 @@ pub fn requirements(
     options: &GeneralEncodeOptions,
     markers: &GeneralEncodeMarkers<'_>,
 ) -> Result<GeneralEncodeRequirements> {
+    preflight(image, options, markers, |needs, _, _| Ok(needs))
+}
+
+/// The tile for which this build of the decoder counts the most packet state.
+/// A tile over the bound is still a valid choice for the encoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GeneralEncodePacketState {
+    /// Zero-based tile index in raster order, the first in a tie.
+    pub tile_index: u16,
+    /// Packet-state bytes for all coded components of this tile.
+    pub bytes: u64,
+    /// The decoder refuses the tile if `bytes` exceeds this many bytes.
+    /// Other decoder limits apply independently.
+    pub maximum: u64,
+}
+
+/// Run [`requirements`] and ask the decoder to count the packet state of
+/// the planned geometry. Neither step needs samples.
+///
+/// # Errors
+/// The outer result reports the encoder's planning errors. The inner result
+/// reports a failure to read or count the geometry in the planned headers.
+/// Exceeding the decoder's packet-state bound is a successful measurement.
+pub fn decoder_packet_state(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
+) -> Result<crate::Result<GeneralEncodePacketState>> {
+    preflight(image, options, markers, |_, encoder, mut header| {
+        // Only ADS references add tile-specific coding styles. The encoder
+        // writes the same ones in every tile, so one header suffices.
+        if encoder.options.shapes.has_tile_styles() {
+            header.room(12)?;
+            put_u16(&mut header, SOT);
+            put_u16(&mut header, 10);
+            put_u16(&mut header, 0);
+            put_u32(&mut header, 0);
+            header.extend([0, 1]);
+            put_tile_styles(&mut header, encoder.image, encoder.options)?;
+        }
+        header.append(&SOD.to_be_bytes())?;
+        Ok(crate::packet_state::for_encode(&header))
+    })
+}
+
+/// Keep the extra walk over tile geometry opt-in. Some bindings call
+/// [`requirements`] on every encode before copying the samples.
+fn preflight<T>(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
+    finish: impl FnOnce(GeneralEncodeRequirements, Encoder<'_>, Store<'_, u8>) -> Result<T>,
+) -> Result<T> {
     let execution = Execution::new(&GeneralEncodeControl::default())?;
     let arrays = &arrays::Plan::new(image, options, markers, &execution)?;
     let coded = arrays.as_ref().map(|plan| plan.coded(markers));
@@ -1230,18 +1284,19 @@ pub fn requirements(
         threads: 1,
         coded: None,
     };
-    encoder.plan(&demand)?;
+    let (_, header, _) = encoder.plan(&demand)?;
     // What the plan of component stages takes, then that of decompositions and
     // kernels, and then what both keep beside the rest.
     let (peak, kept) = arrays.map_or((0, 0), |plan| (plan.peak, plan.kept));
     let peak = peak.max(kept + shapes.peak);
     let kept = kept + shapes.kept;
     let working = kept as u64 + demand.working as u64 + demand.rate as u64;
-    Ok(GeneralEncodeRequirements {
+    let needs = GeneralEncodeRequirements {
         component_samples: demand.samples,
         code_blocks: demand.code_blocks,
         working_bytes: working.max(peak as u64),
-    })
+    };
+    finish(needs, encoder, header)
 }
 
 /// How to encode an image whose decompositions and kernels are resolved.

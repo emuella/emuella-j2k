@@ -186,6 +186,43 @@ fn coding_options_reach_the_codec() {
 }
 
 #[test]
+fn ht_passes_follow_the_component_that_uses_them() {
+    let folder = with_picture("write-ht-passes");
+    let planes = planes();
+    let passes = GeneralEncodeHtPasses::Refinement;
+    for (name, coder) in [
+        (
+            "high-throughput",
+            GeneralEncodeBlockCoder::HighThroughput(passes),
+        ),
+        ("mixed", GeneralEncodeBlockCoder::Mixed(passes)),
+    ] {
+        let scope = format!("--component 1 --coder {name}");
+        let error = fail(
+            &folder,
+            &format!(
+                "encode --component-transform off --ht-passes refinement {scope} in.ppm a.j2k"
+            ),
+        );
+        assert!(error.contains("--ht-passes after --component N"), "{error}");
+        assert_eq!(names(&folder), ["in.ppm"]);
+        let options = GeneralEncodeOptions::default();
+        let own = options.coding().with_block_coder(coder);
+        let mut components = components(&planes);
+        components[1] = components[1].with_coding(&own);
+        check(
+            &folder,
+            &format!("--component-transform off {scope} --ht-passes refinement in.ppm a.j2k"),
+            &raw(
+                &picture(&components),
+                &options,
+                &GeneralEncodeMarkers::default(),
+            ),
+        );
+    }
+}
+
+#[test]
 fn regions_of_interest_reach_the_codec() {
     let folder = with_picture("write-regions");
     let marked = |index: usize| index.is_multiple_of(7);
@@ -313,6 +350,26 @@ fn components_of_unlike_sizes_have_their_place_on_the_grid() {
     let none = GeneralEncodeMarkers::default();
     let options = GeneralEncodeOptions::default();
     let encoded = raw(&picture(&components), &options, &none);
+    check(
+        &folder,
+        "--max-input-samples 1440 --separation 1x1,2x2,2x2 y.pgx u.pgx v.pgx a.j2k",
+        &encoded,
+    );
+    for (limit, file, count) in [(1199, "u.pgx", 1200), (1439, "v.pgx", 1440)] {
+        let error = fail(
+            &folder,
+            &format!("encode --max-input-samples {limit} y.pgx u.pgx v.pgx a.j2k"),
+        );
+        for expected in [
+            file.to_owned(),
+            format!("{count} samples"),
+            format!("more than {limit}"),
+            "--max-input-samples".to_owned(),
+        ] {
+            assert!(error.contains(&expected), "{error}");
+        }
+        assert!(!folder.join("a.j2k").exists());
+    }
     check(
         &folder,
         "--separation 1x1,2x2,2x2 y.pgx u.pgx v.pgx a.j2k",

@@ -1,9 +1,6 @@
-//! The general Part 1 fallback of [`decode_htj2k_with_workspace`]: a
-//! component request that the native HTJ2K routes refuse as unsupported is
-//! decoded as [`decode`] decodes it, while every request the domain adapter
-//! serves, and every refusal the general path does not take, is unchanged.
-//! The inputs of the retired lossless and irreversible HT routes are decoded
-//! as `decode` decodes them, on the general Part 1 path.
+//! An unsupported component request may still succeed through the ordinary
+//! decoder. A retry that needs the domain adapter or fails must preserve the
+//! original refusal from the HT workspace entry point.
 use super::*;
 
 const WIDTH: u32 = 67;
@@ -49,8 +46,7 @@ fn rgb(lossy: bool, jph: bool) -> Vec<u8> {
     .unwrap()
 }
 
-/// A three-level reversible RCT codestream that every native HTJ2K route
-/// refuses, so support classification admits it to the general path.
+/// A three-level reversible RCT codestream outside the workspace profiles.
 fn general_only() -> Vec<u8> {
     let samples = (0..64 * 64 * 3_u32)
         .map(|i| ((i * 13 + i / 192 * 5) % 251) as u8)
@@ -177,12 +173,12 @@ fn refused_component_requests_decode_on_the_general_path_as_decode_does() {
         ("general only", &general, one_layer(&[1])),
         ("lossless raw", &lossless, one_layer(&[2])),
     ];
-    // One workspace serves native and general requests in turn.
+    // Reuse the workspace across both direct and retried requests.
     let mut shared = Htj2kDecodeWorkspace::new();
     for (name, input, options) in cases {
         assert!(
             matches!(
-                native_only(input, &options),
+                before_retry(input, &options),
                 Err(J2kError::Unsupported { .. })
             ),
             "{name} {options:?}"
@@ -223,7 +219,7 @@ fn requests_the_general_path_does_not_serve_keep_the_native_refusal() {
         ("lossy JPH", &lossy_jph, planar(&[3])),
     ] {
         assert_eq!(
-            native_only(input, &options),
+            before_retry(input, &options),
             Err(subset_refusal()),
             "{name} {options:?}"
         );
@@ -239,11 +235,11 @@ fn requests_the_general_path_does_not_serve_keep_the_native_refusal() {
     ));
 }
 
-/// The result of the native HTJ2K routes alone, without the fallback.
-fn native_only(input: &[u8], options: &DecodeOptions) -> Result<Option<Image>> {
+/// The initial workspace result before a component retry.
+fn before_retry(input: &[u8], options: &DecodeOptions) -> Result<Option<Image>> {
     let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
     enforce_decode_limits(input, &metadata, options)?;
-    decode_native_htj2k_with_workspace(input, &metadata, options, &general)?
+    htj2k_workspace_admission(input, &metadata, options, &general)?
         .image(input, &metadata, options, general)
 }
 
@@ -257,16 +253,13 @@ fn damaged_input_keeps_its_error() {
     lossy[end - 1] = 0;
     lossy[end - 2] &= 0xf0;
     let decode_error = |input: &[u8], options: &DecodeOptions| decode(input, options).unwrap_err();
-    // A native route fails on the damaged data, and `decode` does not serve
-    // the request on the general path either, so the native error stands.
-    // For the lossy codestream, `decode` retries the native refusal on the
-    // general path, which refuses the damaged data in its own terms.
+    // A retry must preserve the original error on damaged data.
     for (name, input, options) in [
         ("high component", &entropy, planar(&[0])),
         ("high component", &entropy, planar(&[1])),
         ("lossy raw", &lossy, planar(&[])),
     ] {
-        let error = native_only(input, &options).unwrap_err();
+        let error = before_retry(input, &options).unwrap_err();
         assert_eq!(
             decode_htj2k_with_workspace(input, &options, &mut Htj2kDecodeWorkspace::new()),
             Err(error),
@@ -359,7 +352,7 @@ fn classic_input_keeps_the_native_refusal() {
         // HTJ2K entry point does not decode classic input.
         let (_, route) = decode_with_route(&input, &options).unwrap();
         assert_eq!(route, DecodeRoute::GeneralPart1, "{format:?} {options:?}");
-        let refusal = native_only(&input, &options).unwrap_err();
+        let refusal = before_retry(&input, &options).unwrap_err();
         assert!(
             matches!(refusal, J2kError::Unsupported { .. }),
             "{format:?} {options:?}"

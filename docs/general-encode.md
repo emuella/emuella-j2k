@@ -1036,17 +1036,32 @@ is reserved, apart from what the checks need, which is reserved within the
 limit: the matrices of component stages, the sub-bands and weights of
 decompositions and kernels, the packet schedules of [progression order
 changes](#progression-order-changes), and the packet list of one tile at a time
-when tiles divide into tile-parts. The counted limits are the codestream's or the
-decoder's own, so the decoder admits what the encoder writes, at least region by
-region, but for bounds on the storage of a tile that the encoder does not check. The
-decoder bounds the packet state of a tile in bytes, so the encoder can write a
-tile of very many small precincts that the decoder refuses, for a region too.
-Nor does the decoder hold more than 256 Mi coefficients of a tile's whole
-planes: above that it takes a region from the coefficients the region needs,
+when tiles divide into tile-parts.
+
+The decoder has separate [limits](general-part1-decode.md#limits). A large
+number of small precincts or code-blocks can give a valid tile more packet
+state than this decoder accepts, even for a small region. Before encoding, a
+Rust caller can pass the same image, options and markers to
+`general_encode_decoder_packet_state`, with the planes' strides set but their
+samples still empty. The returned `GeneralEncodePacketState` identifies the
+first tile in raster order with the largest count. If `bytes > maximum`,
+the decoder will refuse that tile. Try smaller tiles or larger precincts or
+code-blocks, and check again. The encoder does not enforce this bound.
+
+This query runs the checks of `general_encode_requirements`, then uses the
+decoder's packet-state calculation on every tile's geometry. The count covers
+all coded components, including those left by Part 2 component stages. It
+depends on this build's data layouts. The query uses storage for planning,
+headers and geometry without allocating the decoder's precinct and code-block
+state. It is separate so that encoding and ordinary requirements checks incur
+no extra walk over the tiles.
+
+Fitting the packet-state bound alone does not guarantee a decode. For example,
+the decoder holds at most 256 Mi coefficients of a tile's whole
+planes. Above that it takes a region from the coefficients the region needs,
 and refuses, for a region too, a tile that it can only synthesise whole, such
 as one with a reversible component above 16 bits. A whole-image decode has its
-own sample limits. The decode document gives [these
-bounds](general-part1-decode.md#limits).
+own sample limits.
 
 A thread codes and writes tiles one at a time, in storage that each uses again.
 For each sample of the tile-component being coded, or of three together under
@@ -1154,6 +1169,7 @@ how many coded the image.
 | `encode_general_with` | The same, with `GeneralEncodeMarkers` and `GeneralEncodeControl` |
 | `encode_general_into` | The same, appended to the caller's vector, which keeps what it held if the encode fails |
 | `general_encode_requirements` | Samples, code-blocks and working bytes of an image, without its samples |
+| `general_encode_decoder_packet_state` | Tile index, packet-state bytes and decoder bound, without samples |
 | `general_encode_components` | The components of an `ImageView`, planar or interleaved, in either byte order |
 
 The types are those above, re-exported, so that a component with its own
@@ -1167,9 +1183,10 @@ Containers stay outside: a raw codestream is what the encoder returns, and the
 core crate's [file writer](file-writing.md) wraps it.
 
 The [C ABI](../crates/emuella-j2k-capi/README.md#encoding) takes the same
-parameters but for the extensions of Part 2, for codestreams and files, and
-returns the same bytes. A cancellation handle in place of the flag stops an
-encode from any thread.
+parameters for codestreams and files, including the [Part 2
+options](adapters.md#part-2-encoding) for raw codestreams, and returns the same
+bytes. A cancellation handle in place of the flag stops an encode from any
+thread. The decoder packet-state query is available in Rust only.
 
 ## Testing
 

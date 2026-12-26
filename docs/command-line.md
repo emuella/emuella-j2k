@@ -114,6 +114,11 @@ colour conversion. `all` takes every component, and a list such as `0` or `2,1,0
 takes some, in that order. One component is then written as greyscale and three
 as red, green and blue, whatever they are.
 
+When rendering is unsupported, `decode` may suggest `--components all` if the
+stored components fit the requested window, limits and output format. For
+example, components with different grids can go to separate PGX files. The
+hint relies on the headers and cannot guarantee that the packets are intact.
+
 A file whose colour is given by an ICC profile of the restricted kind is rendered
 through it. Any other profile needs `--icc-intent`, which chooses the rendering
 intent: `perceptual`, `relative`, `saturation` or `absolute`.
@@ -432,10 +437,18 @@ N alone, counted from 0. A component starts from what the others have.
 | `--levels N`, 0 to 32 wavelet decompositions | 5 |
 | `--code-block WxH`, powers of two from 4 to 1024, of at most 4096 samples | `64x64` |
 | `--coder classic`, `high-throughput` or `mixed`, which takes the shorter for each code-block | As the format says |
-| `--ht-passes cleanup` or `refinement`, for the high-throughput coder | `cleanup` |
+| `--ht-passes cleanup` or `refinement`, for high-throughput and mixed coders | `cleanup` |
 | `--style LIST`, of `bypass`, `reset`, `terminate`, `causal`, `predictable` and `segmentation` | None |
 | `--precincts WxH,...`, powers of two: one size, or one for each resolution from the lowest | The largest |
 | `--guard-bits N`, 0 to 7 | What the samples need |
+
+An image-wide `--ht-passes` requires an image-wide high-throughput or mixed
+coder. If only component 1 uses mixed coding, put both options in its scope.
+
+```sh
+emuella-j2k encode --component-transform off --component 1 --coder mixed \
+  --ht-passes refinement in.ppm out.j2k
+```
 
 The quantisation options of [quality](#quality) may differ by component too, and
 so may a [region of interest](general-encode.md#region-of-interest), a part that
@@ -682,10 +695,13 @@ file](motion-jpeg-2000.md#writing).
 ### Limits
 
 `--max-input-samples N` refuses a picture of more samples before their storage is
-taken; without it, the limit is 268,435,456. `--max-working-bytes N` and
-`--max-output-bytes N` bound the storage and the codestream of the encoder, its
-comments included. The second is for each codestream and not for the file, which
-may have several and more besides.
+taken. The default is 268,435,456. When several PGX files supply one picture,
+the limit applies to their combined sample count. The first file that takes
+the total over the limit is named with the count so far and the original limit.
+
+`--max-working-bytes N` limits the encoder's working storage.
+`--max-output-bytes N` limits each codestream, including its comments.
+A file may hold several codestreams and other data in addition.
 `--max-threads N` bounds the threads of a program that was built with the
 `parallel` feature, which otherwise uses as many as the machine runs at once. The
 result does not depend on it.
@@ -899,12 +915,13 @@ drive takes longer.
 
 `--force` writes to a new file beside OUTPUT, named `.emuella-j2k-*.tmp`, and
 gives it the name of OUTPUT once everything is written. A file that replaces
-another is made for its owner's eyes alone, then takes the read, write and
-execute permissions of the other before anything is written to it. It belongs to
-whoever runs the command. Other names of a replaced file, or the file that a
-symbolic link led to, keep what they held. An OUTPUT that is a device or a pipe is
-written to directly, and so is one that leads to the file that standard output or
-standard error goes to, as `/dev/stdout` does after `> image.png`.
+another on Unix is created with mode `0600` subject to the process mask, then
+takes the read, write and execute permissions of the other before anything is
+written to it. It belongs to whoever runs the command. Other names of a
+replaced file, or the file that a symbolic link led to, keep what they held.
+An OUTPUT that is a device or a pipe is written to directly, and so is one
+that leads to the file that standard output or standard error goes to, as
+`/dev/stdout` does after `> image.png`.
 
 When writing fails, the files that it made are removed and those that it was to
 replace are as they were. One case is different: several files, such as a PGX set,

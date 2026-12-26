@@ -104,6 +104,16 @@ fn colour_code_points_are_rendered_as_srgb() {
     let error = fail(&folder, "decode pq.jph b.png");
     assert!(error.contains("TransferCharacteristics 16"), "{error}");
     assert!(error.contains("--components all"), "{error}");
+    // The components fit a PNG, but three of them cannot go in a PGM.
+    succeed(&folder, "decode pq.jph b.png --components all");
+    for options in [
+        "b.pgm",
+        "c.png --icc-intent perceptual",
+        "c.png --max-output-samples 1",
+    ] {
+        let error = fail(&folder, &format!("decode pq.jph {options}"));
+        assert!(!error.contains("--components all"), "{options}: {error}");
+    }
 }
 
 #[test]
@@ -775,6 +785,43 @@ fn a_refused_request_leaves_no_file() {
 }
 
 #[test]
+fn missing_packets_name_the_tile_and_leave_the_output_alone() {
+    let folder = folder("missing-packets");
+    let mut bytes = layered_codestream();
+    // Keep the last tile's header and EOC, with Psot shortened to match.
+    let sot = bytes
+        .windows(2)
+        .rposition(|pair| pair == [0xff, 0x90])
+        .unwrap();
+    assert_eq!(&bytes[sot + 4..sot + 6], &[0, 5]);
+    let header = bytes[sot..]
+        .windows(2)
+        .position(|pair| pair == [0xff, 0x93])
+        .unwrap()
+        + 2;
+    bytes[sot + 6..sot + 10].copy_from_slice(&(header as u32).to_be_bytes());
+    bytes.drain(sot + header..bytes.len() - 2);
+    fs::write(folder.join("in.j2k"), bytes).unwrap();
+    fs::write(folder.join("out.png"), b"original").unwrap();
+    for selection in ["", "--components all", "--region 32,16,8,8"] {
+        let error = fail(
+            &folder,
+            &format!("decode --force {selection} in.j2k out.png"),
+        );
+        assert!(
+            error.contains("missing packets") && error.contains("tile 5"),
+            "{error}"
+        );
+        assert!(
+            !error.contains("overflow") && !error.contains("--components all"),
+            "{error}"
+        );
+        assert_eq!(fs::read(folder.join("out.png")).unwrap(), b"original");
+        assert_eq!(names(&folder), ["in.j2k", "out.png"]);
+    }
+}
+
+#[test]
 fn a_damaged_file_never_leaves_a_partial_picture() {
     let folder = folder("damage");
     let input = srgb_file();
@@ -875,6 +922,8 @@ fn a_raw_codestream_has_no_container_and_its_unlike_components_a_line_each() {
     for part in ["", " --region 0,0,8,8"] {
         let refused = fail(&folder, &format!("decode in.j2k a.pgx{part}"));
         assert!(refused.contains("--components all decodes"), "{refused}");
+        let refused = fail(&folder, &format!("decode in.j2k a.png{part}"));
+        assert!(!refused.contains("--components all"), "{refused}");
     }
     succeed(&folder, "decode in.j2k a.pgx --components all");
     let coding = "1 level of reversible 5/3, code-blocks 64 x 64";

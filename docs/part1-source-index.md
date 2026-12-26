@@ -21,22 +21,22 @@ and describes its output; it reads no packet data. Execution decodes the
 request on the [general Part 1 path](general-part1-decode.md) through the
 index's shared decoder, which reads only the selected tiles' payloads through
 the same source. Main headers and unrelated tile headers are not reread or
-reparsed. Different windows reuse the same index and the tile plans and decode
-storage its decoder keeps; decoded pixels are not cached. Damaged packet data
-and source read errors in the selected payloads are therefore reported by
-execution, which leaves the caller's storage unwritten. Source bytes and length
+reparsed. Different windows reuse the same index and its bounded tile plans.
+The caller supplies a workspace for scratch reuse. Pixels are never cached.
+Execution reports damaged packet data and source read errors in the selected
+payloads, leaving the caller's storage unwritten. Source bytes and length
 must remain stable for the whole index lifetime. A prepared plan borrows the
 index and cannot outlive its source binding.
 
-`SourceDecoder<S>` reuses this scanner in a general mode for the
-[general Part 1 path](general-part1-decode.md#open-once-source-cancellation-and-threading):
-it admits a final tile-part whose Psot is zero when it runs to the EOC that
-ends the source, and omits the strict-native origin checks. The index is
-built on the same general scan, followed by the general admission and the
-Part 1 inspection, so a codestream the general path refuses is refused when
-the index is built. The index keeps bounded tile plans between the requests
-it prepares; their coefficient planes and scratch are kept in the
-`Part1DecodeWorkspace` each execution is given.
+`SourceDecoder<S>` and `Part1SourceIndex<S>` share the
+[general header scan](general-part1-decode.md#open-once-source-cancellation-and-threading)
+and codestream admission. Both allow a final tile-part with zero Psot
+ending at the source's EOC. The index also requires Part 1 inspection,
+which excludes raw HT. Its window requests use a planar component list,
+region, reduction and optional layer limit. Both indexed and one-shot
+source preparation return `ColorModel::Unknown` and use the image domain.
+Use `SourceDecoder` for raw HT, explicit domain selection, interleaved output,
+request budgets or cancellation. See [choosing a decoder](rust-api.md#choosing-a-decoder).
 
 ## Resource and failure contract
 
@@ -98,7 +98,7 @@ Inspection after construction needs no further callback reads.
 
 This index is for raw Part 1 positioned sources, including an application-owned
 NITF image-segment subrange. It adds no container parser, HTTP access, whole-image
-pixel cache or change to the separate HT viewing index.
+pixel cache or HT viewing index.
 
 ## Calibration and regression evidence
 
@@ -119,24 +119,20 @@ reads no compressed bodies; repeated inspection performs no reads.
 
 | Header organisation | Construction read operations | Retained marker bytes | First window reads / bytes | Second window reads / bytes |
 | --- | ---: | ---: | ---: | ---: |
-| TLM | 90 | 379 | 8 / 1,414 | 8 / 1,273 |
-| Psot, no TLM | 102 | 283 | 8 / 1,414 | 8 / 1,273 |
+| TLM | 45 | 379 | 1 / 717 | 1 / 647 |
+| Psot, no TLM | 57 | 283 | 1 / 717 | 1 / 647 |
 
-The opt-in optimised calibration alternates the two windows 21 times. One local
-run measured the following medians; timings are observations, not performance
-thresholds. Each window retained exactly eight payload/codeword read operations
-at both sizes.
+These are observations on the project-authored fixture with the general
+decoder. Each window reads the complete payload of its one tile. Earlier
+measurements of eight reads per window and their preparation timings
+predate the general decoder. The opt-in calibration alternates these two
+windows 21 times on 15- and 1,024-tile images and checks the selected range.
+It establishes no performance threshold.
 
-| Tiles | Retained marker bytes | Construction | In-memory selection/bookkeeping | Complete preparation |
-| ---: | ---: | ---: | ---: | ---: |
-| 15 | 283 | 18.9 µs | 0.22 µs | 6.17 µs |
-| 1,024 | 14,409 | 452 µs | 1.89 µs | 449 µs |
-
-The complete preparation increase exposes the remaining global geometry and
-profile-validation cost. These small authored probes establish the mechanism;
-large application inputs still require their own memory and latency calibration.
-Retain this design for source-read reuse, without claiming that it removes all
-work proportional to the image's tile catalogue.
+For historical comparison, the initial index probe recorded median
+construction, selection and preparation times of 18.9, 0.22 and 6.17 µs
+for 15 tiles and 452, 1.89 and 449 µs for 1,024 tiles. These timings
+describe the previous implementation only.
 
 Ordinary regressions additionally compare full, cross-tile and admitted reduced
 requests against one-shot decode; verify full pixels independently; reject

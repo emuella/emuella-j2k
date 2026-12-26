@@ -154,6 +154,14 @@ await run({
     assert.ok(decoded > 400, `${decoded} requests decoded`);
   },
 
+  "missing packets are invalid input and name their tile"() {
+    withDecoder(codec, fixture("missing-packets.j2k"), (decoder) => {
+      const error = assertThrows(() => decoder.decode(), "InvalidInputError");
+      assert.match(error.message, /missing packets/);
+      assert.match(error.message, /tile 1/);
+    });
+  },
+
   "damaged streams end as they do natively"() {
     const names = new Set();
     let decoded = 0;

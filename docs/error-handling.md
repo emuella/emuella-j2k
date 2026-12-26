@@ -59,6 +59,14 @@ signature is an input defect. A successful `inspect`, `SupportStatus::Supported`
 or `decode_shape` does not prove every requested mode, component selection,
 packet reconstruction or sample value will succeed.
 
+A tile can run out of packets even when the declared tile-part lengths agree
+with the file and the end marker is present. Decoding still returns
+`InvalidInput`. The diagnostic now identifies the missing packets and their
+tile. An arithmetic overflow is a separate cause of `InvalidInput`. Both map
+to `EMUELLA_J2K_STATUS_INVALID_INPUT` in C and `InvalidInputError` in Python
+and JavaScript. A packet body cut short during a byte read can still give
+`TruncatedInput` in Rust.
+
 ## Error variants
 
 | Variant | Structured context and response |

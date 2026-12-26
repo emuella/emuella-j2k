@@ -344,7 +344,7 @@ fn check_pictures(
 fn picture_of(bytes: &[u8], request: &Request) -> Result<(emuella_j2k_core::Image, bool), String> {
     let source = &request.decode.source;
     decode::decode_image(bytes, source).map_err(|error| {
-        let error = decode::explained(&error, bytes, source);
+        let error = decode::explained(&error, bytes, &request.decode);
         let hint = match inspect(bytes, &InspectOptions::default()) {
             // It is read as something else than a JPX file.
             Ok(_) => String::new(),

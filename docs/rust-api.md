@@ -9,6 +9,11 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 
 ## Choose an operation
 
+For a first decode use `decode` for the whole image, `decode_partial` for
+native components of a window or `decode_rendered_partial` for display
+channels. For repeated reads and caller storage, see
+[choosing a decoder](#choosing-a-decoder).
+
 | Consumer task | Public entry points and principal types | Contract and example |
 |---|---|---|
 | Examine bytes without reconstructing samples | `inspect`, `InspectOptions`, `Metadata`, `InputFormat`, `SupportStatus` | [Inspection and failure distinctions](error-handling.md), [profiles](supported-profiles.md#i-want-to-inspect-an-input) |
@@ -27,6 +32,7 @@ establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 | Encode lossless HTJ2K raw or JPH | `encode_htj2k`, `encode_htj2k_jph`, `Htj2kEncodeOptions` | [Zero/one-level reversible HT profile](architecture.md#bounded-reversible-htj2k-encode-and-jph-output) |
 | Encode target-rate HTJ2K raw or JPH | `encode_htj2k_lossy`, `encode_htj2k_lossy_jph`, `Htj2kLossyEncodeOptions` | [Two-level irreversible HT profile](ht-lossy-public-api.md); invalid and unattainable rates fail |
 | Encode by codestream structure: any tile grid, sampling, component count, precision to 27 bits, quantiser steps, progression, markers and classic or HT code-blocks, to a raw codestream | `encode_general`, `encode_general_with`, `encode_general_into`, `general_encode_requirements`, `general_encode_components`, `GeneralEncodeImage`, `GeneralEncodeComponent`, `GeneralEncodeOptions`, `GeneralEncodeMarkers`, `GeneralEncodeControl`, `GeneralEncodePart2` | [General encoding](general-encode.md), [choices below](#general-encoding) |
+| Check the decoder's packet-state bound before encoding | `general_encode_decoder_packet_state`, `GeneralEncodePacketState` | [Limits and storage](general-encode.md#limits-and-storage) |
 | Write a JP2 or JPH file with its colour, channels, palette, resolution and metadata, round a codestream or an image | `wrap_codestream`, `wrap_codestream_into`, `encode_general_file`, `encode_general_file_into`, `FileWriteOptions`, `FileFormat`, `FileColor`, `FilePalette`, `FileChannelSource`, `FileChannelDefinition`, `FileChannelKind`, `FileChannelAssociation`, `ResolutionInfo`, `GridResolution`, `FileMetadata`, `FileImageHeader` | [Writing JP2 and JPH files](file-writing.md) |
 | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file, in memory or from a positioned source | `read_file_metadata`, `read_source_file_metadata`, `SourceFileMetadata`, `FileMetadataBox`, `FileMetadata`, `FileMetadataPlace`, `FileMetadataLimits` | [Reading metadata](file-writing.md#reading-metadata); payloads are borrowed and not parsed |
 | Take the ICC profiles of a JP2 or JPH file as it has them, in memory or from a positioned source | `read_file_icc_profiles`, `read_source_file_icc_profiles`, `SourceFileIccProfiles`, `FileIccProfile`, `FileMetadataLimits` | [Reading ICC profiles](file-writing.md#reading-icc-profiles); the bytes are borrowed and not parsed |
@@ -56,8 +62,8 @@ tables below has a chainable `with_<field>` setter on its options type; see
 | Field | Meaning and combinations |
 |---|---|
 | `mode` | `Rendered` requests presentation; `Components` requests native samples. Supported profiles differ. |
-| `requested_components` | `All`, or `Indices(Vec<u16>)` of source component indices. Explicit selection requires component mode; indices must be non-empty, unique and in range. Output follows the requested order. A selected component is the reconstructed image component after any inverse component transform; some named profile routes instead return the transformed codestream component zero for an explicit selection of component zero, as the [decoder profile contracts](decoding-profiles.md#general-part-1-component-decode) list. |
-| `max_quality_layers` | `None` reconstructs all layers. `Some(0)` is invalid. Positive limits require component mode and the admitted profile. A full-image limit on a raw J2K or HTJ2K codestream, or a JP2 or JPH file, whose codestream the general Part 1 path admits, is served by that path, which returns reconstructed image components even where the domain adapter returns the transformed component zero without a limit; other full-image genuine truncation is bounded to the raw single-component two-layer LRCP profile with full planar output, which the general Part 1 path decodes. |
+| `requested_components` | `All`, or `Indices(Vec<u16>)` of source component indices. Explicit selection requires component mode; indices must be non-empty, unique and in range. Output follows the requested order. Selection normally yields the reconstructed image component. See the [component-zero exceptions](decoding-profiles.md#general-part-1-component-decode) for requests that the domain adapter answers before the inverse transform. |
+| `max_quality_layers` | `None` reconstructs all layers. `Some(0)` is invalid. Positive limits require component mode and the admitted profile. A positive limit includes up to that many leading layers. It can bypass the domain adapter even when it includes all layers, returning reconstructed image component zero where an unlimited request would return transformed component zero. |
 | `target_layout` | `Planar` returns one byte vector per component; `Interleaved` returns one pixel-interleaved byte vector. Native grids that differ cannot be assumed interleavable. Caller-output execution derives this choice from its target variant. |
 | `allow_best_effort_backend_decode` | Default `false`. Legacy compatibility attempt for selected native Part 1 inputs classified unsupported; it may still fail. It enables no external codec and does not admit JPH, raw HTJ2K or unknown formats. |
 | `limits` | `DecodeLimits` budgets; see [caller decode limits](#caller-decode-limits). `decode_shape` and caller-output execution apply them too. |
@@ -92,9 +98,9 @@ output; rendered partial output uses its explicitly named functions above.
 | `tile: Option<TileSelection>` | Zero-based SIZ grid `tile_x`, `tile_y`, resolved to a clipped image-relative tile rectangle. Mutually exclusive with `region`. |
 | `resolution` | `Full`, or `Reduced { discard_levels }`; permitted levels and endpoint projection depend on the route. |
 | `components` | `ComponentSelection::All` or explicit source indices; profile-specific selections remain enforced. |
-| `max_quality_layers` | `None` or a positive leading-layer limit in admitted profiles. Region/reduction requests do not inherit the profile routes' genuine two-layer truncation profile; the general Part 1 path truncates the raw codestreams, and JP2 and JPH files, whose codestream it admits with any region, tile or reduction. |
+| `max_quality_layers` | `None` or a positive leading-layer limit in admitted profiles. The general decoder applies this limit to an admitted raw codestream or JP2 or JPH file with any region, tile or reduction. |
 | `target_layout` | `Planar` by default; interleaved admission depends on the profile. |
-| `component_domain` | `ComponentDomain::Image` by default: reconstructed image components after any inverse RCT or ICT; several named profile routes keep returning the transformed component zero for an explicit selection of component zero alone, and the general path serves other selections and reductions in this domain. `ComponentDomain::Codestream` returns codestream components before that transformation, as Part 4 Class 0 compares; it is refused where a selected transformed component could need more than its signalled precision. |
+| `component_domain` | `ComponentDomain::Image` selects reconstructed image components after any inverse RCT or ICT by default. The in-memory domain adapter preserves transformed component zero for certain explicit selections of that component alone. `ComponentDomain::Codestream` returns codestream components before that transformation, as Part 4 Class 0 compares. It is refused where a selected transformed component could need more than its signalled precision. |
 | `any_icc_profile`, `icc_black_point_compensation` | For rendered partial output, what the same fields of `DecodeOptions` do for the whole image; no effect on native component output. |
 | `limits` | `DecodeLimits` budgets for the requested window, applied by every partial, rendered-partial, discovery and prepared entry point. |
 
@@ -132,8 +138,9 @@ its own output. `InspectOptions::limits`
 budget makes `inspect` fail with the same error when the full-resolution,
 all-component native decode would exceed it. Rendered output can need more,
 and decode checks that itself. Positioned-source preparation
-takes a `Part1ComponentDecodeRequest` rather than these options and keeps its
-existing `Part1SourceIndexLimits` and built-in bounds.
+takes a `Part1ComponentDecodeRequest` with built-in request bounds.
+`Part1SourceIndexLimits` limits construction of an index or open decoder.
+It does not apply to `prepare_part1_decode_from_source`.
 
 `max_threads` is the one budget honoured exactly, in either direction.
 `DecodeLimits::default().with_max_threads(n)` lets a decode on the general
@@ -279,26 +286,69 @@ Open `target/doc/emuella_j2k/index.html` (or the equivalent beneath
 contracts. [Architecture](architecture.md) describes crate ownership. This
 local generation route makes no hosted-docs availability claim.
 
+## Choosing a decoder
+
+All entries below stay available without deprecation warnings. One general
+decoder reconstructs samples. Its [domain adapter](decoding-profiles.md#general-part-1-component-decode)
+preserves specific in-memory component-zero selections before the inverse
+component transform. A shared decoder does not make the calls interchangeable.
+
+| Task or existing call | Decision and migration | Who relies on the difference |
+|---|---|---|
+| Change windows over one immutable raw source | Prefer `SourceDecoder::open` with `PartialDecodeOptions`. It honours the requested component domain directly. Use `decode` for owned output or `decode_into` with matching layout and descriptors. Both offer cancellation and work counts. | General C and Python source decoders |
+| Read JP2 or JPH over positioned I/O | Prefer `SourceFileDecoder`. Its component and rendered methods return owned images and support cancellation. It has no caller-output or work-count method. | C and Python file decoders |
+| `prepare_part1_decode` | Keep for repeated planar execution over borrowed bytes. It accepts partial options, including decode budgets, but refuses requests requiring the domain adapter. Use `decode_partial` for a single owned result. | The benchmark times preparation and execution separately. |
+| `prepare_part1_decode_from_source` | Keep for one planar image-domain request over a borrowed raw source. Each preparation scans headers again, skipping PLT of unrelated tiles. Use an open decoder for repeated raw HT windows. | The original C constructor and one-shot benchmark operation preserve this I/O policy. |
+| `Part1SourceIndex` | Keep for separate inspection and preparation of many windows. It checks and retains headers once, including unrelated tile headers. Its Part 1 inspection excludes raw HT even when `SourceDecoder` accepts it. | The indexed C constructor, GDAL and the indexed benchmark depend on bounded header reuse. |
+| `PreparedPart1Decode` and `execute_prepared_part1_decode` | Keep for a reusable output description and execution into caller planes with external scratch and optional counts. Use `SourceDecoder::decode_into_with_work` for a cancellable raw read with decoder-managed storage. | The C component API and benchmark observe execution separately from preparation. |
+| `Part1DecodeWorkspace` | Keep to reuse and measure coefficient and scratch capacity across calls, even across inputs. It stores no index or image. | GDAL observes retained bytes, coefficient-plane capacity and reuse through C. |
+| `decode_into` and `decode_into_with_workspace` | Keep for full native or rendered output in the caller's rows. Prefer the first unless retaining scratch across component decodes. Some large planar component writes exceed the ordinary owned decode's component bound. | The benchmark distinguishes caller layout and storage reuse. |
+| `decode_partial_into` and `decode_partial_into_with_workspace` | Keep for native windows in caller storage, including admitted interleaved output. The workspace variant retains scratch for direct writes. Neither returns work counts. | CLI output and the benchmark's repeated window grid |
+| `decode_rendered_partial_into` | Keep for presentation in caller rows. Use `decode_rendered_partial` for owned output, including channels with different sample formats. | Rust callers supplying padded display rows |
+| `Htj2kDecodeWorkspace` and `decode_htj2k_with_workspace` (`std`) | Keep for the [optional HT result](decoding-profiles.md#htj2k-decoding-and-support-admission). Both workspace lengths are zero. Prefer `decode` only if an ordinary owned result and its wider admission are wanted. | Python `Htj2kCodec` maps a decline to a profile error. |
+
+### Moving an existing call
+
+For a raw classic source, replace repeated
+`prepare_part1_decode_from_source(&source, request)` with one
+`Part1SourceIndex::new(&source)` and `index.prepare(request)` per window
+when the input fits the [index limits](part1-source-index.md#resource-and-failure-contract).
+Keep the same execution call. Both forms describe colour as `Unknown`.
+An index can reject headers a one-shot request skips. For a new viewer
+reading raw HT, choose `SourceDecoder` or prepare each window separately.
+Keep source bytes and length stable for the lifetime of every handle.
+
+Use the [facade example](../crates/emuella-j2k/src/lib.rs) to move from
+in-memory windows to an open raw decoder. Recheck the component domain,
+selection and colour model before substituting one form for another.
+Opening retains headers. Describing or preparing from those headers reads
+no payload. Each execution reads the required tiles' payloads again.
+A failed read can therefore first appear during execution as
+the [source error](error-handling.md#error-variants) `J2kError::Source`.
+
+`SourceDecoder` methods ending in `_with_work` always report
+`Part1DecodeWork`. Prepared execution returns all zeroes unless
+`Part1ExecutionOptions::default().with_collect_work_counters(true)` was requested.
+The counters measure reconstruction, independently of physical reads or
+retained bytes. Prepared execution and in-memory caller-output functions
+take no stop flag. See [source reuse and cancellation](general-part1-decode.md#open-once-source-cancellation-and-threading)
+and [caller storage on failure](caller-owned-output.md#validation-failures-and-reuse).
+
+The [window comparisons](../crates/emuella-j2k-test-support/tests/part1_source_index.rs)
+exercise all three preparation forms with the same padded planes and work
+counts. The [decode comparisons](../crates/emuella-j2k-test-support/tests/decode_choices.rs)
+show the ordinary, caller-owned and optional HT results side by side.
+Run both in a checkout with default features.
+
+```sh
+cargo test --locked -p emuella-j2k-test-support --test part1_source_index --test decode_choices
+```
+
 ## Compatibility and specialised API
 
-The facade re-exports an explicit list; nothing reaches it by glob. Besides the
-operation table, it exports these specialised groups. None of them broadens
-supported profiles, and ordinary applications do not need them.
-
-| Group | Exports |
-|---|---|
-| Caller decode budgets | `DecodeLimits`, carried by `DecodeOptions::limits`, `PartialDecodeOptions::limits` and the `InspectOptions::limits` pre-flight check |
-| Resource-bounded lossless encode (`std`) | `lossless_encode_requirements`, `lossless_bypass_encode_requirements`, `encode_with_limits`, `encode_lossless_bypass_with_limits`, `LosslessEncodeLimits`, `LosslessEncodeRequirements` |
-| Reusable decode workspaces | `Part1DecodeWorkspace`, `decode_into_with_workspace`, `decode_partial_into_with_workspace`; with `std`, `Htj2kDecodeWorkspace` and `decode_htj2k_with_workspace` |
-| Prepared Part 1 requests and positioned sources | `SourceDecoder`, `prepare_part1_decode`, `prepare_part1_decode_from_source`, `PreparedPart1Decode`, `execute_prepared_part1_decode`, `Part1ExecutionOptions`, `Part1DecodeWork`, `Part1ComponentDecodeRequest`, `TileRegionRequest`, `inspect_part1_source`, `Part1SourceInspection`, `Part1SourceIndex`, `Part1SourceIndexLimits`, `CodestreamSource`, `SliceSource`, `SourceError`, `SourceErrorKind`, `SourceMetrics` |
-
-`decode_htj2k_with_workspace` keeps its signature and output, but no route
-it serves retains block storage since the native HTJ2K routes retired, so
-`Htj2kDecodeWorkspace` holds nothing and its `coefficient_len` and
-`scratch_len` return zero. A component request for a raw HTJ2K codestream or
-JPH file that the retired routes refused as unsupported is served as `decode`
-serves it on the general Part 1 path
-([HTJ2K decoding](decoding-profiles.md#htj2k-decoding-and-support-admission)).
+The facade re-exports an explicit list. See [choosing a decoder](#choosing-a-decoder)
+for the retained decode operations and [scalable lossless encoding](scalable-lossless.md)
+for the specialised `std` encoding functions.
 
 The facade does not export the `codestream` or `container` modules, the
 entropy-coding and transform crates or their other types, profiling diagnostics,

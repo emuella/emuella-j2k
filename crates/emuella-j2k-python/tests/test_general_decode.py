@@ -254,6 +254,16 @@ class Refusals(unittest.TestCase):
         with self.assertRaises(emuella_j2k.InvalidInputError):
             emuella_j2k.Decoder(bytes(damaged))
 
+    def test_missing_packets(self):
+        path = self.root / "missing-packets.j2k"
+        for decoder in (emuella_j2k.Decoder(path.read_bytes()), emuella_j2k.SourceDecoder(path)):
+            with self.subTest(decoder=type(decoder).__name__):
+                with self.assertRaises(emuella_j2k.InvalidInputError) as failure:
+                    decoder.decode()
+                self.assertIn("missing packets", str(failure.exception))
+                self.assertIn("tile 1", str(failure.exception))
+                self.assertFalse(hasattr(failure.exception, "feature"))
+
     def test_truncated_inputs(self):
         for name, data in (("codestream", self.codestream), ("jp2", self.jp2)):
             with self.subTest(input=name):

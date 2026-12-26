@@ -14,6 +14,8 @@
 //! | Discover and fill caller-owned storage | [`decode_shape`], [`decode_component_info`], [`decode_into`] | [`DecodeShape`], [`ComponentInfo`], [`ImageInfo`], [`ImageViewMut`], [`PlaneMut`] |
 //! | Select native components, a region or reduction | [`decode_partial`], [`decode_partial_info`], [`decode_partial_component_info`], [`decode_partial_into`] | [`PartialDecodeOptions`], [`ComponentInfo`] |
 //! | Render a region, tile, reduction or the first quality layers | [`decode_rendered_partial`], [`decode_rendered_partial_info`], [`decode_rendered_partial_into`] | [`PartialDecodeOptions`], [`IccRenderingIntent`] |
+//! | Read repeated windows of a raw codestream | [`SourceDecoder`], [`SourceDecoder::decode_into_with_work`] | [`CodestreamSource`], [`Part1DecodeWork`] |
+//! | Prepare a planar read and execute it separately | [`prepare_part1_decode`], [`prepare_part1_decode_from_source`], [`Part1SourceIndex::prepare`], [`execute_prepared_part1_decode`] | [`PreparedPart1Decode`], [`Part1DecodeWorkspace`], [`Part1ExecutionOptions`] |
 //! | Decode a JP2 or JPH file from a positioned source, without reading it whole | [`SourceFileDecoder`] | [`SourceFileLimits`], [`CodestreamSource`] |
 //! | Find the JPIP data-bins of a raw, JP2 or JPH codestream, and those that a view window needs | [`DataBinIndex`], [`DataBinTiles::plan`], [`DataBinTiles::bins`] | [`DataBinWindow`], [`WindowPlan`], [`TileBins`], [`DataBinBoxes`] |
 //! | Make a codestream or a file of the JPIP data-bins that a client holds, all of them or some | [`rebuild_codestream`], [`rebuild_file`] | [`HeldDataBin`], [`DataBinForm`], [`DataBinRebuildLimits`], [`DataBinRebuild`], [`RebuiltImage`] |
@@ -23,6 +25,7 @@
 //! | Encode lossless HTJ2K raw/JPH | [`encode_htj2k`], [`encode_htj2k_jph`] | [`Htj2kEncodeOptions`] |
 //! | Encode target-rate HTJ2K raw/JPH | [`encode_htj2k_lossy`], [`encode_htj2k_lossy_jph`] | [`Htj2kLossyEncodeOptions`] |
 //! | Choose the structure of a raw Part 1 or HTJ2K codestream, or use extensions of Part 2 | [`encode_general`], [`encode_general_with`], [`encode_general_into`], [`general_encode_components`], [`general_encode_requirements`] | [`GeneralEncodeImage`], [`GeneralEncodeOptions`], [`GeneralEncodeMarkers`], [`GeneralEncodePart2`], [`GeneralEncodeControl`] |
+//! | Check the decoder's packet-state bound before encoding | [`general_encode_decoder_packet_state`] | [`GeneralEncodePacketState`] |
 //! | Write a JP2 or JPH file, with its colour, channels, palette, resolution and metadata, round a codestream or an image | [`wrap_codestream`], [`wrap_codestream_into`], [`encode_general_file`], [`encode_general_file_into`] | [`FileWriteOptions`], [`FileFormat`], [`FileColor`], [`FilePalette`], [`FileChannelDefinition`], [`ResolutionInfo`], [`FileMetadata`], [`FileImageHeader`] |
 //! | Read the XML, UUID, UUID Info and Intellectual Property boxes of a JP2 or JPH file | [`read_file_metadata`], [`read_source_file_metadata`] | [`FileMetadataBox`], [`FileMetadata`], [`FileMetadataLimits`] |
 //! | Read the bytes of the ICC profiles that a JP2 or JPH file holds | [`read_file_icc_profiles`], [`read_source_file_icc_profiles`] | [`FileIccProfile`], [`FileMetadataLimits`] |
@@ -85,6 +88,39 @@
 //! assert_eq!(metadata.image.as_ref().map(|image| (image.width, image.height)), Some((8, 8)));
 //! # Ok::<(), emuella_j2k::J2kError>(())
 //! ```
+//!
+//! # Repeated windows over a raw codestream
+//!
+//! For one window in memory, [`decode_partial`] returns owned components.
+//! For repeated reads open a [`SourceDecoder`] once. Here [`SliceSource`]
+//! stands in for an immutable positioned file. Both calls select every
+//! component of a greyscale image. A [`SourceFileDecoder`] reads JP2 or JPH.
+//!
+//! ```
+//! use emuella_j2k::{decode_partial, encode, ColorModel, ComponentLayout, EncodeOptions,
+//!     ImageInfo, ImageView, OutputFormat, PartialDecodeOptions, Region, SampleFormat,
+//!     SliceSource, SourceDecoder};
+//! let info = ImageInfo::new(8, 8, 1, SampleFormat::U8,
+//!     ColorModel::Grayscale, ComponentLayout::Interleaved)?;
+//! let samples: [u8; 64] = std::array::from_fn(|i| i as u8);
+//! let bytes = encode(ImageView::Interleaved {
+//!     info: &info, samples: &samples, stride_bytes: 8,
+//! }, &EncodeOptions::default().with_format(OutputFormat::J2kCodestream))?;
+//!
+//! let decoder = SourceDecoder::open(SliceSource::new(&bytes))?;
+//! for x in [0, 4, 0] {
+//!     let request = PartialDecodeOptions::default()
+//!         .with_region(Some(Region { x, y: 1, width: 4, height: 3 }));
+//!     let once = decode_partial(&bytes, &request)?;
+//!     let description = decoder.info(&request)?;
+//!     let (window, work) = decoder.decode_with_work(&request, None)?;
+//!     assert_eq!(window.info, description);
+//!     assert_eq!(window, once);
+//!     assert!(work.code_blocks_decoded > 0);
+//! }
+//! decoder.release_retained();
+//! # Ok::<(), emuella_j2k::J2kError>(())
+//! ```
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -139,14 +175,15 @@ pub use emuella_j2k_core::{
     GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeDecomposition,
     GeneralEncodeDecorrelation, GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses,
     GeneralEncodeImage, GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
-    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
-    GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeRegion,
-    GeneralEncodeRequirements, GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep,
-    GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodePacketState, GeneralEncodePart2, GeneralEncodePart2Component,
+    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeProfile,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements,
+    GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep, GeneralEncodeSplit,
+    GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
     GeneralEncodeTileProgression, GeneralEncodeVolume, encode_general, encode_general_into,
     encode_general_with, general_encode_component_depths, general_encode_components,
-    general_encode_decorrelation, general_encode_requirements,
+    general_encode_decoder_packet_state, general_encode_decorrelation, general_encode_requirements,
 };
 
 // JP2 and JPH files.

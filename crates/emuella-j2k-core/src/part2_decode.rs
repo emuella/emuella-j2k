@@ -106,7 +106,7 @@ impl Part2Decoder<'_> {
         target: &mut ImageViewMut<'_>,
         storage: Option<&codestream::GeneralPart1Storage>,
     ) -> Result<()> {
-        let options = options.clone().with_target_layout(layout(target));
+        let options = options.clone().with_target_layout(target.layout());
         let plan = self.plan_partial(&options)?;
         self.decode_plan_into(plan, &options, target, storage)
     }
@@ -197,7 +197,7 @@ impl Part2Decoder<'_> {
         target: &mut ImageViewMut<'_>,
         storage: Option<&codestream::GeneralPart1Storage>,
     ) -> Result<()> {
-        let options = options.clone().with_target_layout(layout(target));
+        let options = options.clone().with_target_layout(target.layout());
         let (plan, partial) = self.plan(input, &options)?;
         if options.mode == DecodeMode::Rendered {
             refuse_mixed_formats(&plan)?;
@@ -237,12 +237,7 @@ impl Part2Decoder<'_> {
         options: &PartialDecodeOptions,
         stop: Option<&AtomicBool>,
     ) -> Result<Image> {
-        let (decoded, _) = self
-            .0
-            .decode_with_work(plan.request(), general_part1_control(&options.limits, stop))
-            .map_err(map_codestream_error)?
-            .ok_or(J2kError::Cancelled)?;
-        general_part1_plan_image(decoded, plan, options)
+        decode_general_source_plan(&self.0, plan, options, stop).map(|(image, _)| image)
     }
 
     fn decode_plan_into(
@@ -252,11 +247,7 @@ impl Part2Decoder<'_> {
         target: &mut ImageViewMut<'_>,
         storage: Option<&codestream::GeneralPart1Storage>,
     ) -> Result<()> {
-        if matches!(target, ImageViewMut::Planar { .. }) {
-            validate_decode_target_components(&plan.info, &plan.component_info, target)?;
-        } else {
-            validate_decode_target(&plan.info, target)?;
-        }
+        plan.validate_target(target)?;
         decode_general_source_plan_into(&self.0, plan, options, target, None, storage).map(drop)
     }
 }
@@ -274,11 +265,4 @@ fn refuse_mixed_formats(plan: &GeneralPart1Partial<'_>) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-fn layout(target: &ImageViewMut<'_>) -> ComponentLayout {
-    match target {
-        ImageViewMut::Planar { .. } => ComponentLayout::Planar,
-        ImageViewMut::Interleaved { .. } => ComponentLayout::Interleaved,
-    }
 }

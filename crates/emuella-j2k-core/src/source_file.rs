@@ -611,12 +611,9 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
         stop: Option<&AtomicBool>,
     ) -> Result<Image> {
         let plan = plan_general_source_request(&self.codestream, options)?;
-        let (decoded, _) = self
-            .codestream
-            .decode_with_work(plan.request(), general_part1_control(&options.limits, stop))
-            .map_err(|error| self.source_place(map_codestream_error(error)))?
-            .ok_or(J2kError::Cancelled)?;
-        general_part1_plan_image(decoded, plan, options)
+        decode_general_source_plan(&self.codestream, plan, options, stop)
+            .map(|(image, _)| image)
+            .map_err(|error| self.source_place(error))
     }
 
     fn partial_presentation(

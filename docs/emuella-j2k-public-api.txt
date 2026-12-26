@@ -1188,6 +1188,20 @@ impl core::marker::Sync for emuella_j2k::GeneralEncodePacketHeaders
 impl core::marker::Unpin for emuella_j2k::GeneralEncodePacketHeaders
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodePacketHeaders
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodePacketHeaders
+#[non_exhaustive] pub struct emuella_j2k::GeneralEncodePacketState
+pub emuella_j2k::GeneralEncodePacketState::tile_index: u16
+pub emuella_j2k::GeneralEncodePacketState::bytes: u64
+pub emuella_j2k::GeneralEncodePacketState::maximum: u64
+impl core::clone::Clone for emuella_j2k::GeneralEncodePacketState
+impl core::cmp::Eq for emuella_j2k::GeneralEncodePacketState
+impl core::cmp::PartialEq for emuella_j2k::GeneralEncodePacketState
+impl core::fmt::Debug for emuella_j2k::GeneralEncodePacketState
+impl core::marker::Copy for emuella_j2k::GeneralEncodePacketState
+impl core::marker::Send for emuella_j2k::GeneralEncodePacketState
+impl core::marker::Sync for emuella_j2k::GeneralEncodePacketState
+impl core::marker::Unpin for emuella_j2k::GeneralEncodePacketState
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::GeneralEncodePacketState
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::GeneralEncodePacketState
 #[non_exhaustive] pub struct emuella_j2k::GeneralEncodePart2<'a>
 pub emuella_j2k::GeneralEncodePart2::dc_offsets: core::option::Option<emuella_j2k::GeneralEncodeDcOffsets<'a>>
 pub emuella_j2k::GeneralEncodePart2::components: &'a [emuella_j2k::GeneralEncodePart2Component<'a>]
@@ -3816,6 +3830,7 @@ pub fn emuella_j2k::encode_with_limits(image: emuella_j2k::ImageView<'_>, option
 pub fn emuella_j2k::execute_prepared_part1_decode(prepared: &emuella_j2k::PreparedPart1Decode<'_>, target: &mut emuella_j2k::ImageViewMut<'_>, workspace: &mut emuella_j2k::Part1DecodeWorkspace, options: &emuella_j2k::Part1ExecutionOptions) -> emuella_j2k::Result<emuella_j2k::Part1DecodeWork>
 pub fn emuella_j2k::general_encode_component_depths(image: &emuella_j2k::GeneralEncodeImage<'_>, part2: &emuella_j2k::GeneralEncodePart2<'_>) -> emuella_j2k::Result<alloc::vec::Vec<u8>>
 pub fn emuella_j2k::general_encode_components(image: emuella_j2k::ImageView<'_>) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::GeneralEncodeComponent<'_>>>
+pub fn emuella_j2k::general_encode_decoder_packet_state(image: &emuella_j2k::GeneralEncodeImage<'_>, options: &emuella_j2k::GeneralEncodeOptions, markers: &emuella_j2k::GeneralEncodeMarkers<'_>) -> emuella_j2k::Result<emuella_j2k::GeneralEncodePacketState>
 pub fn emuella_j2k::general_encode_decorrelation(image: &emuella_j2k::GeneralEncodeImage<'_>, part2: &emuella_j2k::GeneralEncodePart2<'_>, components: &[u16], kept: usize, control: &emuella_j2k::GeneralEncodeControl<'_>) -> emuella_j2k::Result<emuella_j2k::GeneralEncodeDecorrelation>
 pub fn emuella_j2k::general_encode_requirements(image: &emuella_j2k::GeneralEncodeImage<'_>, options: &emuella_j2k::GeneralEncodeOptions, markers: &emuella_j2k::GeneralEncodeMarkers<'_>) -> emuella_j2k::Result<emuella_j2k::GeneralEncodeRequirements>
 pub fn emuella_j2k::inspect(input: &[u8], options: &emuella_j2k::InspectOptions) -> emuella_j2k::Result<emuella_j2k::Metadata>

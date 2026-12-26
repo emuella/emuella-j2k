@@ -301,6 +301,55 @@ pub fn general_fixtures() -> [GeneralFixture; 2] {
     [general_part1_fixture(), general_ht_fixture()]
 }
 
+/// Two tiles with two empty packets each. Remove the last packet, keep
+/// Psot consistent and leave EOC intact. Discovery can still succeed.
+#[allow(dead_code)]
+pub fn write_missing_packets(directory: &std::path::Path) {
+    use emuella_j2k::{
+        DecodeOptions, J2kError, PartialDecodeOptions, SliceSource, SourceDecoder, decode,
+        decode_shape,
+    };
+    use emuella_j2k_codestream::general_part1_fixture::{
+        SyntheticSpec, encode, synthetic_component,
+    };
+    let mut spec = SyntheticSpec::new(8, 4);
+    spec.tile_size = Some((4, 4));
+    spec.decomposition_levels = 0;
+    spec.layers = 2;
+    let mut plane = synthetic_component(8, false, 8, 4, 1);
+    plane.samples.fill(128);
+    let mut bytes = encode(&spec, &[plane]);
+    let options = DecodeOptions::default();
+    decode(&bytes, &options).unwrap();
+    let sot = bytes
+        .windows(2)
+        .rposition(|pair| pair == [0xff, 0x90])
+        .unwrap();
+    assert_eq!(&bytes[sot + 12..], &[0xff, 0x93, 0, 0, 0xff, 0xd9]);
+    bytes.remove(sot + 15);
+    bytes[sot + 6..sot + 10].copy_from_slice(&15_u32.to_be_bytes());
+    decode_shape(&bytes, &options).unwrap();
+    let source = SourceDecoder::open(SliceSource::new(&bytes)).unwrap();
+    for result in [
+        decode(&bytes, &options),
+        source.decode(&PartialDecodeOptions::default()),
+    ] {
+        let Err(J2kError::InvalidInput {
+            offset: None,
+            message,
+        }) = result
+        else {
+            panic!("expected invalid input, got {result:?}");
+        };
+        assert!(
+            message.contains("missing packets") && message.contains("tile 1"),
+            "{message}"
+        );
+        assert!(!message.contains("overflow"));
+    }
+    std::fs::write(directory.join("missing-packets.j2k"), &bytes).unwrap();
+}
+
 /// A Part 2 codestream with an arbitrary decomposition: DFS splits its second
 /// level across alone, and in one tile ADS splits HL of the first down. It
 /// serves the cases that [`component_transform_fixture`] does.

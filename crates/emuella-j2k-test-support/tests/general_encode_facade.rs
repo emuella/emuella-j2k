@@ -20,8 +20,9 @@ use emuella_j2k::{
     PartialDecodeOptions, Plane, ProgressionOrder, ResolutionLevel, SampleEndian, SampleFormat,
     UnsupportedFeature, decode, decode_partial, encode_general, encode_general_file,
     encode_general_file_into, encode_general_into, encode_general_with,
-    general_encode_component_depths, general_encode_components, general_encode_decorrelation,
-    general_encode_requirements, inspect, wrap_codestream,
+    general_encode_component_depths, general_encode_components,
+    general_encode_decoder_packet_state, general_encode_decorrelation, general_encode_requirements,
+    inspect, wrap_codestream,
 };
 
 /// Large enough for several threads at one component's transform and blocks.
@@ -658,6 +659,73 @@ fn failures_keep_their_kind() {
             maximum: 65_535
         })
     );
+}
+
+#[test]
+fn decoder_packet_state_uses_the_coded_component_count() {
+    // The second output component repeats the first. The stage leaves a
+    // single component to code, so there is only one set of packets.
+    let collections = [GeneralEncodeComponentCollection::new(&[0], &[0, 1])
+        .with_array(GeneralEncodeArray::Signed16(&[1, 1]))];
+    let stages = [GeneralEncodeComponentStage::new(&collections)];
+    let extended = GeneralEncodePart2::default().with_component_stages(&stages);
+    let plain = GeneralEncodeMarkers::default();
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(0);
+    let component = GeneralEncodeComponent::new(8, false, &[], 16)
+        .with_quantization(GeneralEncodeQuantization::ScalarDerived(LEVEL));
+    let components = [component; 2];
+    let image = GeneralEncodeImage::new(16, 16, &components);
+    let one = GeneralEncodeImage::new(16, 16, &components[..1]);
+    let state =
+        general_encode_decoder_packet_state(&image, &options, &plain.with_part2(extended)).unwrap();
+    assert_eq!(
+        state,
+        general_encode_decoder_packet_state(&one, &options, &plain).unwrap()
+    );
+    assert_eq!(
+        state.bytes * 2,
+        general_encode_decoder_packet_state(&image, &options, &plain)
+            .unwrap()
+            .bytes
+    );
+}
+
+#[test]
+fn decoder_packet_state_preserves_the_planning_checks() {
+    let markers = GeneralEncodeMarkers::default();
+    let options = GeneralEncodeOptions::default()
+        .with_decomposition_levels(0)
+        .with_tile_size(16, 16);
+    let component = GeneralEncodeComponent::new(8, false, &[], 32);
+    let components = [component];
+    let image = GeneralEncodeImage::new(32, 16, &components);
+    let peak = general_encode_decoder_packet_state(&image, &options, &markers).unwrap();
+    assert_eq!(peak.tile_index, 0, "first of two identical tiles");
+    assert!(peak.bytes > 0 && peak.bytes <= peak.maximum);
+
+    // A nominal tile may extend beyond the last reference coordinate.
+    let end = u32::MAX - 32;
+    let edge = image.with_origin(end, end);
+    let clipped = options.with_tile_origin(end, end).with_tile_size(64, 64);
+    assert!(general_encode_decoder_packet_state(&edge, &clipped, &markers).is_ok());
+
+    let overflowing = [component.with_step_bytes(usize::MAX)];
+    let too_wide = GeneralEncodeImage::new(32, 16, &overflowing);
+    for (request, options) in [
+        (too_wide, options),
+        (image.with_origin(end + 1, end), clipped),
+        (image, options.with_decomposition_levels(33)),
+        (
+            GeneralEncodeImage::new(65_536, 1, &components),
+            options.with_tile_size(1, 1),
+        ),
+    ] {
+        let error = general_encode_requirements(&request, &options, &markers).unwrap_err();
+        assert_eq!(
+            general_encode_decoder_packet_state(&request, &options, &markers),
+            Err(error)
+        );
+    }
 }
 
 const LEVEL: GeneralEncodeStep = match GeneralEncodeStep::new(9, 0) {
