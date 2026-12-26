@@ -553,8 +553,14 @@ The error has the reason that the last response gave. Reason 7, a limit of the
 response, may also mean that the server was busy and out of time, so another try
 later can help. Reason 255 may stand for a fault that passes.
 
-A client that knows nothing of an image can fetch a query without a window. That
-brings the headers, after which `Client::image_size` has the size.
+A client that knows nothing of an image can use `Query::default()` to request
+the headers without image data (C.4.2, page 45 and C.5.1, page 54). Check
+`Client::image_size` even after the server reports that the window is complete.
+It returns `None` if the cache still lacks a readable image area. For example,
+an EOR with reason 2 alone leaves a new client without a size. A caller that
+already knows the frame size can set `Query::fsiz` on the first request and
+[fetch the window directly](../crates/emuella-jpip-http/examples/qualify.rs).
+
 `Client::image_area` tells where the image is on its reference grid. The frame of a
 resolution runs from the start to the end of that area, each divided by the power of
 two and rounded up, and that is not always the size divided.

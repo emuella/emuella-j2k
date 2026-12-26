@@ -493,8 +493,10 @@ impl Client {
         Some(HeldDataBin::new(bytes, complete))
     }
 
-    /// The width and height of the whole image, once its main header has begun
-    /// to come. A request without a window brings that.
+    /// The width and height of the whole image, once the cache has enough of
+    /// its main header to read the image area. A query without a frame size
+    /// requests the headers. Check for `None` even if the server reports that
+    /// the window is complete.
     #[must_use]
     pub fn image_size(&self) -> Option<[u32; 2]> {
         let ImageArea { start, end } = self.image_area()?;

@@ -858,8 +858,14 @@ emuella-j2k fetch http://127.0.0.1:8080/harbour.jp2 mole.png \
   The time to find the address of the host may come on top of it, and so does the
   time to decode the picture and write the files.
 
-The headers come first. An option that the image cannot meet is refused before
-the rest is fetched, such as a region outside it or a PNM file for a number of
+The command first asks for the headers without a frame size. If the server
+reports completion but the main header has supplied no readable image size,
+the command stops without requesting image data or writing either output.
+The [Rust client](jpip.md#windows-and-pictures) can also start with a known
+frame size.
+
+An option that the image cannot meet is refused before the rest is fetched,
+such as a region outside it or a PNM file for a number of
 components that it cannot hold. So is a file that exists already. For a few
 images the headers alone do not tell enough, and such options are then refused
 at the end.
