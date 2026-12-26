@@ -13,11 +13,12 @@ pub use emuella_j2k_codestream::general_encode::{
     GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeDecomposition,
     GeneralEncodeDecorrelation, GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses,
     GeneralEncodeImage, GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
-    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
-    GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeRegion,
-    GeneralEncodeRequirements, GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep,
-    GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodePacketState, GeneralEncodePart2, GeneralEncodePart2Component,
+    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeProfile,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements,
+    GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep, GeneralEncodeSplit,
+    GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
     GeneralEncodeTileProgression, GeneralEncodeVolume,
 };
 
@@ -122,6 +123,7 @@ pub fn encode_general_into(
 
 /// Tell what [`encode_general_with`] needs for an image, before its samples
 /// exist: a component's `samples` may be empty here.
+/// See [`general_encode_decoder_packet_state`] for the decoder's tile bound.
 ///
 /// # Errors
 /// Those of [`encode_general_with`] that do not depend on samples or limits.
@@ -131,6 +133,40 @@ pub fn general_encode_requirements(
     markers: &GeneralEncodeMarkers<'_>,
 ) -> Result<GeneralEncodeRequirements> {
     encoder::requirements(image, options, markers).map_err(encode_error)
+}
+
+/// Find the tile that would take the most packet state in this build of the
+/// decoder. As for [`general_encode_requirements`], samples may be empty.
+/// The count includes every coded component, even for a regional decode.
+/// A tile above the bound is reported without preventing an encode. A tile
+/// within it can still exceed other limits or require unsupported features.
+///
+/// ```
+/// use emuella_j2k_core::{
+///     GeneralEncodeComponent, GeneralEncodeImage, GeneralEncodeMarkers,
+///     GeneralEncodeOptions, general_encode_decoder_packet_state,
+/// };
+///
+/// let components = [GeneralEncodeComponent::new(8, false, &[], 512)];
+/// let image = GeneralEncodeImage::new(512, 256, &components);
+/// let state = general_encode_decoder_packet_state(
+///     &image, &GeneralEncodeOptions::default(), &GeneralEncodeMarkers::default(),
+/// )?;
+/// assert!(state.bytes <= state.maximum);
+/// # Ok::<(), emuella_j2k_core::J2kError>(())
+/// ```
+///
+/// # Errors
+/// As for [`general_encode_requirements`], or if the decoder cannot read or
+/// count the planned geometry.
+pub fn general_encode_decoder_packet_state(
+    image: &GeneralEncodeImage<'_>,
+    options: &GeneralEncodeOptions,
+    markers: &GeneralEncodeMarkers<'_>,
+) -> Result<GeneralEncodePacketState> {
+    encoder::decoder_packet_state(image, options, markers)
+        .map_err(encode_error)?
+        .map_err(map_codestream_error)
 }
 
 /// The depth, in bits, of each component that the codestream has for an image

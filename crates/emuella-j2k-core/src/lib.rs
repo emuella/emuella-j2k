@@ -87,14 +87,15 @@ pub use general_encode::{
     GeneralEncodeDcOffsets, GeneralEncodeDeadzone, GeneralEncodeDecomposition,
     GeneralEncodeDecorrelation, GeneralEncodeFrameRate, GeneralEncodeGamma, GeneralEncodeHtPasses,
     GeneralEncodeImage, GeneralEncodeIrreversibleKernel, GeneralEncodeKernel, GeneralEncodeLayers,
-    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders, GeneralEncodePart2,
-    GeneralEncodePart2Component, GeneralEncodePointTable, GeneralEncodePointTransform,
-    GeneralEncodeProfile, GeneralEncodeQuantization, GeneralEncodeRegion,
-    GeneralEncodeRequirements, GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep,
-    GeneralEncodeSplit, GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
+    GeneralEncodeMarkers, GeneralEncodeOptions, GeneralEncodePacketHeaders,
+    GeneralEncodePacketState, GeneralEncodePart2, GeneralEncodePart2Component,
+    GeneralEncodePointTable, GeneralEncodePointTransform, GeneralEncodeProfile,
+    GeneralEncodeQuantization, GeneralEncodeRegion, GeneralEncodeRequirements,
+    GeneralEncodeReversibleKernel, GeneralEncodeReversibleStep, GeneralEncodeSplit,
+    GeneralEncodeStep, GeneralEncodeStepError, GeneralEncodeTileParts,
     GeneralEncodeTileProgression, GeneralEncodeVolume, encode_general, encode_general_into,
     encode_general_with, general_encode_component_depths, general_encode_components,
-    general_encode_decorrelation, general_encode_requirements,
+    general_encode_decoder_packet_state, general_encode_decorrelation, general_encode_requirements,
 };
 pub use h273::ColorCodePoints;
 pub use icc::{apply_icc_profile, apply_icc_profile_with_black_point_compensation};

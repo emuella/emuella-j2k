@@ -238,6 +238,66 @@ fn tile_bytes(
     Ok(total.saturating_add(decompositions.bytes()))
 }
 
+/// Count the planned geometry alone. The encoder supplies a main header
+/// starting at SOC and, where ADS is used, the coding styles of tile zero.
+/// Every marker between SOC and the terminating SOD has a length field.
+pub(super) fn for_encode(header: &[u8]) -> Result<general_encode::GeneralEncodePacketState> {
+    let mut markers = Vec::new();
+    retain_tile_part_header_markers(header, 2, &mut markers)?;
+    let payload =
+        |segment: &MarkerSegment| checked_slice(header, segment.data_offset, segment.data_len);
+    let required = |marker| {
+        markers
+            .iter()
+            .find(|segment| segment.marker == marker)
+            .ok_or_else(|| {
+                invalid(
+                    None,
+                    Some(marker),
+                    "the planned header lacks a required marker",
+                )
+            })
+    };
+    let size = required(Marker::Siz)?;
+    let siz = parse_siz(payload(size)?, size.offset)?;
+    let cod = required(Marker::Cod)?;
+    let default = parse_cod_of(payload(cod)?, cod.offset, Some(&siz))?;
+    let mut styles = filled(siz.components.len(), default)?;
+    // Each COC replaces the component's earlier style, including a main
+    // header override that a tile header repeats with a reference to ADS.
+    for segment in markers
+        .iter()
+        .filter(|segment| segment.marker == Marker::Coc)
+    {
+        let own = parse_coc(payload(segment)?, segment.offset, &siz, default)?;
+        styles[usize::from(own.component_index)] = own.coding_style;
+    }
+    let structures = Decompositions::resolve(header, &siz, &markers)?;
+    if let Some(structures) = &structures {
+        for (component, style) in (0..siz.component_count()).zip(&mut styles) {
+            if let Some(structure) = structures.structure(0, component) {
+                style.decomposition_levels = structure.level_count();
+            }
+        }
+    }
+    // Every tile has the same structures, but clipped edges and alignment
+    // change its packet state. Count to the end even above the decoder limit.
+    let mut lists = TileDecompositions::new(structures.as_ref(), 0);
+    let mut peak = general_encode::GeneralEncodePacketState {
+        tile_index: 0,
+        bytes: 0,
+        maximum: MAX_PACKET_STATE_BYTES,
+    };
+    for tile in tile_rects_for_siz(&siz)? {
+        let bytes = tile_bytes(&siz, tile, &styles, &mut lists, u64::MAX)?;
+        if bytes > peak.bytes {
+            peak.tile_index = tile.tile_index;
+            peak.bytes = bytes;
+        }
+    }
+    Ok(peak)
+}
+
 /// Refuse a tile whose packet state would take more than
 /// [`MAX_PACKET_STATE_BYTES`], before any state of its precincts and
 /// code-blocks is allocated. The sub-bands of its arbitrary decompositions are
@@ -581,6 +641,112 @@ mod tests {
             let tile = tile_rects_for_siz(&siz).unwrap()[0];
             let result = check_tile(&siz, tile, &vec![style; count], &mut part1());
             assert_eq!(result.is_ok(), admitted, "{count}: {result:?}");
+        }
+    }
+
+    /// Cross the decoder's bound by one component, with no sample or packet
+    /// storage. Count a further component to catch a truncated projection.
+    #[test]
+    fn encoder_preflight_counts_every_component_even_above_the_bound() {
+        use crate::general_encode::*;
+
+        let side = 4096;
+        let style = style(0, 2, 15);
+        let one = bytes(&like(side, 1), style);
+        let fits = usize::try_from(MAX_PACKET_STATE_BYTES / one).unwrap();
+        let options = GeneralEncodeOptions::default()
+            .with_decomposition_levels(0)
+            .with_block_coder(GeneralEncodeBlockCoder::HighThroughput(
+                GeneralEncodeHtPasses::Cleanup,
+            ))
+            .with_code_block_exponents(2, 2);
+        let markers = GeneralEncodeMarkers::default();
+        for count in [fits, fits + 1, fits + 2] {
+            let components = vec![GeneralEncodeComponent::new(8, false, &[], 4096); count];
+            let image = GeneralEncodeImage::new(side, side, &components);
+            assert!(requirements(&image, &options, &markers).is_ok());
+            let peak = decoder_packet_state(&image, &options, &markers)
+                .unwrap()
+                .unwrap();
+            assert_eq!(peak.tile_index, 0);
+            assert_eq!(peak.bytes, count as u64 * one);
+            assert_eq!(peak.maximum, MAX_PACKET_STATE_BYTES);
+            let siz = like(side, count);
+            let tile = tile_rects_for_siz(&siz).unwrap()[0];
+            let checked = check_tile(&siz, tile, &vec![style; count], &mut part1());
+            assert_eq!(checked.is_ok(), peak.bytes <= peak.maximum);
+            if count == fits {
+                assert_eq!(checked.unwrap(), peak.bytes);
+            } else {
+                assert!(matches!(
+                    checked,
+                    Err(CodestreamError::Unsupported {
+                        construct: UnsupportedConstruct::PacketDecode,
+                        ..
+                    })
+                ));
+            }
+        }
+    }
+
+    /// Compare with the decoder's resolved headers from an actual encode,
+    /// including clipped tiles, subsampling, layers, COC and DFS/ADS.
+    #[test]
+    fn encoder_preflight_matches_the_most_expensive_tile_written() {
+        use crate::general_encode::*;
+        use GeneralEncodeSplit::{Both, Horizontal};
+
+        let plane = GeneralEncodeComponent::new(8, false, &[42; 27 * 16], 27);
+        let own = GeneralEncodeCoding::default().with_decomposition_levels(1);
+        let components = [plane, plane.with_separation(2, 1).with_coding(&own)];
+        let image = GeneralEncodeImage::new(27, 16, &components).with_origin(11, 7);
+        let options = GeneralEncodeOptions::default()
+            .with_tile_size(16, 16)
+            .with_decomposition_levels(1)
+            .with_code_block_exponents(2, 2)
+            .with_precinct_exponents([(3, 3); 33]);
+        let base = GeneralEncodeMarkers::default()
+            .with_quality_layers(GeneralEncodeLayers::Passes(&[1, 255]));
+        let shapes = [
+            GeneralEncodePart2Component::default()
+                .with_decomposition(GeneralEncodeDecomposition::new(&[Horizontal])),
+            GeneralEncodePart2Component::default().with_decomposition(
+                GeneralEncodeDecomposition::new(&[Both]).with_sub_levels(&[2], &[]),
+            ),
+        ];
+        let extended = base.with_part2(GeneralEncodePart2::default().with_components(&shapes));
+        for markers in [base, extended] {
+            let peak = decoder_packet_state(&image, &options, &markers)
+                .unwrap()
+                .unwrap();
+            let input = encode_with_markers(&image, &options, &markers).unwrap();
+            let source = GeneralPart1Source::open(
+                source::SliceSource::new(&input),
+                Part1SourceIndexLimits::default(),
+            )
+            .unwrap();
+            let parsed = source.codestream();
+            let scope = CodestreamPacketScope::new(source.header_bytes(), parsed, None);
+            let state = &scope.effective_headers().unwrap().state;
+            let mut counts = Vec::new();
+            for tile in tile_rects(parsed).unwrap() {
+                let index = tile.tile_index;
+                let styles = general_part1::tile_component_styles(
+                    state,
+                    parsed.siz.component_count(),
+                    index,
+                )
+                .unwrap();
+                let mut lists = TileDecompositions::new(state.decompositions.as_ref(), index);
+                counts.push(check_tile(&parsed.siz, tile, &styles, &mut lists).unwrap());
+            }
+            assert_eq!(counts.len(), 6);
+            assert!(peak.bytes > counts[0]);
+            assert_eq!(Some(&peak.bytes), counts.iter().max());
+            assert_eq!(
+                Some(usize::from(peak.tile_index)),
+                counts.iter().position(|bytes| *bytes == peak.bytes)
+            );
         }
     }
 
