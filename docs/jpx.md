@@ -9,8 +9,9 @@ Composition box, one picture at a time, and `compose_jpx_thread` goes on with
 the instructions of Compositing Layer Extensions boxes. `write_jpx`
 [writes a file](#writing-a-file) with any of this.
 
-Clauses that name no part are of ISO/IEC 15444-2:2021 (Rec. ITU-T T.801),
-retrieval revision `cfb91bb6371f797e23b4a589faa555746fef4be6`. Those that name
+Clauses that name no part are of ISO/IEC 15444-2:2023 (Rec. ITU-T T.801),
+the edition identified by the text at retrieval revision
+`cfb91bb6371f797e23b4a589faa555746fef4be6`, catalogued as 2021. Those that name
 Part 1 are of ISO/IEC 15444-1:2024, retrieval revision
 `34e5d1639b9f121807e620c001893ca9d2c8f977`. Pages are PDF pages.
 

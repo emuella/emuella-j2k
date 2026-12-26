@@ -537,12 +537,11 @@ the order of the fields and the tables of samples stayed as FFmpeg wrote them:
   the copies agree with FFmpeg's. It rewrote signed 8-bit audio in a format of
   QuickTime, which is listed here as another kind of track.
 
-These say little or nothing about the following, which stay checked by this
-project alone:
+These comparisons with FFmpeg leave the following gaps.
 
 - FFmpeg decodes only the first codestream of a sample with two. So it is no
   check of the second field, of which lines a field has, or of how the two are
   put together. It is a check of what the order in `fiel` is called.
 - It returns the numbers of a palette's entries, and ignores the colour space of
   the sample entry. It cannot say whether that box is used as it should be.
-- No program that supports Part 3 itself has been tried.
+- The copies provide no test of a writer producing Part 3 files directly.
