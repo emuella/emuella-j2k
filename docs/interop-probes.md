@@ -48,3 +48,5 @@ Keep private files and third-party output out of published material under the
 | Did a decoder apply an extension or merely return the coded components? | [Part 2 markers, component order and sample controls](part2-qualification.md) |
 | Did it compose a picture or return the background? | [JPX layers, frames and timing](qualify-jpx.md) |
 | Did the HTTP response carry the right packets and reconstruct the requested view? | [JPIP peer pairs and wire observer](jpip-qualification.md) |
+| Did the reader reconstruct the full coefficients or stop at an earlier layer? | [HT capacity, multiple sets, mixed coding and precision](ht-interoperability.md) |
+| Did the file preserve the native samples and render the channels it described? | [JP2, JPH, opacity and matrix profiles](qualify-presentation.md) |

@@ -18,4 +18,6 @@ python3 scripts/test-interop-probe.py
 python3 scripts/test-qualify-part2.py
 python3 scripts/test-qualify-jpx.py
 python3 scripts/test-qualify-jpip.py
+python3 scripts/test-qualify-ht.py
+python3 scripts/test-qualify-presentation.py
 python3 scripts/generate-binary-dependency-notices.py --check

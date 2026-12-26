@@ -1700,6 +1700,12 @@ LL coefficients used every available plane. For readers with this
 limitation, use the general encoder with its default guard bits. These
 observations concern the tested builds and images.
 
+The [reduced comparison](ht-interoperability.md) holds the cleanup bytes
+fixed while varying the available planes and the exponent and guard split.
+The FFmpeg difference already occurs at zero levels. With seven planes it
+recovered −64 but missed −65. The same probe distinguishes several sets
+from a single set split across layers.
+
 ## Time and memory
 
 Observed on 2026-12-24 on an AMD Ryzen 9 9950X3D with Rust 1.99, optimised, on
