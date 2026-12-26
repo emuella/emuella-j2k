@@ -11,6 +11,7 @@
 //! | Inspect structure without reconstructing samples | [`inspect`] | [`InspectOptions`], [`Metadata`], [`SupportStatus`] |
 //! | Learn the layers, decomposition levels and code-blocks of a codestream, and the colour of a file | [`inspect_coding`], [`inspect_file_color`], [`inspect_color_code_points`] | [`CodingInfo`], [`ComponentCodingInfo`], [`FileColorInfo`], [`ColorCodePoints`] |
 //! | Decode an owned full image | [`decode`] | [`DecodeOptions`], [`DecodeMode`], [`Image`], [`ImageData`] |
+//! | Inspect each rendered channel before decoding | [`decode_rendered_description`], [`decode_rendered_partial_description`] | [`RenderedDescription`], [`ColorModel`], [`ComponentInfo`] |
 //! | Discover and fill caller-owned storage | [`decode_shape`], [`decode_component_info`], [`decode_into`] | [`DecodeShape`], [`ComponentInfo`], [`ImageInfo`], [`ImageViewMut`], [`PlaneMut`] |
 //! | Select native components, a region or reduction | [`decode_partial`], [`decode_partial_info`], [`decode_partial_component_info`], [`decode_partial_into`] | [`PartialDecodeOptions`], [`ComponentInfo`] |
 //! | Render a region, tile, reduction or the first quality layers | [`decode_rendered_partial`], [`decode_rendered_partial_info`], [`decode_rendered_partial_into`] | [`PartialDecodeOptions`], [`IccRenderingIntent`] |
@@ -133,7 +134,7 @@ pub use emuella_j2k_core::{J2kError, Result, UnsupportedFeature};
 // Image description, sample storage and caller-owned views.
 pub use emuella_j2k_core::{
     ColorModel, ComponentInfo, ComponentLayout, ImageInfo, ImageView, ImageViewMut, Plane,
-    PlaneMut, SampleEndian, SampleFormat,
+    PlaneMut, RenderedDescription, SampleEndian, SampleFormat,
 };
 
 // Inspection.
@@ -150,7 +151,8 @@ pub use emuella_j2k_core::{
     ComponentDomain, ComponentSelection, DecodeLimits, DecodeMode, DecodeOptions, DecodeShape,
     Image, ImageData, PartialDecodeOptions, Region, ResolutionLevel, TileSelection, decode,
     decode_component_info, decode_into, decode_partial, decode_partial_component_info,
-    decode_partial_info, decode_partial_into, decode_partial_with_stop, decode_rendered_partial,
+    decode_partial_info, decode_partial_into, decode_partial_with_stop,
+    decode_rendered_description, decode_rendered_partial, decode_rendered_partial_description,
     decode_rendered_partial_info, decode_rendered_partial_into, decode_rendered_partial_with_stop,
     decode_shape, decode_with_stop,
 };

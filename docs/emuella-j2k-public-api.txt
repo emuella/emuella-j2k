@@ -3433,6 +3433,18 @@ impl core::marker::Sync for emuella_j2k::Region
 impl core::marker::Unpin for emuella_j2k::Region
 impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::Region
 impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::Region
+#[non_exhaustive] pub struct emuella_j2k::RenderedDescription
+pub emuella_j2k::RenderedDescription::image: emuella_j2k::ImageInfo
+pub emuella_j2k::RenderedDescription::channels: alloc::vec::Vec<emuella_j2k::ComponentInfo>
+impl core::clone::Clone for emuella_j2k::RenderedDescription
+impl core::cmp::Eq for emuella_j2k::RenderedDescription
+impl core::cmp::PartialEq for emuella_j2k::RenderedDescription
+impl core::fmt::Debug for emuella_j2k::RenderedDescription
+impl core::marker::Send for emuella_j2k::RenderedDescription
+impl core::marker::Sync for emuella_j2k::RenderedDescription
+impl core::marker::Unpin for emuella_j2k::RenderedDescription
+impl core::panic::unwind_safe::RefUnwindSafe for emuella_j2k::RenderedDescription
+impl core::panic::unwind_safe::UnwindSafe for emuella_j2k::RenderedDescription
 #[non_exhaustive] pub struct emuella_j2k::ResolutionInfo
 pub emuella_j2k::ResolutionInfo::capture: core::option::Option<emuella_j2k::GridResolution>
 pub emuella_j2k::ResolutionInfo::default_display: core::option::Option<emuella_j2k::GridResolution>
@@ -3582,6 +3594,8 @@ impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>:
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::partial_component_info(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<alloc::vec::Vec<emuella_j2k::ComponentInfo>>
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::partial_info(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::ImageInfo>
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::release_retained(&self)
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::rendered_description(&self, options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::RenderedDescription>
+impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::rendered_partial_description(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::RenderedDescription>
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::rendered_partial_info(&self, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::ImageInfo>
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::rendered_shape(&self, options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::DecodeShape>
 impl<S: emuella_j2k::CodestreamSource> pub fn emuella_j2k::SourceFileDecoder<S>::retained_bytes(&self) -> u64
@@ -3808,7 +3822,9 @@ pub fn emuella_j2k::decode_partial_info(input: &[u8], options: &emuella_j2k::Par
 pub fn emuella_j2k::decode_partial_into(input: &[u8], target: &mut emuella_j2k::ImageViewMut<'_>, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<()>
 pub fn emuella_j2k::decode_partial_into_with_workspace(input: &[u8], target: &mut emuella_j2k::ImageViewMut<'_>, options: &emuella_j2k::PartialDecodeOptions, workspace: &mut emuella_j2k::Part1DecodeWorkspace) -> emuella_j2k::Result<()>
 pub fn emuella_j2k::decode_partial_with_stop(input: &[u8], options: &emuella_j2k::PartialDecodeOptions, stop: &core::sync::atomic::AtomicBool) -> emuella_j2k::Result<emuella_j2k::Image>
+pub fn emuella_j2k::decode_rendered_description(input: &[u8], options: &emuella_j2k::DecodeOptions) -> emuella_j2k::Result<emuella_j2k::RenderedDescription>
 pub fn emuella_j2k::decode_rendered_partial(input: &[u8], options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::Image>
+pub fn emuella_j2k::decode_rendered_partial_description(input: &[u8], options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::RenderedDescription>
 pub fn emuella_j2k::decode_rendered_partial_info(input: &[u8], options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<emuella_j2k::ImageInfo>
 pub fn emuella_j2k::decode_rendered_partial_into(input: &[u8], target: &mut emuella_j2k::ImageViewMut<'_>, options: &emuella_j2k::PartialDecodeOptions) -> emuella_j2k::Result<()>
 pub fn emuella_j2k::decode_rendered_partial_with_stop(input: &[u8], options: &emuella_j2k::PartialDecodeOptions, stop: &core::sync::atomic::AtomicBool) -> emuella_j2k::Result<emuella_j2k::Image>

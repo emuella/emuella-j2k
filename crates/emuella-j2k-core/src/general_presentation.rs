@@ -1176,6 +1176,41 @@ impl<'a> Plan<'a> {
         }
     }
 
+    fn whole_area(&self) -> Region {
+        Region {
+            x: 0,
+            y: 0,
+            width: self.parsed.image_width(),
+            height: self.parsed.image_height(),
+        }
+    }
+
+    pub(crate) fn description(&self, layout: ComponentLayout) -> Result<RenderedDescription> {
+        self.area_description(self.whole_area(), layout)
+    }
+
+    /// The same output order, colour conversion and grid for discovery
+    /// and for the channels that [`Self::present`] returns.
+    fn area_description(
+        &self,
+        area: Region,
+        layout: ComponentLayout,
+    ) -> Result<RenderedDescription> {
+        let image = self
+            .area_shape(area.width, area.height, layout)
+            .image_info()?;
+        let mut channels = uniform_component_info(&image, false);
+        for (descriptor, format) in channels
+            .iter_mut()
+            .zip(rendered_formats(&self.outputs, self.converted.as_ref()))
+        {
+            descriptor.sample_format = format;
+            descriptor.x_origin = area.x;
+            descriptor.y_origin = area.y;
+        }
+        Ok(RenderedDescription { image, channels })
+    }
+
     pub(crate) fn decode(
         self,
         options: &DecodeOptions,
@@ -1210,22 +1245,17 @@ impl<'a> Plan<'a> {
         })
         .map_err(map_codestream_error)?
         .ok_or(J2kError::Cancelled)?;
-        let (width, height) = (self.parsed.image_width(), self.parsed.image_height());
+        let area = self.whole_area();
         self.present(
             decoded,
             |source| {
                 Ok(Held::whole(
                     component_axes(&self.parsed, source)?,
-                    width,
-                    height,
+                    area.width,
+                    area.height,
                 ))
             },
-            Region {
-                x: 0,
-                y: 0,
-                width,
-                height,
-            },
+            area,
             options.target_layout,
             &options.limits,
             stop,
@@ -1349,18 +1379,10 @@ impl<'a> Plan<'a> {
             }
             None => {}
         }
-        let info = self
-            .area_shape(area.width, area.height, layout)
-            .image_info()?;
-        let mut component_info = uniform_component_info(&info, false);
-        for (descriptor, format) in component_info
-            .iter_mut()
-            .zip(rendered_formats(&self.outputs, self.converted.as_ref()))
-        {
-            descriptor.sample_format = format;
-            descriptor.x_origin = area.x;
-            descriptor.y_origin = area.y;
-        }
+        let RenderedDescription {
+            image: info,
+            channels: component_info,
+        } = self.area_description(area, layout)?;
         let data = match layout {
             ComponentLayout::Planar => ImageData::Planes(planes),
             ComponentLayout::Interleaved => ImageData::Interleaved(interleave_planes_on_threads(

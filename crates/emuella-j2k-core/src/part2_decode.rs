@@ -143,6 +143,14 @@ impl Part2Decoder<'_> {
         self.plan_rendered_partial(options).map(|plan| plan.info)
     }
 
+    pub(super) fn rendered_partial_description(
+        &self,
+        options: &PartialDecodeOptions,
+    ) -> Result<RenderedDescription> {
+        self.plan_rendered_partial(options)
+            .map(rendered_description)
+    }
+
     pub(super) fn decode_rendered_partial(
         &self,
         options: &PartialDecodeOptions,
@@ -222,6 +230,15 @@ impl Part2Decoder<'_> {
         })
     }
 
+    pub(super) fn rendered_description(
+        &self,
+        input: &[u8],
+        options: &DecodeOptions,
+    ) -> Result<RenderedDescription> {
+        let (plan, _) = self.plan(input, options)?;
+        Ok(rendered_description(plan))
+    }
+
     pub(super) fn component_info(
         &self,
         input: &[u8],
@@ -249,6 +266,14 @@ impl Part2Decoder<'_> {
     ) -> Result<()> {
         plan.validate_target(target)?;
         decode_general_source_plan_into(&self.0, plan, options, target, None, storage).map(drop)
+    }
+}
+
+/// Keep the absolute grid origins that the raw Part 2 decoder returns.
+fn rendered_description(plan: GeneralPart1Partial<'_>) -> RenderedDescription {
+    RenderedDescription {
+        image: plan.info,
+        channels: plan.component_info,
     }
 }
 

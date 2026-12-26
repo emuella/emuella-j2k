@@ -237,6 +237,10 @@ impl<'a> PartialPlan<'a> {
             .image_info()
     }
 
+    pub(crate) fn description(&self) -> Result<RenderedDescription> {
+        self.plan.area_description(self.area, self.layout)
+    }
+
     /// Whether the rendered channels differ in sample format, which
     /// caller-owned targets cannot describe.
     pub(crate) fn has_mixed_formats(&self) -> bool {

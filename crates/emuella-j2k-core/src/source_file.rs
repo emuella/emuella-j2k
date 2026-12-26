@@ -457,6 +457,17 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
             .map(|plan| plan.shape(options.target_layout))
     }
 
+    /// Describe the image and each channel of [`Self::decode_rendered`]
+    /// without further source reads or pixel reconstruction.
+    ///
+    /// # Errors
+    /// As for [`Self::rendered_shape`]. Packet or palette-index errors
+    /// can still arise during decode.
+    pub fn rendered_description(&self, options: &DecodeOptions) -> Result<RenderedDescription> {
+        self.presentation(options)?
+            .description(options.target_layout)
+    }
+
     /// Render the whole image as [`decode`] does, with its palette, channels
     /// and colour.
     ///
@@ -562,6 +573,19 @@ impl<S: codestream::source::CodestreamSource> SourceFileDecoder<S> {
     /// As for [`decode_rendered_partial_info`].
     pub fn rendered_partial_info(&self, options: &PartialDecodeOptions) -> Result<ImageInfo> {
         self.partial_presentation(options)?.info()
+    }
+
+    /// Describe the image and each channel of [`Self::decode_rendered_partial`]
+    /// without further source reads or pixel reconstruction.
+    ///
+    /// # Errors
+    /// As for [`Self::rendered_partial_info`]. Packet or palette-index errors
+    /// can still arise during decode.
+    pub fn rendered_partial_description(
+        &self,
+        options: &PartialDecodeOptions,
+    ) -> Result<RenderedDescription> {
+        self.partial_presentation(options)?.description()
     }
 
     /// Bytes of tile plans and decode storage the decoder keeps for later
