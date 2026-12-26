@@ -4,14 +4,18 @@ Status: accepted. Supersedes the [HTMIX disposition](htmix-disposition.md).
 
 ## Decision
 
-The [general Part 1 path](general-part1-decode.md) decodes raw HTJ2K
+The [general Part 1 path](general-part1-decode.md) decodes HTJ2K
 codestreams whose `Ccap^15` declares the HTDECLARED or MIXED code-block
-population, and tile-components whose SPcod or SPcoc signals mixed classic and
-HT code-blocks (`0xC0`), from ISO/IEC 15444-15 alone. The native HTJ2K routes
-stayed HTONLY and declined everything else, so these codestreams reached only
-the general path; those routes have since retired and their decoders are
-deleted, so the general path serves every HTJ2K codestream. JP2 and JPH wrappers of
-them stay unsupported until presentation covers them.
+population. Under MIXED, SPcod or SPcoc can signal both classic and HT
+code-blocks in a tile-component (`0xC0`). The decoder discovers their
+coding method from the packet contributions as described below.
+
+The same decoder serves raw codestreams and the codestreams of admitted
+JP2 and JPH files. Component requests return native samples. Rendered
+requests also require [general presentation](jp2-presentation.md#general-presentation)
+to admit the colour, channel mapping and sampling. The
+[optional HT workspace operation](decoding-profiles.md#htj2k-decoding-and-support-admission)
+can decline a codestream that ordinary decode serves.
 
 At suite revision 25 the general path decodes every DS0 HTMIX point, of
 Classes 0 and 1, within its Part 4 limits
@@ -113,8 +117,10 @@ the tests' tolerance for the irreversible 9-7 transform, in every progression
 order and with the general constructs, and they check that placeholders are
 replaced or dropped under every layer limit. Further tests cover each
 population and style pairing, the refusals above, and the below-LSB fallback.
-Core tests check that their wrappers stay unsupported and that raw codestreams
-reach only the general path.
+The core test `htmix_reaches_only_the_general_path` exercises component and
+rendered requests for raw codestreams and their JP2 and JPH wrappers. It
+also checks incremental decoding, damaged data and the optional workspace
+result on raw and wrapped inputs.
 
 ## Superseded boundary
 

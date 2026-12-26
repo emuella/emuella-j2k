@@ -185,11 +185,16 @@ transform. The current envelope is:
 | Precincts | Default or explicit |
 | Layers | Any count of at least one |
 | Packet markers | SOP and EPH; PLM and PLT lengths; TLM |
-| Code-block style | Every Part 1 style bit in Part 1 codestreams, with the [early bypass](part2-block-coder.md) of Part 2; in HTJ2K, HT code-blocks with or without the vertically causal context (ISO/IEC 15444-15 A.4, Table A.3, PDF page 37) |
+| Code-block style | Every Part 1 style bit in Part 1 codestreams, with the [early bypass](part2-block-coder.md) of Part 2. In HTJ2K the [population and style](htmix-decoding.md#admission-by-population) determine whether the tile-component uses classic blocks, HT blocks or both (ISO/IEC 15444-15 A.4, Tables A.3 and A.4, PDF pages 37–38). |
 
-Refusals are typed. In HTJ2K, a coding style that lets a code-block be
-classic or HT returns `Unsupported` (`HtBlockDecode`), and one that sets a
-style bit Table A.3 leaves reserved for HT code-blocks returns `InvalidInput`.
+In HTJ2K a MIXED declaration with mixed style lets the packet walker
+determine each code-block's method. The same style under HTONLY means
+every block is HT. HTONLY excludes classic style. Mixed style under
+HTDECLARED and reserved style bits return `InvalidInput`. HT style allows
+the vertically causal context bit. If no contribution ever establishes
+the method of a mixed block, a request that needs it fails during
+reconstruction with `Unsupported` (`Tier1Decode`, see [limits](#limits)).
+
 RGN styles other than Maxshift, a sub-band whose
 magnitude bit-planes (equation E-2, page 129), with any Maxshift value added,
 exceed the classic Tier-1 store of 30, scalar quantisation with the 5-3 transform, no quantisation with the 9-7
@@ -495,8 +500,9 @@ naming `plane.sample_format` when a selected component differs.
   state, a decode holds its output, the scratch described here and what grows
   with the codestream, such as its parsed headers and the code-block
   contributions that its packets hold.
-- `inspect`, and a decode before it reads its request, walk the packets of an
-  HTJ2K codestream to refuse one that contradicts its Ccap^15. That walk sets
+- The bounded SINGLEHT check in `inspect` and decode walks packets to
+  reject contradictions of Ccap^15. It skips MIXED declarations and
+  codestreams that allow multiple HT sets. That walk sets
   up at most 192 MiB of packet state, and 64 bytes more for each byte of the
   codestream, over all tiles, and over all codestreams of a JPH file together.
   It ends before the tile that would exceed this, which takes headers that
@@ -773,11 +779,12 @@ byte of three small codestreams is damaged in turn without a panic, and a
 decode that then succeeds keeps the codestream's geometry. A test checks the
 one-pass per-tile resolution against the per-component A.6 search, and the
 `general_part1_decode` fuzz target drives admission and decode with
-arbitrary input, and decodes Part 2 codestreams through the facade. Core tests count admissions to confirm that decode and
-`decode_shape` admit a codestream once, check that a selected transformed
-component equals the same component of a full decode, and confirm that
-caller-owned output of components of mixed format is refused without
-writing a sample.
+arbitrary input, and decodes Part 2 codestreams through the facade. Core
+tests count admissions to confirm that decode and `decode_shape` admit a
+codestream once. They check that a selected image-domain component equals
+the same component of a full decode. Caller-owned planar component output
+accepts different sample formats when each plane matches its descriptor.
+A mismatched plane fails before any sample is written.
 
 Threading tests decode, at 1, 2, 3, 4, 5, 8 and 64 threads, single tiles
 and tile grids with classic and HT code-blocks, both wavelets, samples

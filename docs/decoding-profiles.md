@@ -13,11 +13,12 @@ formats, requests and output modes do not inherit its support.
 The [general Part 1 path](general-part1-decode.md) decodes every classic
 Part 1 codestream that this decoder admits, raw or in a JP2 file, directly or
 through its [domain adapter](testing.md#equivalence-by-route). It also
-decodes raw HTJ2K codestreams, and the codestreams of JPH files, whose
-CAP marker declares only Part 15. That includes the HTDECLARED and MIXED code-block
-populations and styles that let a code-block be classic or HT (HTMIX), whose
-code-blocks it discovers one by one (ISO/IEC 15444-15 A.3.2 and A.4, PDF pages
-36–38; [HTMIX decoding](htmix-decoding.md)). It currently admits
+decodes HTJ2K codestreams whose CAP marker declares only Part 15, raw or
+in admitted JP2 and JPH files. That includes the HTDECLARED and MIXED
+code-block populations. In a MIXED tile-component with mixed style, the
+decoder discovers the coding method of each code-block
+(ISO/IEC 15444-15 A.3.2 and A.4, PDF pages 36–38, see
+[HTMIX decoding](htmix-decoding.md)). It currently admits
 any tile grid at any image and tile origin, any number of tile-parts per tile,
 interleaved between tiles, 1–32-bit signed or unsigned components, which may
 differ in precision and signedness, at any sampling separation, reversible
@@ -83,17 +84,18 @@ levels, goes to the general Part 1 path, which resolves them. Interleaved
 output needs every selected component to share one grid and sample format and
 otherwise returns `Unsupported` with `ComponentLayout`. A region decode reads
 only the tiles it intersects and equals the matching crop of the whole-image
-decode; it never crops a full decode. A quality-layer limit that leaves a
-code-block with coding passes but no codeword bytes returns `Unsupported`. The
-decoded-sample bound counts the window a request decodes at its resolution, so
-an image of any size admits a window or a reduction within the bound.
+decode. A classic code-block with coding passes but no bytes in the selected
+layers decodes through the end-of-data fill. An [undecided mixed block](htmix-decoding.md#discovering-a-code-blocks-method)
+that a request needs returns `Unsupported`. The decoded-sample bound counts
+the window a request decodes at its resolution.
 Components above 16 bits are returned as three- or four-byte little-endian
 samples, as `SampleFormat::bytes_per_sample` reports, and every sub-band must
 fit the classic Tier-1 and HT block stores of 30 magnitude bit-planes. One
 request is bounded to 256 Mi decoded samples, with every component counted
-twice when any is above 16 bits, and a whole-image decode also to components of
-64 Mi samples, except on a single tile of the HTJ2K lossless profile, whose
-whole image has only the 256 Mi bound. A window of a tile whose whole planes
+twice when any is above 16 bits. Full `decode` also limits each component to
+64 Mi samples, except on a single tile of the HTJ2K lossless profile.
+[Planar component writes](caller-owned-output.md) and partial requests can
+admit larger components. A window of a tile whose whole planes
 exceed 256 Mi samples is also refused when synthesising one of its
 tile-components would hold more than 8 Gi samples, which only an irreversible
 window of a few rows or columns and tens of millions of samples long reaches
@@ -140,9 +142,11 @@ explicit component-zero selection. Other HTJ2K codestream-domain requests
 are served as those of any other input.
 Codestream-domain requests for all components or for component one or two of
 such an input return `Unsupported` with `PartialDecodeMode`, because their
-transformed values can need one more bit than their signalled precision; so do
-prepared Part 1 requests and rendered partial output, which have no
-codestream-domain form. `emuella_j2k_core::component_domains_differ` reports
+transformed values can need one more bit than their signalled precision.
+In memory, `prepare_part1_decode` accepts planar codestream-domain requests
+that the general path serves without the adapter. Positioned preparation
+uses the image domain. Rendered partial output has no codestream-domain
+form. `emuella_j2k_core::component_domains_differ` reports
 whether the two domains differ for a component selection of a raw or wrapped
 JPEG 2000 or HTJ2K codestream.
 For the Part 4 conformance points this path serves, including the
@@ -235,52 +239,59 @@ homogeneous-effective HT neighbours.
 
 ## JPH inspection
 
-JPH inspection enforces the bounded Annex D signature, `jph ` file type and
-`jph ` compatibility membership,
-inherited `jp2h` structure including optional-box dependencies, complete HTJ2K
-`jp2c`, and first-codestream header-consistency boundary before decode
-admission. The JPH unknown-colour/no-`colr` form is structurally accepted but
-remains unsupported for rendered colour interpretation. Unknown legal boxes
-are preserved, while optional presentation, alpha, multiple-codestream
-composition, HTMIX and codec profiles outside the documented subset remain
-unsupported.
+JPH inspection checks the Annex D signature, `jph ` file type and
+compatibility membership, the inherited `jp2h` structure and optional-box
+dependencies, complete HTJ2K `jp2c` data and consistency of the first
+codestream with the header. It preserves unknown legal boxes. Admitted
+[HTMIX](htmix-decoding.md) codestreams can supply both native components
+and rendered channels.
+
+[JPH presentation](jp2-presentation.md#jph) can apply palettes, component
+mapping, channel definitions and one whole-image opacity channel. For
+example, [colour code points](colour-code-points.md) can render reordered
+channels with straight opacity as `Rgba`. That conversion refuses
+premultiplied opacity. A JPH file signalling unknown colour may omit
+`colr`. Its native components can still decode, but rendering returns
+`Unsupported` with `ColorModel`. Ordinary file decode does not compose
+multiple codestreams.
 
 ## Full native component grids
 
 ### Subsampled full native grids
 
-The general Part 1 path decodes these grids. A native-grid admission plan,
-kept from a retired full decode route, admits one unsigned 8-bit subsampled
-component, one tile/part, three effective reversible 5/3 levels, one through
-six LRCP layers and one effective precinct per resolution. Main COC/QCC
-overrides resolve before reconstruction; component origins must be aligned to
-eight native samples. Use component mode, planar output and all components or
-component zero. `ImageInfo` and `decode_shape` retain reference-image dimensions;
-`Image::component_info` describes the actual native plane and its origin and
-sampling, and `decode_component_info` returns the same descriptors without
-decoding. A planar `decode_into` target takes one plane per descriptor; a
-plane sized to the reference image is refused before any sample is written.
-No resampling is performed. JPH and rendered or interleaved output of an
-admitted shape remain refused. The general Part 1 path serves a request that
-the plan admits, as route `general-part1`, because a single component has no
-component transformation.
+With `std`, the raw HTONLY component-grid profile admits one subsampled
+component in one tile or three matching subsampled components with reversible
+MCT in one to 64 tiles. Both shapes require unsigned 8-bit samples, one
+tile-part per tile, three effective reversible 5/3 levels, one to six LRCP
+layers and one effective precinct per resolution. Main COC/QCC overrides
+resolve before reconstruction. Each tile-component origin must be aligned
+to eight native samples. The profile limits all native components together
+to 16 Mi samples before packet preparation.
 
-The same native-grid preparation also admits three matching unsigned 8-bit
-sampled components with reversible MCT across one to 64 tiles, one part per
-tile. Each native tile-component origin must be aligned to eight samples;
-the three-level, one-to-six-layer LRCP and single-precinct limits above still
-apply. Explicitly select component zero in planar component mode to obtain
-the transformed codestream component before inverse RCT; the domain adapter,
-route `general-part1-domain-adapter`, returns it from the general Part 1 path.
-All-component output, other selections, RGB presentation and JPH remain
-unsupported for this shape. The aggregate native component sample count is
-limited to 16 Mi samples before packet preparation.
+For full planar `DecodeMode::Components` output on these raw grids, choose
+the selection according to the samples you want.
 
-These shapes and limits bind the admission plan alone. A subsampled codestream
-that support classification hands to the general Part 1 path has
-[that path's limits](general-part1-decode.md#limits), and `decode_shape`,
-`decode_component_info` and `decode_into` serve the requests on it that
-`decode` serves.
+| Grid and request | Samples |
+|---|---|
+| One component, all or component zero | The single native plane. The two domains coincide. |
+| Three components, explicit component zero alone without a layer limit | Transformed component zero before inverse RCT, through the domain adapter. |
+| Three components, all or another selection such as component one alone | Reconstructed image components after inverse RCT, through the general decoder. |
+| Three components, component zero with a positive layer limit | Reconstructed image component zero, even if the limit includes every layer. |
+
+For the three-component grid, `decode_partial` with component zero in the
+default image domain also returns the reconstructed plane without a layer
+limit. Use the [codestream domain](#general-part-1-component-decode) to
+request the transformed plane explicitly.
+
+`ImageInfo` and `decode_shape` retain reference-image dimensions.
+`Image::component_info` and `decode_component_info` give each plane's
+native size, origin and sampling. Supply `decode_into` with one plane per
+descriptor. A plane sized to the larger reference grid fails before any
+write. Interleaved component output requires image-sized planes. Raw
+greyscale and RGB rendering refuse these subsampled grids. The profile
+also retains its [JP2 and JPH wrapper refusal](jp2-presentation.md#jph).
+Subsampled codestreams outside this profile can still decode under the
+[general limits](general-part1-decode.md#limits).
 
 ### High-component native output
 
@@ -299,12 +310,15 @@ may differ. Every packet is validated before admission. Use full `decode` or
 mode; `decode_shape` shares the admission, and `decode_component_info` refuses
 the request. The domain adapter, route `general-part1-domain-adapter`, serves
 an admitted request from the general Part 1 path in the codestream domain,
-before inverse RCT. All-component support inspection remains unsupported.
-Other selections, layer limits, tile overrides, packet relocation, HTMIX and
-JPH/rendered output are outside this admission.
+before inverse RCT. Other selections, layer limits, tile overrides,
+packet relocation, HTMIX and JPH or rendered output fall outside this
+adapter admission. The general decoder can still serve component requests.
+For example, inspection reports the 257-component test codestream as
+supported. Selecting component 256 or wrapping that codestream in JPH and
+selecting component zero returns image-domain samples.
 
-Component zero is in the codestream domain, so it differs from the general
-Part 1 path's image-domain component zero. The retired route's samples equal
+The adapter's component zero can differ from the general decoder's
+image-domain component zero. The retired route's samples equal
 the general path's codestream-domain component zero bit for bit, and the
 forward RCT of the general path's image-domain components 0 to 2 reproduces
 them ([emuella-j2k#191](https://github.com/emuella/emuella-j2k/issues/191)).
