@@ -8,6 +8,8 @@ requests remain bounded while the project prepares its first release.
 
 - [Application choices and compatibility](application-api.md) compares the
   interfaces, links tested examples and explains changes and migration.
+- [Draft 0.1.0 release notes](release-notes-0.1.0.md) give the proposed
+  package scope, local installation examples and interoperability limits.
 - [Command line](command-line.md) is the guide to the program that prints what a
   file holds, as text or JSON, decodes it to PNM, PGX or PNG files, encodes
   those, and serves and fetches images over JPIP.

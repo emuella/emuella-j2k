@@ -20,7 +20,10 @@ sh scripts/build-wasm.sh OUTPUT
 This needs the pinned Rust toolchain with its `wasm32-unknown-unknown` target,
 and the `wasm-bindgen` command of the version that `Cargo.lock` holds. `OUTPUT`
 gets the module, its JavaScript, its declarations, a `package.json` marked
-private, and the licence files that must stay with the module.
+private, and the licence files that must stay with the module. Use a fresh
+directory. A local build can embed paths to the builder's Cargo registry.
+Keep it private. Public distribution would require a separate proposal,
+including a review of embedded paths, licences and runtime notices.
 
 The JavaScript is one ES module for browsers, workers and Node:
 
@@ -40,8 +43,29 @@ try {
 }
 ```
 
-In Node, give the module's bytes instead:
-`initSync({ module: readFileSync("emuella_j2k_wasm_bg.wasm") })`.
+In Node 22 or later, give the module's bytes to `initSync`. For example,
+set `APP` to a new directory outside the checkout. Build the private package
+there and use both exports without a registry or a package manager.
+
+```sh
+sh scripts/build-wasm.sh "${APP:?Set APP to a new directory}/node_modules/emuella-j2k-wasm"
+cd "$APP"
+node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { Decoder, encode, initSync } from "emuella-j2k-wasm";
+
+const url = import.meta.resolve("emuella-j2k-wasm/emuella_j2k_wasm_bg.wasm");
+initSync({ module: readFileSync(new URL(url)) });
+const data = Uint8Array.from({ length: 64 }, (_, i) => i);
+const reader = new Decoder(encode({ width: 8, height: 8, data }));
+try {
+  assert.deepEqual(reader.decode().planes, [data]);
+} finally {
+  reader.free();
+}
+JS
+```
 
 Each call runs to its end on the thread that makes it, and a large image takes
 seconds. Work in a worker to keep a page responsive.
@@ -759,13 +783,17 @@ fixtures of the Python binding are its inputs.
   what may be asked before encoding and every refusal of this package.
 - `tests/interface.mjs` covers the forms of input and options of the decoder,
   sizes beyond 32 bits, every kind of refusal and who owns a result.
-- `tests/declarations.mjs` compares the named exports and checks option
-  properties. A small round trip checks the generated declarations
+- `tests/declarations.mjs` checks the private flag, package identity,
+  export map, directory contents and exact licence and notice files.
+  It compares the named exports and checks option properties. A small
+  round trip checks the generated declarations
   and the lifetime of the result after `free()` even without a compiler.
   The test rejects a rename in both files and a required decode argument.
   Where the machine has `tsc` or Deno, or `EMUELLA_TSC` names a compiler,
   the compiler checks `tests/types.mjs` and the example. Otherwise the test
-  reports that it skipped this part.
+  reports that it skipped this part. To require compilation, run
+  `EMUELLA_TSC=deno sh scripts/check-wasm.sh` with Deno installed, or
+  set `EMUELLA_TSC` to `tsc` with TypeScript installed.
 - `tests/example.mjs` runs the example's worker and server in Node.
 - `tests/memory.mjs` shows that memory does not grow over repeated calls, nor
   with the length of a movie that is written. It leaves the module little

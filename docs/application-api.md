@@ -177,12 +177,81 @@ A new warning can itself break a consumer. Seek explicit approval for a break.
 
 ### Proposed first-release policy
 
-Before publishing, name the supported interfaces and versions. From 1.0,
-use patch versions for compatible fixes and minor versions for compatible
-additions and deprecations. Reserve removals and other breaks for a major
-version. While at `0.x`, keep fixes, additions and deprecations compatible
-within a minor series and start a new series for breaks. Publish migration
-notes and example results with each change. Version the C ABI separately
-under its [own rules](c-abi-safety-contract.md#abi-versioning-and-packaging).
-Moving to ABI major one requires separate review and qualification.
-No release date or support period has been set.
+Use **0.1.0** for the first release, subject to maintainer approval.
+No published baseline was found for these packages. Check registry names,
+versions, tags and releases again before publication. A source checkout
+reporting `0.1.0` can predate these interfaces. Compare revisions and follow
+the [migration notes](release-notes-0.1.0.md#moving-from-a-source-checkout).
+Keep the dry run unpublished. If a public pre-release is wanted, choose
+its version separately, align manifests, dependency requirements and
+package metadata, and qualify that build before seeking approval.
+
+For the **0.1.x** series, preserve the following application contracts.
+
+- The `emuella-j2k` Rust facade, including its specialised calls and
+  [feature boundaries](rust-api.md#features-layers-and-local-api-reference).
+  Keep Rust 1.97.1 as the minimum. The development pin is 1.99.0.
+- The `emuella-jpip` protocol, including the older stateless JPP interface
+  and the `alloc` build without default features. Include the documented
+  `std` client and server in `emuella-jpip-http` if the maintainer accepts
+  [the HTTP proposal](#jpip-http-decision).
+- The documented CLI commands, options, JSON types, exit codes and file
+  handling. A consumer must allow additional JSON members.
+
+Use patch releases for compatible fixes, additions and deprecations within
+0.1.x. A removal, incompatible behaviour or higher Rust floor requires a
+new minor series, at least 0.2.0. From 1.0, use patch releases for compatible
+fixes, minor releases for compatible additions and deprecations, and major
+releases for breaks. Include migration notes and example results with each
+change. No support period or release date has been set.
+
+Keep the C and Python adapters experimental and the WebAssembly bundle
+private and experimental. Continue the caller checks above for all three.
+Pin exact builds and keep each header or generated module with its matching
+binary. Package 0.1.0 retains **C ABI major zero**, with no binary stability
+guarantee. The [major-one gates](c-abi-safety-contract.md#remaining-requirements-for-major-one)
+include platform export controls and shared-library versioning and need a
+separate decision. A Python `abi3` tag concerns the CPython runtime only.
+
+### Cargo dependency order
+
+For a registry release, take only the approved packages and their required
+dependencies. Make each group available before moving to the next.
+The order below covers the workspace dependencies at 0.1.0.
+
+1. `emuella-j2k-accel`, `emuella-j2k-container`, `emuella-j2k-icc`,
+   `emuella-j2k-tier1` and the independent `emuella-jpip`.
+2. `emuella-j2k-ht` and `emuella-j2k-transform`.
+3. `emuella-j2k-codestream`.
+4. `emuella-j2k-core`.
+5. `emuella-j2k`.
+6. `emuella-jpip-http` after both the facade and protocol. The optional
+   registry packages `emuella-j2k-capi` and `emuella-j2k-wasm` can follow
+   the facade independently of HTTP. Keep the generated JavaScript
+   package private regardless of Cargo eligibility.
+7. `emuella-j2k-cli` and `emuella-j2k-python` after HTTP.
+
+The eight lower-level codec crates in steps 1–4 are implementation
+dependencies. Pin them exactly for lower-level work and keep every
+published dependency range usable by its consumers. Check the normalised
+manifests as well as the workspace lockfile. Leave `emuella-j2k-test-support`
+unpublished. Test fixtures, fault injection, fuzz targets and diagnostic
+interfaces remain development tools.
+
+### JPIP HTTP decision
+
+Both the CLI and Python crates require `emuella-jpip-http` unconditionally.
+Its Cargo eligibility lets the workspace package them. The maintainer
+must still choose how to treat the HTTP crate before publishing.
+
+| Choice | Consequence |
+|---|---|
+| **Recommended** — support the Rust HTTP API | Publish it after its dependencies. Applications already have [client and server guidance](jpip.md). Review changes to both for 0.1.x compatibility, including limits, completion, cancellation and errors. |
+| Publish as an implementation dependency only | Both dependent Cargo packages can still follow. The source and public items are visible to everyone. Revise the application guidance before publication and keep dependent builds working across permitted versions. Users wanting a supported Rust API would supply their own transport over `emuella-jpip`. |
+| Defer the HTTP crate | Defer registry publication of **both** dependent crates. The Rust facade, protocol and C adapter do not need it. |
+
+The CLI archive and Python wheel already contain the HTTP implementation.
+The Python source distribution includes the local crates for rebuilding.
+These routes can be considered separately without publishing the Rust
+adapter crates or HTTP on a registry. Each still needs its own
+[qualification and approval](releasing.md).

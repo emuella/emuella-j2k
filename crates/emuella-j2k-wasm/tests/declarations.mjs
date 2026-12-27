@@ -5,8 +5,10 @@
 // EMUELLA_TSC names a compiler: a `tsc` command, or its JavaScript file.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  copyFileSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -89,6 +91,51 @@ function checkRoundTrip(module, types) {
 }
 
 await run({
+  "the private package exports the module and includes the original notices"() {
+    const source = join(import.meta.dirname, "..");
+    const metadata = execFileSync("cargo", [
+      "metadata", "--locked", "--offline", "--format-version", "1", "--no-deps",
+    ], { cwd: source, encoding: "utf8" });
+    const name = "emuella-j2k-wasm";
+    const { version, license } = JSON.parse(metadata).packages.find((p) => p.name === name);
+    const manifest = JSON.parse(readFileSync(join(moduleDirectory, "package.json"), "utf8"));
+    assert.deepEqual(manifest, {
+      name, version, license, private: true, type: "module",
+      exports: {
+        ".": { types: "./emuella_j2k_wasm.d.ts", default: "./emuella_j2k_wasm.js" },
+        "./emuella_j2k_wasm_bg.wasm": "./emuella_j2k_wasm_bg.wasm",
+      },
+    });
+
+    const licences = "THIRD_PARTY_LICENSES";
+    const legal = [
+      "LICENSE-APACHE-2.0", "LICENSE-OPENJPH-BSD-2-CLAUSE", "NOTICE",
+      "THIRD_PARTY.md", "THIRD_PARTY_DEPENDENCIES.md", licences,
+      ...readdirSync(join(source, licences), { recursive: true }).map((file) => join(licences, file)),
+    ];
+    const generated = [
+      "package.json", "emuella_j2k_wasm.js", "emuella_j2k_wasm.d.ts",
+      "emuella_j2k_wasm_bg.wasm", "emuella_j2k_wasm_bg.wasm.d.ts",
+    ];
+    assert.deepEqual(
+      readdirSync(moduleDirectory, { recursive: true }).sort(),
+      [...generated, ...legal].sort(),
+    );
+    for (const file of generated) {
+      assert.ok(lstatSync(join(moduleDirectory, file)).isFile(), file);
+    }
+    for (const file of legal) {
+      const original = join(source, file);
+      const bundled = join(moduleDirectory, file);
+      if (lstatSync(original).isDirectory()) {
+        assert.ok(lstatSync(bundled).isDirectory(), file);
+      } else {
+        assert.ok(lstatSync(bundled).isFile(), file);
+        assert.ok(readFileSync(bundled).equals(readFileSync(original)), file);
+      }
+    }
+  },
+
   "the declarations export what the module does"() {
     checkExports(codec, declarations);
   },
