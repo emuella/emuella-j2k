@@ -9,6 +9,28 @@ use std::sync::OnceLock;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 mod openjph_ht_cleanup;
 
+// Keep evidence inside the selected implementation. Unit tests check individual
+// calls, while the instrumented decoder reports the first hit per process.
+#[cfg(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64")))]
+macro_rules! kernel_hit {
+    ($name:literal) => {
+        #[cfg(test)]
+        crate::platform::record($name);
+        #[cfg(all(emuella_platform_test, not(test)))]
+        {
+            static HIT: std::sync::Once = std::sync::Once::new();
+            HIT.call_once(|| eprintln!("kernel {}", $name));
+        }
+    };
+}
+
+#[cfg(all(
+    test,
+    feature = "simd",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod platform;
+
 /// Invalid geometry supplied to a checked block-transpose kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransposeError {
@@ -1578,6 +1600,7 @@ unsafe fn inverse_reversible_5_3_even_first_low_avx2(
         let right = unsafe { _mm256_loadu_si256(read.add(band_samples + low).cast()) };
         let update = _mm256_srai_epi32(_mm256_add_epi32(_mm256_add_epi32(left, right), two), 2);
         unsafe { _mm256_storeu_si256(read.add(low).cast(), _mm256_sub_epi32(lows, update)) };
+        kernel_hit!("avx2-53-low");
         low += 8;
     }
     while low < band_samples {
@@ -1602,6 +1625,7 @@ unsafe fn inverse_reversible_5_3_even_first_low_avx2(
                 _mm256_add_epi32(highs, update),
             )
         };
+        kernel_hit!("avx2-53-high");
         high += 8;
     }
     while high < band_samples - 1 {
@@ -1632,6 +1656,7 @@ unsafe fn inverse_reversible_5_3_even_first_low_avx2(
             _mm256_storeu_si256(output.add(2 * index).cast(), first);
             _mm256_storeu_si256(output.add(2 * index + 8).cast(), second);
         }
+        kernel_hit!("avx2-53-interleave");
         index += 8;
     }
     while index < band_samples {
@@ -1663,6 +1688,7 @@ unsafe fn inverse_reversible_5_3_even_first_low_neon(
         let right = unsafe { vld1q_s32(read.add(band_samples + low)) };
         let update = vshrq_n_s32(vaddq_s32(vaddq_s32(left, right), vdupq_n_s32(2)), 2);
         unsafe { vst1q_s32(read.add(low), vsubq_s32(lows, update)) };
+        kernel_hit!("neon-53-low");
         low += 4;
     }
     while low < band_samples {
@@ -1681,6 +1707,7 @@ unsafe fn inverse_reversible_5_3_even_first_low_neon(
         let right = unsafe { vld1q_s32(read.add(high + 1)) };
         let update = vshrq_n_s32(vaddq_s32(left, right), 1);
         unsafe { vst1q_s32(read.add(band_samples + high), vaddq_s32(highs, update)) };
+        kernel_hit!("neon-53-high");
         high += 4;
     }
     while high < band_samples - 1 {
@@ -1706,6 +1733,7 @@ unsafe fn inverse_reversible_5_3_even_first_low_neon(
             vst1q_s32(output.add(2 * index), vzip1q_s32(lows, highs));
             vst1q_s32(output.add(2 * index + 4), vzip2q_s32(lows, highs));
         }
+        kernel_hit!("neon-53-interleave");
         index += 4;
     }
     while index < band_samples {
@@ -2091,6 +2119,7 @@ unsafe fn transpose_32bit_avx2(
                     )
                 };
             }
+            kernel_hit!("avx2-transpose");
             let t0 = _mm256_unpacklo_epi32(input[0], input[1]);
             let t1 = _mm256_unpackhi_epi32(input[0], input[1]);
             let t2 = _mm256_unpacklo_epi32(input[2], input[3]);
@@ -2175,6 +2204,7 @@ unsafe fn transpose_32bit_neon(
                 unsafe { vld1q_u32(source.add((row + 2) * source_stride + source_x + column)) };
             let r3 =
                 unsafe { vld1q_u32(source.add((row + 3) * source_stride + source_x + column)) };
+            kernel_hit!("neon-transpose");
             let t0 = vtrn1q_u32(r0, r1);
             let t1 = vtrn2q_u32(r0, r1);
             let t2 = vtrn1q_u32(r2, r3);
@@ -2874,7 +2904,7 @@ mod x86 {
     ) -> HtCleanupOctetOutput {
         // SAFETY: dispatch verifies AVX2. The public wrapper proves the padded
         // source range, and gather indices are relative to that checked base.
-        unsafe {
+        let output = unsafe {
             crate::openjph_ht_cleanup::decode_prepared_octet_avx2_gather(
                 prepared,
                 offset,
@@ -2883,7 +2913,9 @@ mod x86 {
                 embedded,
                 shift,
             )
-        }
+        };
+        kernel_hit!("avx2-gather");
+        output
     }
 
     pub(super) fn decode_prepared_codeword_octet_avx2_safe(
@@ -2897,6 +2929,7 @@ mod x86 {
     ) -> HtCleanupOctetOutput {
         let (lengths, significance, embedded) =
             codeword_octet_metadata(first_codeword, second_codeword, first_u, second_u);
+        kernel_hit!("avx2-codeword");
         decode_prepared_octet_avx2_safe(prepared, offset, lengths, significance, embedded, shift)
     }
 
@@ -2911,7 +2944,7 @@ mod x86 {
     ) -> HtCleanupOctetOutput {
         // SAFETY: dispatch verifies AVX2. The public wrapper validates packed
         // flags, bit lengths, and the padded source range used by the gather.
-        unsafe {
+        let output = unsafe {
             crate::openjph_ht_cleanup::decode_prepared_codeword_octet_avx2_gather(
                 prepared,
                 offset,
@@ -2921,7 +2954,9 @@ mod x86 {
                 second_u,
                 shift,
             )
-        }
+        };
+        kernel_hit!("avx2-codeword-gather");
+        output
     }
 
     pub(super) fn decode_prepared_octet_avx2_bmi2_safe(
@@ -2957,6 +2992,7 @@ mod x86 {
     ) -> HtCleanupOctetOutput {
         let (lengths, significance, embedded) =
             codeword_octet_metadata(first_codeword, second_codeword, first_u, second_u);
+        kernel_hit!("bmi2-codeword");
         decode_prepared_octet_avx2_bmi2_safe(
             prepared,
             offset,
@@ -2990,6 +3026,7 @@ mod x86 {
                 _mm256_and_si256(signed, nonzero),
             )
         };
+        kernel_hit!("avx2-reconstruct");
         output
     }
 
@@ -3019,6 +3056,7 @@ mod x86 {
                 negative |= ((raw & 1) as u8) << lane;
             }
         }
+        kernel_hit!("avx2-prepared");
         HtCleanupOctetOutput {
             coefficients: unsafe { reconstruct_avx2(predictors, negative, shift) },
             predictors,
@@ -3033,6 +3071,7 @@ mod x86 {
         }
         let window = load_window(prepared, bit_offset);
         let mask = (1_u64 << length) - 1;
+        kernel_hit!("bmi2-extract");
         _pext_u64(window, mask) as u32
     }
 }
@@ -3076,6 +3115,7 @@ mod aarch64 {
                 }),
             shift,
         );
+        kernel_hit!("neon-prepared");
         output
     }
 
@@ -3090,6 +3130,7 @@ mod aarch64 {
     ) -> HtCleanupOctetOutput {
         let (lengths, significance, embedded) =
             codeword_octet_metadata(first_codeword, second_codeword, first_u, second_u);
+        kernel_hit!("neon-codeword");
         decode_prepared_octet_neon_safe(prepared, offset, lengths, significance, embedded, shift)
     }
 
@@ -3118,6 +3159,7 @@ mod aarch64 {
                 }
             }
         }
+        kernel_hit!("neon-reconstruct");
         output
     }
 }

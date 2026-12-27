@@ -183,6 +183,8 @@ fn pass<G: Send, T: Send>(
                 result = other;
             }
         }
+        #[cfg(emuella_platform_test)]
+        eprintln!("wavelet participants {done}");
         result.map(|()| done)
     })?;
     for group in groups.chunks_mut(size).skip(done) {

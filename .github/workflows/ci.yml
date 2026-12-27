@@ -13,6 +13,23 @@ permissions:
   contents: read
 
 jobs:
+  platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.0
+      - name: Exercise native kernels and single-tile encodes
+        run: python3 scripts/check-platform.py ${{ matrix.arch }}
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -163,6 +180,9 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Test the workspace and the command line
         run: python scripts/run-nextest.py workspace --workspace --locked
+      - name: Exercise native kernels and single-tile encodes
+        if: ${{ !cancelled() }}
+        run: python scripts/check-platform.py x86_64
       - name: Test the examples in the documentation
         if: ${{ !cancelled() }}
         run: cargo test --workspace --doc --locked

@@ -123,6 +123,97 @@ sh scripts/check-python-binding.sh /path/to/python3.10 /path/to/python3.14
 
 The scripts themselves need Python 3.11 or later, except for this one.
 
+## Native kernels and single-tile encoding
+
+The hosted `platform` jobs use Linux x86-64 and aarch64. The same gate runs
+in `windows-tests` on x86-64. Use Python 3.11 or later and the pinned Rust
+toolchain. Choose the command for the native host.
+
+```sh
+python3 scripts/check-platform.py x86_64
+python3 scripts/check-platform.py aarch64
+```
+
+The [runner](../scripts/check-platform.py) requires AVX2 and BMI2 on x86-64
+and NEON on aarch64. It starts a fresh process for each forced HT backend
+because the decoder caches the selection. The automatic HT choice stays
+scalar. A missing backend, a changed exact test name, zero passes, or missing
+execution evidence fails qualification. The canonical local gate runs the
+[negative controls](../scripts/test-platform.py). Run the native gate separately
+to qualify the machine.
+
+### Kernel inventory
+
+The [acceleration crate](../crates/emuella-j2k-accel/src/lib.rs) selects the
+following implementations with `simd`. The HT crate's `std` feature also
+enables that feature on the acceleration crate. Every row has a portable
+implementation.
+
+| Operation | aarch64 | x86-64 |
+|---|---|---|
+| Even low-first inverse 5/3 on one line | `inverse_reversible_5_3_even_first_low_neon`, four lanes | AVX2, eight lanes |
+| Split even and odd low-first inverse 5/3, vertical even synthesis into u8 or row-major i32 | Portable | Separate AVX2 kernels |
+| Transpose i32 or f32 stripes | `transpose_32bit_neon`, 4 × 4 | AVX2, 8 × 8 |
+| Transpose and pack i32 to unsigned u8 | Portable | AVX2 with an 8 × 8 helper |
+| HT reconstruction | `reconstruct_neon` via its checked dispatch | AVX2 for both x86-64 choices |
+| Prepared HT octets | Scalar extraction and NEON reconstruction for both densities | Ordinary AVX2 uses scalar extraction. Dense AVX2 uses the octet gather. AVX2 with BMI2 uses PEXT for both densities. |
+| Prepared HT codeword octets | Unpack the words and use the same NEON path | Ordinary octets use the corresponding unpacked path. Both dense choices use the codeword gather. |
+
+The two gathers live in the [isolated module](../crates/emuella-j2k-accel/THIRD_PARTY.md).
+The [direct tests](../crates/emuella-j2k-accel/src/platform.rs) exercise the
+even combined line, both stripe types and every HT row. They compare every
+NEON routine and the corresponding x86-64 paths with portable results.
+They do not claim direct coverage of the additional x86-only synthesis and
+packing kernels. Test-only observations come from the vector loops, HT
+kernels and returns from the two gather calls. The tests require the expected
+observations per call, including no vector work on rejected input.
+
+The HT tests use `ht_cleanup_dispatch_for_backend` and compare coefficients,
+predictors, consumed bits and typed errors for ordinary, dense and packed
+variants. They cover all sign masks, bit lengths including 0 and 16,
+sparse and dense lanes, unaligned starts, exact and short sentinels, wrapping
+offsets and invalid flags. The line and stripe tests cover extrema, vector
+boundaries, tails, offsets and padding.
+
+### Stream and resource controls
+
+The [authored inputs](../crates/emuella-j2k-test-support/tests/platform.rs)
+use a 521 × 277 tile at (3, 5) and two wavelet levels. One-thread stream
+digests come from the uninstrumented encoder at
+`6f90a8c424d08e22bb90068aa34635cfbfd720e2` with Rust 1.99.0 and the locked
+dependencies. For each case the test compares the complete two-thread
+codestream with that one-thread control after working and output storage
+refusals, reusing the same caller vector with its prefix intact.
+
+The runner sets `--cfg emuella_platform_test` for these optimised tests only.
+The successful parallel encode must join one worker beside the caller in both
+wavelet passes per component at the first level. The one-thread control must
+never share a level. The smaller second level stays below two production
+grains. The separate bounded lossless and indexed tests check storage and
+thread limits, allowed source reads and recovery after I/O failure.
+
+Classic RGB 5/3, HT greyscale 5/3 with byte layers and fine-step classic
+greyscale 9/7 reconstruct exactly. The retained 9/7 quality layers pin a peak
+error of 7 and a sum of squared errors of 296,981 for this input. In the HT
+decode the audit compares all 69 sets with the project-authored pass and
+requires native acceptance. The runner also checks the kernel observations
+during that decode. The live AVX2 reader extracts directly before vector
+reconstruction. AVX2 with BMI2 and NEON use prepared codewords here.
+These checks make no throughput claim.
+
+For a Linux aarch64 functional check under emulation, install the Rust
+target, a suitable cross-linker, target libraries and emulator. For example,
+with a matching sysroot, run
+
+```sh
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER='qemu-aarch64 -L /usr/aarch64-linux-gnu' \
+python3 scripts/check-platform.py aarch64 --emulated
+```
+
+The runner labels this result as emulated. Cross-compilation alone gives
+build evidence only.
+
 ## Windows
 
 Every pull request must pass on Windows too. So C consumers use standard C alone
@@ -134,19 +225,20 @@ two jobs beside the Linux ones that wait for nothing:
 
 | Job | Runs |
 |---|---|
-| `windows-tests` | The `workspace` configuration, which has the tests of the command line, and the documentation tests |
+| `windows-tests` | `workspace` (including the command line), the native platform gate and the documentation tests |
 | `windows-adapters` | The C library with its native consumers, the Python binding on two versions of Python, and Clippy over what is compiled for Windows |
 
 They repeat what can depend on the system. The Linux job alone runs the canonical
 gate, with its audits, the policy of dependencies, the public API snapshot, the
-fuzz workspace, WebAssembly, and the tests of optional features and of optimised
-builds. A change that takes the [documentation route](documentation-verification.md)
-there still runs both Windows jobs, and `binding-versions`.
+fuzz workspace, WebAssembly and the full set of feature and optimised checks.
+A change that takes the [documentation route](documentation-verification.md)
+there still runs both Windows jobs, `platform` and `binding-versions`.
 
 To run the same on Windows, with Python 3.11 or later:
 
 ```sh
 python scripts/run-nextest.py workspace --workspace
+python scripts/check-platform.py x86_64
 python scripts/check-c-api-windows.py
 sh scripts/check-python-binding.sh
 ```
