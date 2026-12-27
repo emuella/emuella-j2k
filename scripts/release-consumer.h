@@ -1,15 +1,11 @@
-/* Include this after the consumer with its main renamed. Report the actual
- * module inside that same process, including absence for static linkage. */
-#undef main
+/* Report the library in the consumer process, including absence for static linkage. */
 #include <stdio.h>
 
 #ifdef _WIN32
 #include <windows.h>
 #endif
 
-int main(int argc, char **argv) {
-  int result = run_consumer(argc, argv);
-  if (result != 0) return result;
+static int report_loaded_module(void) {
 #ifdef _WIN32
   HMODULE module = GetModuleHandleA("emuella_j2k_capi.dll");
   if (module != NULL) {

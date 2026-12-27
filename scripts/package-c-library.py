@@ -201,8 +201,12 @@ def consumers(place: Path, previous: bool) -> dict[str, Path]:
     sources = {}
     for language in ("c", "cc"):
         wrapper = native / f"run.{language}"
-        wrapper.write_text(f'#define main run_consumer\n#include "consumer.{language}"\n'
-                           '#include "release-consumer.h"\n', "utf-8")
+        text = (native / f"consumer.{language}").read_text("utf-8")
+        entry = "int main(int argc, char **argv) {"
+        if text.count(entry) != 1:
+            raise release.ReleaseError(f"cannot instrument the {language} consumer")
+        instrumented = f'#include "release-consumer.h"\n{entry}\n  if (report_loaded_module()) return 1;'
+        wrapper.write_text(text.replace(entry, instrumented), "utf-8")
         sources[language] = wrapper
     return sources
 
