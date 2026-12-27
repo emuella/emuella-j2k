@@ -22,7 +22,6 @@ from package_legal_policy import (  # noqa: E402
 )
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGE_DIRECTORY = release.target_directory() / "package"
 
 
 def workspace_package_names() -> set[str]:
@@ -79,9 +78,10 @@ def check_archive(
     package_policy: PackageLegalPolicy,
     commit: str,
     tracked: set[str],
+    directory: Path,
 ) -> list[str]:
     errors: list[str] = []
-    archive_path = PACKAGE_DIRECTORY / f"{package_name}-{version}.crate"
+    archive_path = directory / f"{package_name}-{version}.crate"
     if not archive_path.is_file():
         return [f"missing package archive: {archive_path}"]
 
@@ -91,6 +91,18 @@ def check_archive(
         names = [member.name for member in members]
         if len(names) != len(set(names)):
             errors.append(f"{archive_path.name}: archive contains duplicate members")
+        directory_name = f"crates/{package_name}"
+        source_prefix = directory_name + "/"
+        expected = {path.removeprefix(source_prefix) for path in tracked
+                    if path.startswith(source_prefix) and "/fuzz/" not in path}
+        manifest = tomllib.loads((ROOT / directory_name / "Cargo.toml").read_text("utf-8"))
+        inherited = manifest["package"].get("readme") == {"workspace": True}
+        if inherited:
+            expected.add("README.md")
+        expected.update({"Cargo.lock", "Cargo.toml.orig", ".cargo_vcs_info.json"})
+        actual = {name.removeprefix(f"{prefix}/") for name in names}
+        if expected != actual:
+            errors.append(f"{archive_path.name}: unexpected or missing members {sorted(expected ^ actual)}")
         relative_members: set[PurePosixPath] = set()
         for member in members:
             member_path = PurePosixPath(member.name)
@@ -109,7 +121,7 @@ def check_archive(
                 errors.append(
                     f"{archive_path.name}: archive contains a link: {member.name}"
                 )
-            elif not member.isfile() and not member.isdir():
+            elif not member.isfile():
                 errors.append(
                     f"{archive_path.name}: unsupported archive member: {member.name}"
                 )
@@ -128,7 +140,7 @@ def check_archive(
                     if str(relative) not in {"Cargo.toml", "Cargo.lock", ".cargo_vcs_info.json"}:
                         original = "Cargo.toml" if str(relative) == "Cargo.toml.orig" else relative
                         source = f"crates/{package_name}/{original}"
-                        if source not in tracked and original == PurePosixPath("README.md"):
+                        if inherited and original == PurePosixPath("README.md"):
                             source = "README.md"  # workspace inheritance
                         if source not in tracked or (ROOT / source).read_bytes() != data:
                             errors.append(f"{archive_path.name}: unexpected or stale {relative}")
@@ -212,12 +224,11 @@ def check_archive(
 
 
 def main() -> int:
-    global PACKAGE_DIRECTORY
     if len(sys.argv) > 2:
         print("usage: check-package-contents.py [PACKAGE_DIRECTORY]", file=sys.stderr)
         return 2
-    if len(sys.argv) == 2:
-        PACKAGE_DIRECTORY = Path(sys.argv[1]).resolve()
+    directory = (Path(sys.argv[1]).resolve() if len(sys.argv) == 2
+                 else release.target_directory() / "package")
     errors: list[str] = []
     commit = release.revision()
     tracked = set(release.answer(["git", "ls-files", "-z"], cwd=ROOT).split("\0"))
@@ -235,10 +246,10 @@ def main() -> int:
 
     version = package_version()
     expected_archives = {
-        PACKAGE_DIRECTORY / f"{package_name}-{version}.crate"
+        directory / f"{package_name}-{version}.crate"
         for package_name in policy_names
     }
-    actual_archives = set(PACKAGE_DIRECTORY.glob("*.crate"))
+    actual_archives = set(directory.glob("*.crate"))
     unexpected_archives = actual_archives - expected_archives
     if unexpected_archives:
         errors.append(
@@ -247,7 +258,7 @@ def main() -> int:
         )
 
     for package_name, package_policy in sorted(PACKAGE_POLICY.items()):
-        errors.extend(check_archive(package_name, version, package_policy, commit, tracked))
+        errors.extend(check_archive(package_name, version, package_policy, commit, tracked, directory))
 
     if errors:
         print("package-content check failed:", file=sys.stderr)

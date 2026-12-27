@@ -186,22 +186,24 @@ class CrateTests(unittest.TestCase):
         files["Cargo.toml"] = b'[package]\nname="emuella-jpip"\nversion="1"\nlicense="Apache-2.0"'
         vcs = {"git": {"sha1": "abc"}, "path_in_vcs": f"crates/{crate}"}
         files[".cargo_vcs_info.json"] = json.dumps(vcs).encode()
+        files["Cargo.lock"] = b"version = 4"
         tracked = {f"crates/{crate}/{name}" for name in files}
-        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(
-            cargo, "PACKAGE_DIRECTORY", Path(temporary)
-        ):
+        with tempfile.TemporaryDirectory() as temporary:
             def check(commit="abc", **changes):
                 with tarfile.open(Path(temporary) / f"{crate}-1.crate", "w:gz") as output:
                     for name, data in (files | changes).items():
                         member = tarfile.TarInfo(f"{crate}-1/{name}")
                         member.size = len(data)
                         output.addfile(member, io.BytesIO(data))
-                return cargo.check_archive(crate, "1", cargo.PACKAGE_POLICY[crate], commit, tracked)
+                return cargo.check_archive(crate, "1", cargo.PACKAGE_POLICY[crate], commit,
+                                           tracked, Path(temporary))
 
             self.assertEqual(check(), [])
             self.assertIn("stale, dirty or misplaced", " ".join(check("def")))
             for name in ("README.md", "extra.md"):
                 self.assertIn("unexpected or stale", " ".join(check(**{name: b"unrelated"})))
+            del files["Cargo.toml.orig"]
+            self.assertIn("missing members", " ".join(check()))
 
 
 class PythonTests(unittest.TestCase):
@@ -323,7 +325,6 @@ class DescriptionTests(unittest.TestCase):
             self.assertRaisesRegex(release.ReleaseError, "differently"),
         ):
             c_library.flags(self.folder, environment)
-
 
     def test_wrong_library_and_accidental_dynamic_linkage_fail(self) -> None:
         with mock.patch.object(release, "answer", return_value="loaded=wrong-library"):
