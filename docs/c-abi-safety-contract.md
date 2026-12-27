@@ -1058,7 +1058,11 @@ the in-memory facade on project-authored general Part 1 and HTJ2K codestreams.
 Both native languages compare all ten counters with the positioned facade
 on the same requests. Tests cover request validation before source reads,
 fail-closed creation on damaged input, output-sample limits and panic
-containment. Rust tests also run concurrent requests on one general decoder.
+containment. Rust, C11 and C++17 tests run concurrent requests on one
+general decoder. Both native consumers require overlapping source callbacks,
+check two different crops and request work counters for one of them. Their
+build fails if `NDEBUG` disables assertions.
+
 For the container decoder, Rust and
 native tests compare rendered and component-mode descriptors, colour models and
 padded plane copies, or the refusal status and feature, with the in-memory
@@ -1067,9 +1071,13 @@ Resolution box, RGB, palette with component mapping, reordered channel
 definitions with opacity and premultiplied opacity, HTJ2K and code points in
 JPH, a malformed restricted ICC profile and off-grid sYCC crops at full and
 reduced resolution. Both crops must decode with the facade's exact samples.
-The tests also cover the single whole-file read, the file-size ceiling, request validation, fail-closed creation on damaged and
-truncated files and raw codestreams, panic containment and, in Rust,
-concurrent requests on one container decoder.
+The tests also cover the single whole-file read, the file-size ceiling,
+request validation, fail-closed creation on damaged and truncated files and
+raw codestreams, panic containment and concurrent requests on one container
+decoder. Both native consumers start two callers together for the sYCC crops
+on each of the in-memory and positioned decoders. The starting barrier makes
+no assumption about which thread the scheduler will run first.
+
 For encoding, Rust tests give every parameter that the C ABI has to it and to
 the facade and require equal bytes, or the same refusal, for raw codestreams,
 files and wrapped codestreams. They cover malformed prefixes, reserved fields,
@@ -1127,14 +1135,44 @@ threads.
 Compile-fail Rust consumer tests independently require unsafe calls for each
 pointer-dependent export, with safe version queries as positive controls. The
 reversible-MCT regional regression also checks exact one-plane output through
-the existing request, image-descriptor and copy calls. The
-sanitiser runs and the fuzzing of operation sequences below are made by
-[`scripts/check-c-api-sanitised.sh` and two fuzz targets](testing.md).
-The remaining major-one gates include the full Miri campaign and those runs on
-every claimed platform; until those are complete the version remains experimental
-major zero.
+the existing request, image-descriptor and copy calls.
 
-Publishing ABI major 1 requires all of the following:
+### Pointer, handle and callback checks
+
+Run `sh scripts/check-c-api-miri.sh` with the `miri` and `rust-src` components
+of nightly Rust. Set `EMUELLA_MIRI_TOOLCHAIN` to select another nightly.
+The script runs named unit tests against the production helpers. A missing
+or ignored test fails the check.
+
+- Strict provenance covers descriptor reads, scalar and handle writes,
+  borrowing and destroying handles, diagnostic copies, foreign array borrows
+  and writer callbacks. The tests pass null, misaligned and oversized
+  arguments that the helpers reject before accessing storage.
+- The source tests exercise positioned reads, including callback failure,
+  workspace reuse, rejected requests, untouched counters and images that
+  outlive general and JP2 decoders. They use Miri's default checks. The source
+  adapter stores the callback context as an exposed address and reconstructs
+  it with `with_exposed_provenance_mut`. Miri warns that this can hide pointer
+  errors. These tests cannot establish the provenance of a caller's context.
+
+Miri runs Rust callbacks using the C calling convention. The native consumers
+exercise the compiled library and the actual language boundary.
+`sh scripts/check-c-api-sanitised.sh address` instruments Rust and the native
+consumers with AddressSanitizer and adds UndefinedBehaviorSanitizer for C and
+C++. Use `thread` for ThreadSanitizer. See [testing](testing.md) for the
+toolchains and leak checks. The `c_api_read` and `c_api_write` fuzz targets
+exercise operation sequences. The reader includes work publication on
+success and preservation on failure, compatible-brand copy bounds and
+rendered channel discovery against decoded images.
+
+### Remaining requirements for major one
+
+These checks leave the ABI at experimental major zero. Review the complete
+list on every proposed platform, including toolchain coverage and the
+platform-specific shared-library version and export controls, before a
+separate major-one decision.
+
+The requirements for publishing ABI major 1 are
 
 - ordinary Rust tests for every safe conversion and state transition;
 - compile-time assertions for intended `Send`/`Sync` properties;
