@@ -236,6 +236,69 @@ fn decode(codestream: &[u8], max_layers: Option<u16>) -> Option<DecodedImage> {
     }
 }
 
+/// Always reach a standard wavelet on one tile. With the fuzzing grain of 64
+/// samples, even these small images can share both passes. Vary the width
+/// across panel boundaries and leave the last source row without padding.
+fn transform(choices: &mut Choices<'_>) {
+    let width = 16 * (2 + choices.below(7)) - 1 + choices.below(3);
+    let height = 8 + choices.below(41);
+    let origin = [(); 2].map(|()| u32::from(choices.below(8)));
+    let bits = if choices.flag() { 16 } else { 8 };
+    let row = usize::from(width) * usize::from(bits / 8);
+    let stride = row + usize::from(choices.below(8));
+    let irreversible = choices.flag();
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(1 + choices.below(4));
+    let markers = GeneralEncodeMarkers::default();
+    let threads = [2, 3, 4, 8][usize::from(choices.below(4))];
+    let extra = u64::from(choices.byte()) << (4 + choices.below(8));
+    let mut noise = choices.0.iter().copied().cycle();
+    let samples: Vec<_> = (0..stride * usize::from(height - 1) + row)
+        .map(|at| noise.next().unwrap_or(0x5a).wrapping_add(at as u8))
+        .collect();
+    let mut component = GeneralEncodeComponent::new(bits, false, &samples, stride);
+    if irreversible {
+        let step = GeneralEncodeStep::new(bits, 0).expect("a step in range");
+        component = component.with_quantization(GeneralEncodeQuantization::ScalarDerived(step));
+    }
+    let components = [component];
+    let image = GeneralEncodeImage::new(width.into(), height.into(), &components)
+        .with_origin(origin[0], origin[1]);
+    let encode = |threads, working| {
+        let control = GeneralEncodeControl::default()
+            .with_max_threads(threads)
+            .with_max_working_bytes(working)
+            .with_max_output_bytes(OUTPUT_BYTES);
+        encode_with_control(&image, &options, &markers, &control)
+    };
+    let expected = encode(1, WORKING_BYTES).expect("an admitted image");
+    assert_eq!(encode(threads, WORKING_BYTES).as_deref(), Ok(&expected[..]));
+    let tight = requirements(&image, &options, &markers)
+        .unwrap()
+        .working_bytes
+        + extra;
+    match encode(threads, tight) {
+        // Several threads may fit where one does not. A refusal must
+        // reproduce the serial failure under the very same limit.
+        Err(
+            error @ GeneralEncodeError::LimitExceeded {
+                resource: "working bytes",
+                ..
+            },
+        ) => {
+            assert_eq!(encode(1, tight), Err(error));
+        }
+        limited => assert_eq!(limited.as_deref(), Ok(&expected[..])),
+    }
+    let decoded = decode(&expected, None).expect("the whole codestream decodes");
+    let actual = &decoded.components[0].samples;
+    assert_eq!(actual.len(), row * usize::from(height));
+    if !irreversible {
+        for (got, source) in actual.chunks_exact(row).zip(samples.chunks(stride)) {
+            assert_eq!(got, &source[..row]);
+        }
+    }
+}
+
 // The general encoder over small images: the first bytes choose the image, its
 // components, their coding, the markers and the threads, and the rest are the
 // samples, repeated. An encode may refuse a choice, but not for limits that no
@@ -248,9 +311,12 @@ fn decode(codestream: &[u8], max_layers: Option<u16>) -> Option<DecodedImage> {
 // may make the image of as many codestream components or fewer; the image that
 // comes back is then one of its size, near or not. Any structure of sub-bands
 // and any kernel that it admits must come back as Part 1's do. A damaged copy
-// of the codestream must decode or fail with an error. An input that starts
-// with a high byte is a frame of digital cinema instead.
+// of the codestream must decode or fail with an error. A high first byte
+// chooses a standard transform or a digital cinema frame instead.
 fuzz_target!(|data: &[u8]| {
+    if let Some((239, rest)) = data.split_first() {
+        return transform(&mut Choices(rest));
+    }
     if let Some((240.., rest)) = data.split_first() {
         return cinema::frame(&mut Choices(rest));
     }

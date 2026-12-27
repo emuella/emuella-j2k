@@ -5,12 +5,13 @@
 //! cargo run --release -p emuella-j2k-test-support --example general_encode_allocations
 //! ```
 //!
-//! For each image it finds the least `max_working_bytes` with which an encode
-//! on one thread succeeds, and the most bytes that such an encode holds, into
+//! For each square image it finds the least `max_working_bytes` with which a
+//! serial encode succeeds, and the most bytes that such an encode holds, into
 //! output storage reserved beforehand. The first must not be less than the
 //! second. Nor may an encode on four threads hold more than any of several
 //! larger limits, which let it have two, three and then all of them. The
-//! workspace tests share the images and do the same.
+//! workspace tests share the images and do the same. Two tall tiles test the
+//! production transform grain at fixed limits, including failed attempts.
 #![allow(unsafe_code)]
 #[path = "support/allocation_meter.rs"]
 mod allocation_meter;
@@ -26,6 +27,7 @@ use emuella_j2k::{
     GeneralEncodeRegion, GeneralEncodeSplit as Split, GeneralEncodeStep, GeneralEncodeTileParts,
     J2kError, encode_general_into, encode_general_with, general_encode_requirements,
 };
+use sha2::{Digest, Sha256};
 
 /// Words of an xorshift generator, cut to samples of `bits` in `bytes` each.
 fn noise(samples: usize, bits: u8, bytes: usize) -> Vec<u8> {
@@ -588,16 +590,133 @@ fn run(part: usize, parts: usize) -> Result<u64, J2kError> {
     Ok(spare)
 }
 
-fn main() -> Result<(), J2kError> {
-    println!("least spare: {}", run(0, 1)?);
+/// Eight and four grains of 65536 samples in a single plane. Tall columns make
+/// even two 16-column panels larger than the block coder's 128 KiB allowance.
+/// Sparse impulses keep the coded data small enough to test a tight limit
+/// without searching for it over repeated large encodes.
+fn transform_limits() -> Result<(), J2kError> {
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(2);
+    let plain = GeneralEncodeMarkers::default();
+    let rated = plain.with_quality_layers(GeneralEncodeLayers::Bytes(&[192, 512]));
+    let reversible = GeneralEncodeQuantization::Reversible;
+    let step = GeneralEncodeStep::new(8, 0).expect("the step is in range");
+    let derived = GeneralEncodeQuantization::ScalarDerived(step);
+    let height = 4097;
+    // Full serial codestreams from a1d6ca6993b8c81100dee5b0d72356776cbc7802.
+    for (width, quantization, markers, plane, lines, reference) in [
+        (
+            129,
+            reversible,
+            plain,
+            4,
+            12,
+            "e9401cea5a0345dfa4a24d0a59db1c23c2e1e9f04234988185a50af8b24f7cfd",
+        ),
+        (
+            65,
+            derived,
+            rated,
+            12,
+            16,
+            "a71dd38b42adb5a90792843f02985e4fbee781892eee57d7411e0eb392a378cf",
+        ),
+    ] {
+        let stride = width + 3;
+        let mut components =
+            [GeneralEncodeComponent::new(8, false, &[], stride).with_quantization(quantization)];
+        let image =
+            GeneralEncodeImage::new(width as u32, height as u32, &components).with_origin(1, 3);
+        // Before samples exist, count the serial planes, lines and block coder
+        // alone. The retained tile search has its own additional requirements.
+        assert_eq!(
+            general_encode_requirements(&image, &options, &plain)?.working_bytes,
+            (width * height * plane + height * lines + (128 << 10)) as u64
+        );
+        let required = general_encode_requirements(&image, &options, &markers)?.working_bytes;
+        let mut samples = vec![128; (height - 1) * stride + width];
+        for (x, y) in [(0, 0), (15, 1), (16, 2048), (width - 1, height - 1)] {
+            samples[y * stride + x] = 255;
+        }
+        components[0].samples = &samples;
+        let image =
+            GeneralEncodeImage::new(width as u32, height as u32, &components).with_origin(1, 3);
+        let tight = required + (64 << 10);
+        let roomy = required + (4 << 20);
+        let serial = GeneralEncodeControl::default()
+            .with_max_threads(1)
+            .with_max_working_bytes(tight);
+        let expected = encode_general_with(&image, &options, &markers, &serial)?;
+        let digest: String = Sha256::digest(&expected)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(digest, reference);
+        let length = expected.len() as u64;
+        let prefix = b"kept";
+        let mut output = Vec::with_capacity(prefix.len() + expected.len());
+        output.extend_from_slice(prefix);
+        let capacity = output.capacity();
+        let mut encode = |working, limit| {
+            output.truncate(prefix.len());
+            let control = GeneralEncodeControl::default()
+                .with_max_threads(8)
+                .with_max_working_bytes(working)
+                .with_max_output_bytes(limit);
+            let baseline = allocation_meter::reset();
+            let result = encode_general_into(&image, &mut output, &options, &markers, &control);
+            let held = allocation_meter::peak_since(baseline) as u64;
+            eprintln!(
+                "{width}x{height} required={required} limit={working} held={held} \
+                 output_limit={limit} output_capacity={capacity}"
+            );
+            assert!(held <= working, "held {held} bytes of {working}");
+            assert_eq!(output.capacity(), capacity);
+            if result.is_ok() {
+                assert_eq!(output.split_at(prefix.len()), (&prefix[..], &expected[..]));
+            } else {
+                assert_eq!(output, prefix);
+            }
+            result
+        };
+        assert_eq!(
+            encode(required - 1, length),
+            Err(J2kError::LimitExceeded {
+                limit: "max_working_bytes",
+                requested: required,
+                maximum: required - 1,
+            })
+        );
+        let short = encode(roomy, length - 1);
+        assert!(
+            matches!(short, Err(J2kError::LimitExceeded { limit: "max_output_bytes", requested, maximum })
+                if requested > maximum && maximum == length - 1),
+            "{short:?}"
+        );
+        // Recover in the same output storage with room for no extra panels,
+        // then some, then all. The meter includes any serial retry.
+        for working in [tight, required + (2 << 20), roomy] {
+            encode(working, length)?;
+        }
+    }
     Ok(())
 }
 
-/// The meter is one for the process. The tests have an equal share of the cases
-/// each, and take turns where they share a process.
+fn main() -> Result<(), J2kError> {
+    println!("least spare: {}", run(0, 1)?);
+    transform_limits()
+}
+
+/// The meter is one for the process. Split the square images across tests
+/// and take turns where tests share a process.
 #[cfg(test)]
 mod an_encode_holds_no_more_than_it_counts {
     static METER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn transform_limits() {
+        let _turn = METER.lock().unwrap();
+        super::transform_limits().expect("the serial budget must suffice");
+    }
 
     macro_rules! shares {
         ($($name:ident: $share:literal,)*) => {
