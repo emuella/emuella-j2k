@@ -11,7 +11,9 @@ import subprocess
 def rust_notices():
     """Expose the exact licence file to maturin only while building wheel metadata or bytes."""
     compiler = os.environ.get("RUSTC", "rustc")
-    sysroot = subprocess.check_output([compiler, "--print", "sysroot"], text=True).strip()
+    sysroot = subprocess.check_output(
+        [compiler, "--print", "sysroot"], cwd=Path(__file__).parent, text=True
+    ).strip()
     source = Path(sysroot) / "share/doc/rust/COPYRIGHT-library.html"
     data = source.read_bytes()
     if not data:

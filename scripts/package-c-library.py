@@ -81,7 +81,9 @@ def expand(path: Path) -> dict[str, list[str]]:
 def same_flags(first: list[str], second: list[str]) -> bool:
     """Whether two lists of options are the same but for how a path is written."""
     def normal(flag: str) -> str:
-        return flag[:2] + os.path.normpath(flag[2:]) if flag[:2] in ("-I", "-L") else flag
+        if flag[:2] in ("-I", "-L"):
+            return flag[:2] + os.path.normcase(os.path.normpath(flag[2:]))
+        return flag
     return [normal(flag) for flag in first] == [normal(flag) for flag in second]
 
 
@@ -102,9 +104,10 @@ def flags(folder: Path, environment: dict[str, str]) -> dict[str, list[str]]:
 
     theirs = {"Cflags": ask("--cflags"), "Libs": ask("--libs")}
     static = ask("--static", "--libs")
+    library = "-lemuella_j2k_capi.dll" if release.WINDOWS else "-lemuella_j2k_capi"
     if not (
         same_flags([f"-I{folder / 'include'}"], theirs["Cflags"])
-        and same_flags([f"-L{folder / 'lib'}", "-lemuella_j2k_capi" + (".dll" if release.WINDOWS else "")], theirs["Libs"])
+        and same_flags([f"-L{folder / 'lib'}", library], theirs["Libs"])
         and same_flags(ours["Cflags"], theirs["Cflags"])
         and same_flags(ours["Libs"], theirs["Libs"])
         and same_flags(ours["Libs"] + ours["Libs.private"], static)

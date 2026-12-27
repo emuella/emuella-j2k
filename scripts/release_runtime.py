@@ -19,7 +19,7 @@ def dumpbin(binary: Path, operation: str) -> str:
     return release.answer([tool, "-nologo", operation, binary], env=env)
 
 
-def inspect(binary: Path, evidence: Path, label: str) -> None:
+def inspect(binary: Path, evidence: Path, label: str) -> dict:
     """Record PE imports or ELF DT_NEEDED and symbol version requirements."""
     data = {"file": binary.name, "sha256": release.sha256_bytes(binary.read_bytes())}
     if release.WINDOWS:
@@ -43,3 +43,4 @@ def inspect(binary: Path, evidence: Path, label: str) -> None:
     data["libraries"] = libraries
     print("Runtime", data)
     (evidence / f"{label}-runtime.json").write_text(json.dumps(data, indent=2) + "\n", "utf-8")
+    return data

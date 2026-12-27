@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import tomllib
@@ -52,7 +53,8 @@ if not result.wasSuccessful() or result.testsRun == len(result.skipped):
     raise SystemExit("no successful binding tests")
 print(json.dumps(dict(python=sys.version.split()[0], numpy=numpy.__version__,
                       version=package.version, extension=sys.argv[2], sha256=sys.argv[3],
-                      tests=result.testsRun, skipped=len(result.skipped))))
+                      tests=result.testsRun, skipped=len(result.skipped),
+                      skip_reasons=sorted({reason for _, reason in result.skipped}))))
 """
 
 
@@ -79,7 +81,30 @@ def install(base: str, wheel: Path, place: Path, environment: dict[str, str]) ->
     return python
 
 
-def use(wheel: Path, bases: list[str], place: Path, evidence: Path, label: str) -> None:
+def packaged_cli(place: Path) -> Path | None:
+    """Use the just-tested CLI for the binding's loopback JPIP cross-checks."""
+    if "EMUELLA_RELEASE_CLI" not in os.environ:
+        return None
+    evidence = Path(os.environ["EMUELLA_RELEASE_CLI"]).resolve()
+    folder = release.folder_name("emuella-j2k")
+    archive = evidence / "dist" / f"{folder}{release.SUFFIX}"
+    program = "emuella-j2k.exe" if release.WINDOWS else "emuella-j2k"
+    digest = release.sha256_bytes(archive.read_bytes())
+    expected = f"{digest}  dist/{archive.name}"
+    if (evidence / "SHA256SUMS").read_text("utf-8").strip() != expected:
+        raise release.ReleaseError("CLI archive digest differs from its package evidence")
+    members = [data for name, data, _ in release.members_of(archive)
+               if name == f"{folder}/{program}"]
+    if members != [(release.target_directory() / "release" / program).read_bytes()]:
+        raise release.ReleaseError("CLI archive differs from the selected build")
+    installed = place / program
+    installed.write_bytes(members[0])
+    installed.chmod(0o755)
+    return installed
+
+
+def use(wheel: Path, bases: list[str], place: Path, evidence: Path, label: str,
+        cli: Path | None) -> None:
     """Bind each installation to the same archive and native library bytes."""
     digest = release.sha256_bytes(wheel.read_bytes())
     with zipfile.ZipFile(wheel) as archive:
@@ -88,18 +113,26 @@ def use(wheel: Path, bases: list[str], place: Path, evidence: Path, label: str) 
         inspected = place / label / Path(MEMBER).name
         inspected.parent.mkdir()
         inspected.write_bytes(archive.read(MEMBER))
-    release_runtime.inspect(inspected, evidence, label)
+    runtime = release_runtime.inspect(inspected, evidence, label)
+    if linux := re.search(r"-manylinux_2_(\d+)_", wheel.name):
+        if tuple(map(int, runtime["glibc"][-1].split("."))) > (2, int(linux[1])):
+            raise release.ReleaseError("glibc requirements exceed the declared platform tag")
     identities = []
     environment = release.clean_environment()
     for number, base in enumerate(bases):
         python = install(base, wheel, place / f"{label} {number}", environment)
         if release.sha256_bytes(wheel.read_bytes()) != digest:
             raise release.ReleaseError("the wheel changed during installation")
+        running = environment | {"EMUELLA_PYTHON_FIXTURES": str(place / "fixtures")}
+        if cli:
+            running["EMUELLA_PYTHON_PROGRAM"] = str(cli)
         result = json.loads(release.answer(
             [python, "-I", "-B", "-c", IDENTITY, module, MEMBER, extension],
-            cwd=place, env=environment | {"EMUELLA_PYTHON_FIXTURES": str(place / "fixtures")},
+            cwd=place, env=running,
         ))
         result["wheel_sha256"] = digest
+        if cli:
+            result["cli_sha256"] = release.sha256_bytes(cli.read_bytes())
         identities.append(result)
         print(label, result)
     if label == "wheel" and os.environ.get("GITHUB_ACTIONS") == "true":
@@ -152,11 +185,12 @@ def make(chosen: Path | None, pythons: list[str]) -> None:
                      "--example", "python_binding_fixtures", "--", place / "fixtures"],
                     cwd=release.ROOT)
         shutil.copytree(CRATE / "tests", place / "tests")
-        use(one(distributions, "*.whl"), pythons or [sys.executable], place, evidence, "wheel")
+        cli = packaged_cli(place)
+        use(one(distributions, "*.whl"), pythons or [sys.executable], place, evidence, "wheel", cli)
         binary = rebuild(one(distributions, "*.tar.gz"), place, rebuilt)
         release.run([*inspection, "--rebuilt-wheel-dir", rebuilt,
                      "--rebuilt-wheel-binary", binary])
-        use(one(rebuilt, "*.whl"), [sys.executable], place, evidence, "rebuilt-wheel")
+        use(one(rebuilt, "*.whl"), [sys.executable], place, evidence, "rebuilt-wheel", cli)
     print(f"Python: {one(distributions, '*.whl').name} and independent rebuild passed")
 
 

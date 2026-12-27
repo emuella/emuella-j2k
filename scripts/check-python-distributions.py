@@ -191,42 +191,20 @@ def check_wheel(
                 errors.append(f"{label}: unexpected or missing members {sorted(set(names) ^ expected_members)}")
                 return
             check_record(archive, errors, label)
-            compiled_extensions = [
-                info
-                for info in infos
-                if not info.is_dir()
-                and PurePosixPath(info.filename).suffix.lower()
-                in COMPILED_EXTENSION_SUFFIXES
-            ]
+            if not expected_binary_path.is_file():
+                errors.append(f"{label}: missing build output {expected_binary_path}")
+                return
+            binary_hash = sha256(expected_binary_path)
             binary_exceptions = {
+                expected_binary_member: binary_hash,
                 PurePosixPath(INFO, "licenses", release.RUST_NOTICES):
-                    sha256_bytes(legal_sources[release.RUST_NOTICES])
+                    sha256_bytes(legal_sources[release.RUST_NOTICES]),
             }
-            compiled_paths = {
-                PurePosixPath(info.filename) for info in compiled_extensions
-            }
-            if compiled_paths != {expected_binary_member}:
-                errors.append(
-                    f"{label}: compiled extension members "
-                    f"{sorted(str(path) for path in compiled_paths)!r} do not match "
-                    f"the reviewed path {str(expected_binary_member)!r}"
-                )
-            else:
-                compiled_path = expected_binary_member
-                if not expected_binary_path.is_file():
-                    errors.append(
-                        f"{label}: expected build output is missing: "
-                        f"{expected_binary_path}"
-                    )
-                else:
-                    expected_binary_hash = sha256(expected_binary_path)
-                    binary_exceptions[compiled_path] = expected_binary_hash
-                    write_evidence(
-                        evidence_dir / f"{label}-binary-SHA256SUMS",
-                        f"{expected_binary_hash}  build/{expected_binary_path.name}\n"
-                        f"{sha256_bytes(archive.read(compiled_extensions[0]))}  "
-                        f"archive/{compiled_path}\n",
-                    )
+            write_evidence(
+                evidence_dir / f"{label}-binary-SHA256SUMS",
+                f"{binary_hash}  build/{expected_binary_path.name}\n"
+                f"{sha256_bytes(archive.read(str(expected_binary_member)))}  archive/{expected_binary_member}\n",
+            )
             for info in infos:
                 if not safe_archive_path(info.filename):
                     errors.append(f"{label}: unsafe archive path {info.filename!r}")
@@ -236,7 +214,7 @@ def check_wheel(
                     errors.append(f"{label}: archive contains a link: {info.filename}")
                     continue
                 file_type = stat.S_IFMT(mode)
-                if file_type not in {0, stat.S_IFDIR, stat.S_IFREG}:
+                if file_type not in {0, stat.S_IFREG}:
                     errors.append(
                         f"{label}: archive contains unsupported member: {info.filename}"
                     )
@@ -253,22 +231,12 @@ def check_wheel(
                     )
                 )
 
-            metadata_names = [
-                name for name in names if name.endswith(".dist-info/METADATA")
-            ]
-            if len(metadata_names) != 1:
-                errors.append(
-                    f"{label}: expected one .dist-info/METADATA, "
-                    f"found {len(metadata_names)}"
-                )
-                return
-            metadata_name = metadata_names[0]
-            metadata = archive.read(metadata_name)
+            metadata = archive.read(f"{INFO}/METADATA")
             write_evidence(evidence_dir / f"{label}-METADATA.txt", metadata)
             check_metadata(metadata, label, set(legal_sources), errors)
 
             # The stable ABI of the oldest supported version serves the later ones.
-            wheel_name = (PurePosixPath(metadata_name).parent / "WHEEL").as_posix()
+            wheel_name = f"{INFO}/WHEEL"
             tags = BytesParser(policy=policy.default).parsebytes(archive.read(wheel_name)).get_all(
                 "Tag", []
             )
@@ -277,21 +245,7 @@ def check_wheel(
                     or wheel_path.name != f"{DIST}-{tags[0]}.whl"):
                 errors.append(f"{label}: unexpected platform, ABI or filename for tags {tags!r}")
 
-            license_root = PurePosixPath(metadata_name).parent / "licenses"
-            expected_members = {
-                (license_root / name).as_posix() for name in legal_sources
-            }
-            actual_members = {
-                name
-                for name in names
-                if PurePosixPath(name).is_relative_to(license_root)
-                and PurePosixPath(name) != license_root
-            }
-            if actual_members != expected_members:
-                errors.append(
-                    f"{label}: legal members {sorted(actual_members)!r} do not match "
-                    f"{sorted(expected_members)!r}"
-                )
+            license_root = PurePosixPath(INFO, "licenses")
             notices = {
                 name: archive.read(name)
                 for name in names
@@ -300,9 +254,9 @@ def check_wheel(
             errors.extend(f"{label}: {error}" for error in notice_errors(notices, names))
             for name, expected_content in legal_sources.items():
                 member = (license_root / name).as_posix()
-                if member in names and archive.read(member) != expected_content:
+                if archive.read(member) != expected_content:
                     errors.append(f"{label}: legal file content differs: {name}")
-    except (OSError, zipfile.BadZipFile) as error:
+    except (OSError, ValueError, csv.Error, zipfile.BadZipFile) as error:
         errors.append(f"{label}: cannot inspect {wheel_path}: {error}")
 
 
@@ -356,19 +310,6 @@ def check_sdist(
             write_evidence(evidence_dir / "sdist-members.txt", member_manifest(names))
             if len(names) != len(set(names)):
                 errors.append("sdist: archive contains duplicate member names")
-            for member in members:
-                if not safe_archive_path(member.name):
-                    errors.append(f"sdist: unsafe archive path {member.name!r}")
-                if member.issym() or member.islnk():
-                    errors.append(f"sdist: archive contains a link: {member.name}")
-
-            notices = {
-                member.name: archive.extractfile(member).read()
-                for member in members
-                if member.isfile() and PurePosixPath(member.name).name == "NOTICE"
-            }
-            errors.extend(f"sdist: {error}" for error in notice_errors(notices, names))
-
             roots = {PurePosixPath(name).parts[0] for name in names if name}
             if roots != {DIST} or sdist_path.name != f"{DIST}.tar.gz":
                 errors.append(
@@ -381,76 +322,32 @@ def check_sdist(
             if set(names) != expected:
                 errors.append(f"sdist: unexpected or missing members {sorted(expected ^ set(names))}")
                 return
+            notices = {}
             for member in members:
-                if not safe_archive_path(member.name):
+                if not safe_archive_path(member.name) or not member.isfile():
+                    errors.append(f"sdist: expected a regular source file: {member.name}")
                     continue
-                if member.issym() or member.islnk():
-                    continue
-                if not member.isfile() and not member.isdir():
-                    errors.append(f"sdist: unsupported archive member: {member.name}")
-                    continue
-                if not member.isfile():
-                    continue
-                member_path = PurePosixPath(member.name)
-                try:
-                    relative = member_path.relative_to(root)
-                except ValueError:
-                    errors.append(f"sdist: member escapes archive root: {member.name}")
-                    continue
+                relative = PurePosixPath(member.name).relative_to(root)
                 extracted = archive.extractfile(member)
                 if extracted is None:
                     errors.append(f"sdist: cannot read archive member: {member.name}")
                     continue
                 data = extracted.read()
-                if relative.as_posix() in inputs:
-                    original = inputs[relative.as_posix()]
-                    actual = tomllib.loads(data.decode("utf-8")) if isinstance(original, dict) else data
-                    if actual != original:
-                        errors.append(f"sdist: stale or changed input {relative}")
                 errors.extend(
                     f"sdist: {error}" for error in content_policy_errors(relative, data)
                 )
-            metadata_name = (root / "PKG-INFO").as_posix()
-            if metadata_name not in names:
-                errors.append("sdist: PKG-INFO is missing from the archive root")
-                return
-            extracted_metadata = archive.extractfile(metadata_name)
-            if extracted_metadata is None:
-                errors.append("sdist: PKG-INFO is not a regular file")
-                return
-            metadata = extracted_metadata.read()
-            write_evidence(evidence_dir / "sdist-PKG-INFO.txt", metadata)
-            check_metadata(metadata, label, set(legal_sources), errors)
-
-            expected_members = {(root / name).as_posix() for name in legal_sources}
-            actual_members = {
-                name
-                for name in names
-                if (
-                    PurePosixPath(name).parent == root
-                    and PurePosixPath(name).name in set(EXPECTED_TOP_LEVEL_LEGAL_FILES)
-                )
-                or (
-                    len(PurePosixPath(name).parts) > 1
-                    and PurePosixPath(name).parts[0] == root.name
-                    and PurePosixPath(name).parts[1] == "THIRD_PARTY_LICENSES"
-                )
-            }
-            if actual_members != expected_members:
-                errors.append(
-                    f"sdist: legal members {sorted(actual_members)!r} do not match "
-                    f"{sorted(expected_members)!r}"
-                )
-            for name, expected_content in legal_sources.items():
-                member_name = (root / name).as_posix()
-                if member_name not in names:
+                if relative.name == "NOTICE":
+                    notices[member.name] = data
+                if relative == PurePosixPath("PKG-INFO"):
+                    write_evidence(evidence_dir / "sdist-PKG-INFO.txt", data)
+                    check_metadata(data, label, set(legal_sources), errors)
                     continue
-                extracted = archive.extractfile(member_name)
-                if extracted is None:
-                    errors.append(f"sdist: legal member is not a regular file: {name}")
-                elif extracted.read() != expected_content:
-                    errors.append(f"sdist: legal file content differs: {name}")
-    except (OSError, tarfile.TarError) as error:
+                original = inputs[relative.as_posix()]
+                actual = tomllib.loads(data.decode("utf-8")) if isinstance(original, dict) else data
+                if actual != original:
+                    errors.append(f"sdist: stale or changed input {relative}")
+            errors.extend(f"sdist: {error}" for error in notice_errors(notices, names))
+    except (OSError, ValueError, tarfile.TarError) as error:
         errors.append(f"sdist: cannot inspect {sdist_path}: {error}")
 
 

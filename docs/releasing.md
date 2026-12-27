@@ -6,50 +6,75 @@ affected interfaces, version decisions and migration examples in the release
 notes. The [first-release proposal](application-api.md#proposed-first-release-policy)
 still needs a decision before publication.
 
-A release candidate must be built from one reviewed commit. Before publishing:
+Use one reviewed commit and a clean checkout. Only consider binaries built
+on the public hosted runners for distribution. Local builds can embed private
+paths in machine code and SBOMs. Review the unpacked files, including binaries
+and generated metadata, for private paths and unintended payloads. Never
+upload locally built packages from a private checkout.
+
+Complete these checks before seeking approval.
 
 1. Run `sh scripts/check.sh` from the clean candidate checkout and retain its
    reported commit/tree identities. The [canonical gate](../CONTRIBUTING.md#canonical-verification)
    verifies a disposable committed-source export. The public-tree audit accepts only reviewed UTF-8
    source/text formats and named legal files; it rejects unknown suffixes,
    binary content, links, and non-regular files by default.
-2. Confirm package versions, included-file lists, licences, notices, and
-   third-party provenance.
-3. Run `cargo package --workspace --locked`, then run
+2. Confirm package versions, files, licences and notices. Run
+   `python3 scripts/generate-binary-dependency-notices.py --check` against the
+   locked dependency graph. Keep the [source provenance](../THIRD_PARTY.md)
+   and the approved set of OpenJPH-derived modules unchanged.
+3. Install the pinned Rust 1.99.0 and the minimum 1.97.1 toolchains. Populate
+   Cargo's download cache with `cargo fetch --locked`. Run
+   `cargo package --workspace --locked`, then run
    `python3 scripts/check-package-contents.py`. The checker applies the same
    fail-closed content policy to every regular member of every completed
-   `.crate` archive. Do not add `--no-verify`: Cargo's default verification
+   `.crate` archive. It checks the source revision and member paths, compares
+   original files with the checkout and checks the normalised manifest.
+   All 16 archives are checked, including the unpublished test helper.
+   Do not add `--no-verify`: Cargo's default verification
    extracts and builds the generated package, checking that it can be built
    from the packaged source rather than the workspace checkout.
    Use a new checkout, at a path where no other commit was packaged. Cargo keeps
    its unpacked copies of our crates by path and version, and would build the
-   later commit with the crates of the earlier one.
+   later commit with the crates of the earlier one. Use a fresh target too.
 4. Exercise the packaged libraries in a clean temporary consumer with
    `python3 scripts/use-crates.py`. It unpacks the archives of step 3, and builds
    and runs programs that depend on them, outside the repository and without the
-   network. One is the program of [Getting started](getting-started.md).
+   network. It first checks the chosen archives, omits the test helper from
+   the consumer registry and supplies the locked external crates from the
+   cache. Both compilers run [Getting started](getting-started.md) with
+   defaults. They also run the HT and JPIP consumer with defaults, without
+   defaults, and with parallel, SIMD and HTTP together. Without defaults
+   the query still parses and HT encoding must report the documented
+   [feature limitation](rust-api.md#features-layers-and-local-api-reference).
 5. Build, inspect and use the [binary packages](#binary-packages) on Linux and on
    Windows.
-6. Preserve artifact hashes, member manifests, binary-member hashes, and
-   metadata evidence, then obtain explicit publication authority.
+6. Preserve the exact source and tree, workflow run, runner, compiler,
+   lockfiles, feature selections, artefact hashes, member inventories,
+   binary hashes, metadata and consumer results before the uploads expire.
+   A new build needs new verification, including another dry run on the
+   selected revision. Obtain explicit publication authority separately.
 
-The `emuella-j2k release dry run` workflow does steps 3 to 5 for the revision that
-someone starts it on. It has read access alone and no secret, and it publishes
+The `emuella-j2k release dry run` workflow runs steps 3 to 5 with read
+access on the selected revision. Verify its actual commit. It publishes
 nothing. Its packages stay with the run for seven days.
 
 ## Binary packages
 
 | Script | Makes | Uses it to |
 | --- | --- | --- |
-| `python3 scripts/package-cli.py` | An archive of `emuella-j2k` | Encode, describe and decode pictures |
+| `python3 scripts/package-cli.py` | An archive of `emuella-j2k` | Exercise PNM and PNG round trips, JSON, damaged input, overwrite refusal and forced replacement |
 | `python3 scripts/package-c-library.py` | An archive of the C library | Compile and run the C and C++ consumers |
-| `python3 scripts/package-python.py` | A wheel, and the source distribution | Run the binding's tests, and build the source distribution again |
+| `python3 scripts/package-python.py` | A wheel, and the source distribution | Run binding tests from the wheel and an independent source rebuild |
 
 Each builds for the system that it runs on, Linux or Windows. Each leaves the
 package and its evidence in `target/release-evidence`, or in the directory that it
 is given, and uses the package in a temporary directory outside the repository, in
 an environment without the variables of Cargo, Python and `pkg-config`. The last
-needs maturin beside the Python that runs it.
+needs maturin 1.14.1 beside the Python that runs it. Install the Rust
+toolchain with `share/doc/rust/COPYRIGHT-library.html`. Linux needs
+`readelf` and `nm`, Windows needs the x64 Visual Studio tools. Use
+Python 3.11 or later to run the scripts.
 
 There is one wheel for each system, for the
 [stable ABI](python-binding.md#versions-of-python). The last script installs and
@@ -60,17 +85,31 @@ directory for the evidence. The dry run names 3.10, 3.11, 3.12, 3.13 and 3.14:
 python3 scripts/package-python.py EVIDENCE_DIRECTORY python3.10 python3.14
 ```
 
-The scripts themselves need Python 3.11 or later, although the wheel serves 3.10.
+Each installation uses the same wheel digest and the [pinned NumPy floor](python-binding.md#numpy)
+for that interpreter. The installed module and native extension must resolve
+inside the fresh environment and match their archive hashes before running
+the binding tests. The dry run sets `EMUELLA_RELEASE_CLI` to
+`target/release-evidence/cli` to include the packaged command in loopback
+JPIP tests. Without it, those tests are skipped. The results and skip reasons
+are in `installed-wheel.txt` and `installed-rebuilt-wheel.txt`.
+
+For the rebuild, the script gives pip the finished source archive in a new
+virtual environment with its own maturin installation and empty Cargo target.
+The source distribution includes its PEP 517 backend. It adds the compiler's
+Rust notices to wheel metadata and contents at build time. Use
+`python -m pip wheel --no-deps PATH_TO_SOURCE_ARCHIVE` to exercise that
+backend. The dry run installs and tests this second wheel on CPython 3.13.
+Treat it as rebuild evidence only.
 
 The inspectors permit only the declared members, and a compiled one only when its
 bytes have the SHA-256 of what the build left. Every file that a `NOTICE` names has
 to be in the same package, at the path that it gives.
 
-The archives are `.tar.gz` files on Linux and `.zip` files on Windows. Every one
+The CLI and C archives use `.tar.gz` on Linux and `.zip` on Windows. Each
 has the licences, the notices and the inventory of the crates that are compiled in.
 `RUST-LIBRARY-NOTICES.html` is the toolchain's own file of notices for the Rust
-standard library. The wheel does not have that file yet, which has to be settled
-before one is published.
+standard library. Both wheels must include an exact copy in their
+`.dist-info/licenses` directory and name it in `METADATA` and `RECORD`.
 
 The archive of the C library also has:
 
@@ -81,16 +120,29 @@ The archive of the C library also has:
 - `lib/pkgconfig/emuella-j2k-capi.pc`, which describes them wherever the archive is
   unpacked
 
-On Linux, the consumers take their options from `pkg-config`, which has to be
-installed. On Windows, the script reads the file itself. Its reader has to agree
-with `pkg-config` on Linux.
+The C check relocates the unpacked library and uses real `pkg-config` or
+`pkgconf` on both systems. Set `PKG_CONFIG` to the executable if needed.
+On Windows the workflow uses the native executable in the hash-pinned
+[Windows wheel](../scripts/pkgconf-windows.txt). Its flags are translated
+for MSVC. On both systems select the static library explicitly and add the
+private flags from `--static --libs`. The shared import flags select the
+dynamic library by default. A deliberate unresolvable `Requires` field must
+fail even though the script's own reader accepts it.
 
-What a package needs where it is used:
+Keep commit `15123490ea87cfdb9e9b8d92535f4502cc6441d7` available in the
+checkout for the historical header and consumers. Both generations run
+C11 and C++17 layout assertions and functional checks with both linkage
+modes. Each process reports the loaded module. Shared clients must load
+the relocated file and static clients must run without a codec DLL or
+shared object. Check `exports.txt` against the current allowlist.
 
-- On Linux, a glibc at least as new as that of the system which built it. The name
-  of the wheel tells the version that it needs.
-- On Windows, the Visual C++ runtime, which the archives do not contain.
-- For the wheel, CPython 3.10 or later, and numpy.
+The `*-runtime.json` files record direct ELF dependencies and required glibc
+symbol versions or Windows DLL imports for the command, shared C library
+and both Python extensions. Compare the Linux wheel tag with the measured
+glibc requirement. Windows needs the Visual C++ runtime, which the archives
+omit. The Python extension must import `python3.dll` on Windows. These checks
+cover the tested hosts and do not establish a minimum operating system or
+test older systems.
 
 The C API's fixture tests and `generate-native-fixture` example are workspace
 development targets backed by the unpublished test-support crate. Its path-only
@@ -102,9 +154,10 @@ The public-tree manifest audit constrains cargo-deny's path wildcard exception
 to this exact dependency and unpublished member; every other local dependency
 must retain its registered member and explicit version.
 
-The CLI depends on `emuella-jpip-http`, so Cargo can package the CLI only when that
-package may be published as well. It therefore has no `publish = false`. Neither has
-been published, and that takes the same authority as for every other package.
+Both CLI and Python Cargo packages depend on `emuella-jpip-http`. Their
+registry publication needs that dependency to be available first. Its Cargo
+eligibility leaves the support and publication decisions open. The hosted
+binary builds and Python source distribution use the workspace sources.
 
 ## Cargo archive staging versus release qualification
 

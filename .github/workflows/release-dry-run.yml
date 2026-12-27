@@ -121,6 +121,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: python scripts/package-c-library.py
       - name: Package the Python binding
+        env:
+          EMUELLA_RELEASE_CLI: target/release-evidence/cli
         if: ${{ !cancelled() }}
         run: >-
           python scripts/package-python.py target/release-evidence/python
