@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import gzip
+import hashlib
 import importlib.util
 import io
 import json
@@ -15,7 +17,7 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -32,6 +34,8 @@ def load_script(name):
 
 c_library = load_script("package-c-library")
 cargo = load_script("check-package-contents")
+distributions = load_script("check-python-distributions")
+package_python = load_script("package-python")
 
 NAME = "tool-1.0-target"
 CONTENTS = release.Contents(
@@ -198,6 +202,86 @@ class CrateTests(unittest.TestCase):
             self.assertIn("stale, dirty or misplaced", " ".join(check("def")))
             for name in ("README.md", "extra.md"):
                 self.assertIn("unexpected or stale", " ".join(check(**{name: b"unrelated"})))
+
+
+class PythonTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.place = Path(temporary.name)
+
+    def test_notice_staging_never_replaces_a_file_and_cleans_up_after_failure(self):
+        backend = package_python.emuella_build
+        source = self.place / "share/doc/rust/COPYRIGHT-library.html"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"notice")
+        destination = self.place / release.RUST_NOTICES
+        with (
+            mock.patch.object(backend, "__file__", str(self.place / "backend.py")),
+            mock.patch.object(backend.subprocess, "check_output", return_value=str(self.place)),
+        ):
+            with self.assertRaisesRegex(ValueError, "build failed"), backend.rust_notices():
+                self.assertEqual(destination.read_bytes(), source.read_bytes())
+                raise ValueError("build failed")
+            self.assertFalse(destination.exists())
+            destination.write_bytes(b"existing")
+            with self.assertRaises(FileExistsError), backend.rust_notices():
+                self.fail("overwrote an existing file")
+            self.assertEqual(destination.read_bytes(), b"existing")
+
+    def test_both_wheels_require_exact_members_notices_tags_records_and_binary(self):
+        project = distributions.PROJECT["project"]
+        info = distributions.INFO
+        tag = "cp310-abi3-" + ("win_amd64" if release.WINDOWS else "manylinux_2_34_x86_64")
+        wheel = self.place / f"{distributions.DIST}-{tag}.whl"
+        binary = self.place / "extension"
+        binary.write_bytes(b"\x7fELF from this build")
+        metadata = [
+            f"Name: {project['name']}", f"Version: {project['version']}",
+            f"License-Expression: {project['license']}", f"License-File: {release.RUST_NOTICES}",
+            f"Requires-Python: {project['requires-python']}",
+            *[f"Requires-Dist: {value}" for value in project["dependencies"]],
+            *[f"Classifier: {value}" for value in project["classifiers"]],
+        ]
+        notice = f"{info}/licenses/{release.RUST_NOTICES}"
+        files = {
+            package_python.MEMBER: binary.read_bytes(),
+            "emuella_j2k/__init__.py": b"",
+            f"{info}/METADATA": "\n".join(metadata).encode(),
+            f"{info}/WHEEL": f"Tag: {tag}\n".encode(),
+            f"{info}/sboms/emuella-j2k-python.cyclonedx.json": b"{}",
+            notice: b"rust notices",
+        }
+
+        def inspect(label, changes):
+            members = files | changes
+            record = []
+            with zipfile.ZipFile(wheel, "w") as archive:
+                for name, data in members.items():
+                    if data is None:
+                        continue
+                    archive.writestr(name, data)
+                    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+                    record.append(f"{name},sha256={digest},{len(data)}\n")
+                record.append(f"{info}/RECORD,,\n")
+                archive.writestr(f"{info}/RECORD", "".join(record))
+            errors = []
+            distributions.check_wheel(wheel, binary, PurePosixPath(package_python.MEMBER),
+                                      label, self.place, {release.RUST_NOTICES: files[notice]}, errors)
+            return errors
+
+        cases = [
+            ({notice: None}, "missing members"),
+            ({notice: b"outdated"}, "legal file content differs"),
+            ({"extra.md": b"unexpected"}, "unexpected or missing"),
+            ({package_python.MEMBER: b"another build"}, package_python.MEMBER),
+            ({f"{info}/WHEEL": b"Tag: cp311-abi3-win_amd64\n"}, "unexpected platform"),
+        ]
+        for label in ("wheel", "rebuilt-wheel"):
+            self.assertEqual(inspect(label, {}), [])
+            for changes, message in cases:
+                with self.subTest(label=label, changes=changes):
+                    self.assertIn(message, " ".join(inspect(label, changes)))
 
 
 class DescriptionTests(unittest.TestCase):
