@@ -430,9 +430,34 @@ fn check_header() {
     );
 }
 
-// One test, because the allocator serves the whole process.
+// With multiple test threads, libtest can still be allocating its timeout
+// queue after the test has started. A refusal meant for the codec can then
+// abort the harness. Run each sweep with a serial harness, keeping allocation
+// counting and refusal process-wide so they still cover codec workers.
+const SERIAL: &str = "--test-threads=1";
+
+fn serial_test() -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args([
+        SERIAL,
+        "--exact",
+        "storage_that_is_refused_is_told_from_damage",
+        "--nocapture",
+    ]);
+    command
+}
+
 #[test]
 fn storage_that_is_refused_is_told_from_damage() {
+    if !std::env::args_os().any(|arg| arg == SERIAL) {
+        let result = serial_test().output().unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        let error = String::from_utf8_lossy(&result.stderr);
+        print!("{out}");
+        eprint!("{error}");
+        assert!(result.status.success() && out.contains("1 passed"));
+        return;
+    }
     if std::env::var_os(blocks::CHILD).is_some() {
         return blocks::check_prepared();
     }
@@ -537,7 +562,6 @@ mod in_turn {
         ComponentLayout, ComponentSelection, GeneralEncodePacketHeaders, Region, ResolutionLevel,
         decode_component_info, decode_partial,
     };
-    use std::process::Command;
 
     /// Holds the scenario of a child process and the allocation it refuses.
     pub(super) const VARIABLE: &str = "EMUELLA_TEST_REFUSED_ALLOCATION";
@@ -766,12 +790,7 @@ mod in_turn {
     /// The allocations that a child made and its outcome, or the size of the
     /// unchecked allocation that ended it.
     fn run(scenario: usize, turn: usize) -> Result<(usize, String), usize> {
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "storage_that_is_refused_is_told_from_damage",
-                "--nocapture",
-            ])
+        let output = serial_test()
             .env(VARIABLE, format!("{scenario} {turn}"))
             .output()
             .unwrap();

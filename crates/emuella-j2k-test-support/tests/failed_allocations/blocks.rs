@@ -403,12 +403,7 @@ pub(super) const CHILD: &str = "EMUELLA_TEST_HT_PREPARED_STORAGE";
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn prepared(backend: &str) {
-    let result = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "storage_that_is_refused_is_told_from_damage",
-            "--nocapture",
-        ])
+    let result = serial_test()
         .env(CHILD, "1")
         .env("EMUELLA_J2K_HT_BACKEND", backend)
         .output()
