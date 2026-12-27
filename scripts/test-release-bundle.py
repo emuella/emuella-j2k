@@ -201,7 +201,7 @@ class CrateTests(unittest.TestCase):
 
 
 class DescriptionTests(unittest.TestCase):
-    """The `pkg-config` file, and our reading of it where there is no `pkg-config`."""
+    """The actual discovery tool must agree with the packaged library."""
 
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory(prefix="a (place) ")
@@ -218,18 +218,34 @@ class DescriptionTests(unittest.TestCase):
         self.assertTrue(found["Libs"][1].startswith("-lemuella_j2k_capi"))
         self.assertEqual(len(found["Libs.private"]), len(c_library.SYSTEM_LIBRARIES))
 
-    @unittest.skipIf(release.WINDOWS or shutil.which("pkg-config") is None, "needs pkg-config")
+    @unittest.skipUnless(c_library.os.environ.get("PKG_CONFIG") or shutil.which("pkg-config")
+                         or shutil.which("pkgconf"), "needs pkg-config")
     def test_pkg_config_reads_it_as_we_do(self) -> None:
         environment = release.clean_environment()
         found = c_library.flags(self.folder, environment)
         self.assertEqual(found["Libs.private"], [f"-l{n}" for n in c_library.SYSTEM_LIBRARIES])
         path = self.folder / c_library.PC
+        # A field our parser ignores must still stop packaging on *both* platforms.
+        original = path.read_bytes()
+        parsed = c_library.expand(path)
+        path.write_bytes(original + b"Requires: emuella-deliberately-missing\n")
+        self.assertEqual(c_library.expand(path), parsed)
+        with self.assertRaises(release.ReleaseError):
+            c_library.flags(self.folder, environment)
+        path.write_bytes(original)
         with (
             mock.patch.object(c_library, "expand", return_value=c_library.expand(path)
                               | {"Libs": ["-lother"]}),
             self.assertRaisesRegex(release.ReleaseError, "differently"),
         ):
             c_library.flags(self.folder, environment)
+
+
+    def test_wrong_library_and_accidental_dynamic_linkage_fail(self) -> None:
+        with mock.patch.object(release, "answer", return_value="loaded=wrong-library"):
+            for link in ("shared", "static"):
+                with self.assertRaisesRegex(release.ReleaseError, "loaded"):
+                    c_library.run_consumer(Path("consumer"), self.folder, self.folder, {}, link)
 
 
 class ArgumentTests(unittest.TestCase):

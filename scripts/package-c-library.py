@@ -14,15 +14,19 @@ import re
 import shlex
 import shutil
 import sys
+import zipfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 
 import release_bundle as release  # noqa: E402
 import windows_compiler  # noqa: E402
+import release_runtime  # noqa: E402
 
 CRATE = release.ROOT / "crates/emuella-j2k-capi"
 PC = "lib/pkgconfig/emuella-j2k-capi.pc"
+PREVIOUS = "15123490ea87cfdb9e9b8d92535f4502cc6441d7"
+SHARED = "bin/emuella_j2k_capi.dll" if release.WINDOWS else "lib/libemuella_j2k_capi.so"
 # Each library of the build, by its place in the archive.
 LIBRARIES = {
     "bin/emuella_j2k_capi.dll": "emuella_j2k_capi.dll",
@@ -61,7 +65,7 @@ Libs.private: {' '.join(f'-l{name}' for name in SYSTEM_LIBRARIES)}
 
 
 def expand(path: Path) -> dict[str, list[str]]:
-    """Read our own `pkg-config` file where there is no `pkg-config`."""
+    """An independent reading, for comparison with the discovery tool."""
     folder = str(path.parent).replace("\\", "/")
     variables = {"pcfiledir": re.sub(r"([ ()'\"])", r"\\\1", folder)}
     fields = {}
@@ -82,29 +86,41 @@ def same_flags(first: list[str], second: list[str]) -> bool:
 
 
 def flags(folder: Path, environment: dict[str, str]) -> dict[str, list[str]]:
-    """The options for the unpacked archive, from `pkg-config` where there is one."""
+    """Only real pkg-config or pkgconf output may reach a consumer."""
     ours = expand(folder / PC)
-    if release.WINDOWS:
-        # The image has no pkg-config for this compiler; `expand` is checked
-        # against the real one on Linux.
-        return ours
-    program = shutil.which("pkg-config")
+    program = os.environ.get("PKG_CONFIG") or shutil.which("pkg-config") or shutil.which("pkgconf")
     if program is None:
         raise release.ReleaseError("pkg-config is needed to use the C library from its archive")
     environment = environment | {"PKG_CONFIG_LIBDIR": str((folder / PC).parent)}
 
     def ask(*options: str) -> list[str]:
-        return shlex.split(release.answer([program, *options, Path(PC).stem], env=environment))
+        result = release.answer([program, *options, Path(PC).stem], env=environment)
+        if release.WINDOWS:
+            # Keep escapes for spaces, but normalise native path separators.
+            result = re.sub(r"\\(?=[\w.-])", "/", result)
+        return shlex.split(result)
 
     theirs = {"Cflags": ask("--cflags"), "Libs": ask("--libs")}
     static = ask("--static", "--libs")
     if not (
-        same_flags(ours["Cflags"], theirs["Cflags"])
+        same_flags([f"-I{folder / 'include'}"], theirs["Cflags"])
+        and same_flags([f"-L{folder / 'lib'}", "-lemuella_j2k_capi" + (".dll" if release.WINDOWS else "")], theirs["Libs"])
+        and same_flags(ours["Cflags"], theirs["Cflags"])
         and same_flags(ours["Libs"], theirs["Libs"])
         and same_flags(ours["Libs"] + ours["Libs.private"], static)
     ):
         raise release.ReleaseError(f"pkg-config reads {PC} differently: {theirs}, {static}")
     return theirs | {"Libs.private": static[len(theirs["Libs"]):]}
+
+
+def run_consumer(program: Path, folder: Path, fixtures: Path, environment: dict, link: str) -> None:
+    output = release.answer([program, fixtures / "rgb-mct-256x192.j2k", fixtures],
+                            cwd=program.parent, env=environment)
+    loaded = {Path(line[7:]).resolve() for line in output.splitlines() if line.startswith("loaded=")}
+    expected = {(folder / SHARED).resolve()} if link == "shared" else set()
+    if loaded != expected:
+        raise release.ReleaseError(f"{program.name} loaded {loaded}, expected {expected}")
+    print(f"{program.name} loaded {loaded}")
 
 
 def use_on_linux(folder: Path, sources: dict[str, Path], place: Path, fixtures: Path) -> None:
@@ -125,8 +141,7 @@ def use_on_linux(folder: Path, sources: dict[str, Path], place: Path, fixtures: 
                          "-o", program], cwd=place, env=environment)
             # Only the program with the shared library is told where to find it.
             running = environment | {"LD_LIBRARY_PATH": str(folder / "lib")}
-            release.run([program, fixtures / "rgb-mct-256x192.j2k", fixtures], cwd=place,
-                        env=running if link == "shared" else environment)
+            run_consumer(program, folder, fixtures, running if link == "shared" else environment, link)
 
 
 def use_on_windows(folder: Path, sources: dict[str, Path], place: Path, fixtures: Path) -> None:
@@ -149,35 +164,79 @@ def use_on_windows(folder: Path, sources: dict[str, Path], place: Path, fixtures
                          *options["Cflags"], source, f"-Fe:{program}", f"-Fo:{program}.obj",
                          "-link", *libraries], cwd=place, env=environment)
             running = environment | {"PATH": f"{folder / 'bin'}{os.pathsep}{environment['PATH']}"}
-            release.run([program, fixtures / "rgb-mct-256x192.j2k", fixtures], cwd=place,
-                        env=running if link == "shared" else environment)
+            run_consumer(program, folder, fixtures, running if link == "shared" else environment, link)
+
+
+def check_symbols(library: Path, evidence: Path) -> None:
+    if release.WINDOWS:
+        listing = release_runtime.dumpbin(library, "-exports")
+        symbols = re.findall(r"^ +\d+ +[0-9A-F]+ [0-9A-F]{8} (\S+)", listing, re.MULTILINE)
+    else:
+        listing = release.answer(["nm", "-D", "--defined-only", library])
+        symbols = [line.split()[-1] for line in listing.splitlines()]
+    allowed = (CRATE / "exported-symbols.txt").read_text("utf-8").split()
+    if not symbols or sorted(symbols) != sorted(allowed):
+        raise release.ReleaseError(f"unexpected exports: {sorted(set(symbols) ^ set(allowed))}")
+    (evidence / "exports.txt").write_text("\n".join(sorted(symbols)) + "\n", "utf-8")
+
+
+def consumers(place: Path, previous: bool) -> dict[str, Path]:
+    """Use only the selected consumers, their helpers and (for old callers) old header."""
+    place.mkdir()
+    native = place / "native"
+    if previous:
+        source = CRATE.relative_to(release.ROOT).as_posix()
+        archive = place / "previous.zip"
+        release.run(["git", "archive", "--format=zip", "-o", archive, PREVIOUS,
+                     f"{source}/include/emuella_j2k.h", f"{source}/tests/native"], cwd=release.ROOT)
+        with zipfile.ZipFile(archive) as files:
+            files.extractall(place)
+        native = place / source / "tests/native"
+        shutil.copyfile(place / source / "include/emuella_j2k.h", native / "emuella_j2k.h")
+    else:
+        shutil.copytree(CRATE / "tests/native", native, ignore=shutil.ignore_patterns("*.rs"))
+    # Quoted includes pick the old header beside the old client, or the relocated
+    # package header from pkg-config for today's client.
+    shutil.copyfile(Path(__file__).with_name("release-consumer.h"), native / "release-consumer.h")
+    sources = {}
+    for language in ("c", "cc"):
+        wrapper = native / f"run.{language}"
+        wrapper.write_text(f'#define main run_consumer\n#include "consumer.{language}"\n'
+                           '#include "release-consumer.h"\n', "utf-8")
+        sources[language] = wrapper
+    return sources
 
 
 def make(chosen: Path | None) -> None:
     evidence = release.evidence_directory(chosen, "c")
     built = release.build("emuella-j2k-capi")
+    headers = list((built / "build").glob("emuella-j2k-capi-*/out/emuella_j2k.h"))
+    header = (CRATE / "include/emuella_j2k.h").read_bytes()
+    if not headers or any(path.read_bytes() != header for path in headers):
+        raise release.ReleaseError("the generated header differs from the package header")
     name = release.folder_name("emuella-j2k-capi")
     version = name.removeprefix("emuella-j2k-capi-").partition("-")[0]
     libraries = {place: (built / library).read_bytes() for place, library in LIBRARIES.items()}
     contents = release.Contents(
         name=name,
         files=release.legal_files("emuella-j2k-capi") | libraries | {
-            "include/emuella_j2k.h": (CRATE / "include/emuella_j2k.h").read_bytes(),
+            "include/emuella_j2k.h": header,
             PC: pkg_config_file(version),
         },
         exceptions=frozenset({*libraries, PC, release.RUST_NOTICES}),
     )
     archive = release.package(contents, evidence)
     with release.clean_place() as place:
-        folder = release.unpack(archive, contents, place)
-        # The sources are copied, so that they find the header of the archive alone.
-        native = shutil.copytree(CRATE / "tests/native", place / "consumers",
-                                 ignore=shutil.ignore_patterns("*.rs"))
-        sources = {language: native / f"consumer.{language}" for language in ("c", "cc")}
+        folder = release.unpack(archive, contents, place).rename(place / "relocated library")
+        release_runtime.inspect(folder / SHARED, evidence, "c")
+        check_symbols(folder / SHARED, evidence)
         fixtures = place / "fixtures"
         release.run(["cargo", "run", "--release", "--locked", "-p", "emuella-j2k-capi",
                      "--example", "generate-native-fixture", "--", fixtures], cwd=release.ROOT)
-        (use_on_windows if release.WINDOWS else use_on_linux)(folder, sources, place, fixtures)
+        for previous in (False, True):
+            work = place / ("previous" if previous else "current")
+            sources = consumers(work, previous)
+            (use_on_windows if release.WINDOWS else use_on_linux)(folder, sources, work, fixtures)
     print(f"C library: {archive.name} passed, with C and C++ programs of both libraries")
 
 

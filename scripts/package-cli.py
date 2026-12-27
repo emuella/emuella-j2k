@@ -15,6 +15,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 import release_bundle as release  # noqa: E402
+import release_runtime  # noqa: E402
 
 PROGRAM = "emuella-j2k.exe" if release.WINDOWS else "emuella-j2k"
 WIDTH, HEIGHT = 61, 47
@@ -68,6 +69,31 @@ def use(folder: Path, place: Path) -> int:
                 if (place / result).read_bytes() != picture:
                     raise release.ReleaseError(f"{result} differs from {name}")
             count += 1
+    # Existing destinations survive both an overwrite refusal and a decode error.
+    destination = place / "result.ppm"
+    destination.write_bytes(b"previous")
+    damaged = place / "damaged.j2k"
+    damaged.write_bytes(b"damaged")
+    source = place / "colours.j2k"
+    before = source.read_bytes()
+    for arguments in (
+        ["decode", source, destination],
+        ["decode", "--force", damaged, destination],
+        ["decode", damaged, place / "absent.ppm"],
+        ["info", "--json", damaged],
+        ["encode", "--force", "--format", "jp2", place / "colours.ppm", place / "colours.ppm"],
+    ):
+        failure = subprocess.run([folder / PROGRAM, *arguments], cwd=place, env=environment,
+                                 capture_output=True, check=False)
+        if failure.returncode != 2 or not failure.stderr or failure.stdout:
+            raise release.ReleaseError(f"unexpected failure behaviour for {arguments[0]}")
+        if (destination.read_bytes() != b"previous" or (place / "absent.ppm").exists()
+                or source.read_bytes() != before or any(place.glob(".emuella-j2k-*.tmp"))
+                or (place / "colours.ppm").read_bytes() != pictures()["colours.ppm"][1]):
+            raise release.ReleaseError("failed command modified files or left temporary output")
+    program("decode", "--force", source.name, destination.name)
+    if destination.read_bytes() != pictures()["colours.ppm"][1]:
+        raise release.ReleaseError("forced replacement did not produce the original samples")
     return count
 
 
@@ -82,7 +108,9 @@ def make(chosen: Path | None) -> None:
     )
     archive = release.package(contents, evidence)
     with release.clean_place() as place:
-        count = use(release.unpack(archive, contents, place), place)
+        folder = release.unpack(archive, contents, place)
+        release_runtime.inspect(folder / PROGRAM, evidence, "cli")
+        count = use(folder, place)
     print(f"Command line: {archive.name} passed, with {count} files written and read back")
 
 

@@ -1,0 +1,2 @@
+# Use the native win_amd64 executable directly.
+pkgconf==2.5.1.post2 --hash=sha256:2bdc65083e0d6ddc1e5ab42a768b722d545085eb302dd22791c20095997acaa4
