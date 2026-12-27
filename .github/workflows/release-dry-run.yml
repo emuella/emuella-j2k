@@ -36,6 +36,10 @@ jobs:
           path: target/nextest/release-workspace/junit.xml
           if-no-files-found: warn
           retention-days: 7
+      - name: Prepare both compilers and the locked offline cache
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          cargo fetch --locked
       - run: cargo package --workspace --locked
       - run: python3 scripts/check-package-contents.py
       - run: python3 scripts/use-crates.py

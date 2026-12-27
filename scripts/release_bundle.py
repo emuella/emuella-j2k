@@ -62,6 +62,17 @@ def answer(command: list[object], **options) -> str:
     return run(command, stdout=subprocess.PIPE, encoding="utf-8", **options).stdout.strip()
 
 
+def revision() -> str:
+    """Bind packages to a clean checkout, including on a developer's machine."""
+    commit, tree = answer(["git", "rev-parse", "HEAD", "HEAD^{tree}"], cwd=ROOT).splitlines()
+    if commit != os.environ.get("GITHUB_SHA", commit):
+        raise ReleaseError("checkout differs from GITHUB_SHA")
+    if answer(["git", "status", "--porcelain"], cwd=ROOT):
+        raise ReleaseError("packaging needs a clean checkout")
+    print(f"Release source {commit} tree {tree}", flush=True)
+    return commit
+
+
 def build(package: str) -> Path:
     """Build a package of the workspace for release, and return where it was built."""
     run(["cargo", "build", "--release", "--locked", "-p", package], cwd=ROOT)
@@ -253,9 +264,10 @@ def evidence_directory(chosen: Path | None, product: str, *more: list[object]) -
     """Where the evidence goes, with the versions of the tools that make the package."""
     evidence = chosen or ROOT / "target/release-evidence" / product
     evidence.mkdir(parents=True, exist_ok=True)
+    source = revision()
     commands: list[list[object]] = [["rustc"], ["cargo"], *more]
     tools = [answer([*command, "--version"], cwd=ROOT) for command in commands]
     (evidence / "tool-versions.txt").write_text(
-        "\n".join([f"Python {sys.version}", *tools, ""]), encoding="utf-8"
+        "\n".join([f"Source {source}", f"Python {sys.version}", *tools, ""]), encoding="utf-8"
     )
     return evidence

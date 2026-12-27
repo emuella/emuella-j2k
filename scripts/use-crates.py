@@ -54,6 +54,13 @@ fn main() -> Result<(), emuella_j2k::J2kError> {
     let query = Query::parse("target=picture&len=2000", &QueryLimits::default())
         .expect("a query");
     assert_eq!((query.target.as_deref(), query.len), (Some("picture"), Some(2000)));
+    #[cfg(feature = "http")]
+    {
+        use emuella_jpip_http::{Client, ClientOptions, ServerOptions};
+        let client = Client::new("http://127.0.0.1/image", ClientOptions::default()).unwrap();
+        assert!(client.image_size().is_none());
+        let _server = ServerOptions::default();
+    }
     Ok(())
 }
 """
@@ -62,6 +69,8 @@ fn main() -> Result<(), emuella_j2k::J2kError> {
 def unpack(archives: Path, version: str, crates: Path) -> int:
     """Unpack the archive of each package into a directory that Cargo can read."""
     for name in PACKAGE_POLICY:
+        if name == "emuella-j2k-test-support":
+            continue  # Deliberately absent from the application registry.
         archive = archives / f"{name}-{version}.crate"
         if not archive.is_file():
             raise release.ReleaseError(
@@ -71,7 +80,7 @@ def unpack(archives: Path, version: str, crates: Path) -> int:
             opened.extractall(crates, filter="data")
         checksum = {"files": {}, "package": sha256_bytes(archive.read_bytes())}
         (crates / f"{name}-{version}/.cargo-checksum.json").write_text(json.dumps(checksum))
-    return len(PACKAGE_POLICY)
+    return len(PACKAGE_POLICY) - 1
 
 
 def write_consumer(place: Path, version: str) -> None:
@@ -85,8 +94,15 @@ version = "0.0.0"
 edition = "2024"
 
 [dependencies]
-emuella-j2k = "={version}"
-emuella-jpip = "={version}"
+emuella-j2k = {{ version = "={version}", default-features = false }}
+emuella-jpip = {{ version = "={version}", default-features = false }}
+emuella-jpip-http = {{ version = "={version}", optional = true }}
+
+[features]
+default = ["emuella-j2k/default", "emuella-jpip/default"]
+http = ["dep:emuella-jpip-http"]
+parallel = ["emuella-j2k/parallel"]
+simd = ["emuella-j2k/simd"]
 """,
         "src/bin/guide.rs": guide,
         "src/bin/other.rs": OTHER_PROGRAM,
@@ -97,13 +113,13 @@ emuella-jpip = "={version}"
         path.write_text(content, encoding="utf-8")
 
 
-def environment(place: Path) -> dict[str, str]:
+def environment(place: Path, version: str) -> dict[str, str]:
     """A clean one, with this repository's toolchain and an empty home for Cargo."""
-    toolchain = tomllib.loads((release.ROOT / "rust-toolchain.toml").read_text("utf-8"))
     kept = {name: os.environ[name] for name in ("RUSTUP_HOME",) if name in os.environ}
     return release.clean_environment() | kept | {
         "CARGO_HOME": str(place / "home"),
-        "RUSTUP_TOOLCHAIN": toolchain["toolchain"]["channel"],
+        "RUSTUP_TOOLCHAIN": version,
+        "CARGO_TARGET_DIR": str(place / "target" / version),
     }
 
 
@@ -111,12 +127,27 @@ def make(chosen: Path | None) -> None:
     archives = chosen or release.target_directory() / "package"
     manifest = tomllib.loads((release.ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     version = manifest["workspace"]["package"]["version"]
+    floor = manifest["workspace"]["package"]["rust-version"]
+    pin = tomllib.loads((release.ROOT / "rust-toolchain.toml").read_text("utf-8"))["toolchain"]["channel"]
     with release.clean_place() as place:
-        count = unpack(archives, version, place / "crates")
+        # Parallel builds need the locked Rayon closure from the download cache.
+        crates = place / "crates"
+        release.run(["cargo", "vendor", "--offline", "--locked", "--versioned-dirs", crates],
+                    cwd=release.ROOT)
+        count = unpack(archives, version, crates)
         write_consumer(place, version)
-        for program in ("guide", "other"):
-            release.run(["cargo", "run", "--bin", program], cwd=place, env=environment(place))
-    print(f"Rust crates: {count} archives unpacked, and two programs built from them passed")
+        for toolchain in dict.fromkeys([floor, pin]):
+            options = {"cwd": place, "env": environment(place, toolchain)}
+            compiler = release.answer(["rustc", "--version"], **options)
+            if compiler.split()[1] != toolchain:
+                raise release.ReleaseError(f"expected Rust {toolchain}, found {compiler}")
+            print(compiler)
+            release.run(["cargo", "generate-lockfile", "--offline"], **options)
+            release.run(["cargo", "run", "--frozen", "--bin", "guide"], **options)
+            for features in ([], ["--no-default-features"], ["--features", "parallel,simd,http"]):
+                release.run(["cargo", "tree", "--frozen", "-f", "{p} [{f}]", *features], **options)
+                release.run(["cargo", "run", "--frozen", "--bin", "other", *features], **options)
+    print(f"Rust crates: {count} application and dependency archives available, both programs passed")
 
 
 if __name__ == "__main__":

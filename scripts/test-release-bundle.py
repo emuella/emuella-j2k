@@ -7,6 +7,7 @@ import contextlib
 import gzip
 import importlib.util
 import io
+import json
 import shutil
 import stat
 import sys
@@ -21,11 +22,16 @@ sys.dont_write_bytecode = True
 
 import release_bundle as release  # noqa: E402
 
-SPEC = importlib.util.spec_from_file_location(
-    "package_c_library", Path(__file__).with_name("package-c-library.py")
-)
-c_library = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(c_library)
+
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
+c_library = load_script("package-c-library")
+cargo = load_script("check-package-contents")
 
 NAME = "tool-1.0-target"
 CONTENTS = release.Contents(
@@ -165,6 +171,33 @@ class ArchiveTests(unittest.TestCase):
             environment = release.clean_environment()
         self.assertFalse(leading & environment.keys())
         self.assertEqual(environment["PATH"], "y")
+
+
+class CrateTests(unittest.TestCase):
+    def test_archive_binds_revision_and_contents_even_without_ci(self) -> None:
+        crate = "emuella-jpip"
+        source = release.ROOT / "crates" / crate
+        files = {f.name: f.read_bytes() for f in source.iterdir() if f.is_file()}
+        files["Cargo.toml.orig"] = files.pop("Cargo.toml")
+        files["Cargo.toml"] = b'[package]\nname="emuella-jpip"\nversion="1"\nlicense="Apache-2.0"'
+        vcs = {"git": {"sha1": "abc"}, "path_in_vcs": f"crates/{crate}"}
+        files[".cargo_vcs_info.json"] = json.dumps(vcs).encode()
+        tracked = {f"crates/{crate}/{name}" for name in files}
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(
+            cargo, "PACKAGE_DIRECTORY", Path(temporary)
+        ):
+            def check(commit="abc", **changes):
+                with tarfile.open(Path(temporary) / f"{crate}-1.crate", "w:gz") as output:
+                    for name, data in (files | changes).items():
+                        member = tarfile.TarInfo(f"{crate}-1/{name}")
+                        member.size = len(data)
+                        output.addfile(member, io.BytesIO(data))
+                return cargo.check_archive(crate, "1", cargo.PACKAGE_POLICY[crate], commit, tracked)
+
+            self.assertEqual(check(), [])
+            self.assertIn("stale, dirty or misplaced", " ".join(check("def")))
+            for name in ("README.md", "extra.md"):
+                self.assertIn("unexpected or stale", " ".join(check(**{name: b"unrelated"})))
 
 
 class DescriptionTests(unittest.TestCase):
