@@ -4,7 +4,8 @@ Review [application compatibility](application-api.md#reviewing-changes)
 against the previous revision and any published baseline. Include the
 affected interfaces, version decisions and migration examples in the release
 notes. The [first-release proposal](application-api.md#proposed-first-release-policy)
-still needs a decision before publication.
+includes the [supported JPIP HTTP API](application-api.md#jpip-http-decision).
+Publication of the selected packages requires separate approval.
 
 Use one reviewed commit and a clean checkout. Only consider binaries built
 on the public hosted runners for distribution. Local builds can embed private
@@ -154,10 +155,11 @@ The public-tree manifest audit constrains cargo-deny's path wildcard exception
 to this exact dependency and unpublished member; every other local dependency
 must retain its registered member and explicit version.
 
-Both CLI and Python Cargo packages depend on `emuella-jpip-http`. Their
-registry publication needs that dependency to be available first. Its Cargo
-eligibility leaves the support and publication decisions open. The hosted
-binary builds and Python source distribution use the workspace sources.
+For an approved registry release, follow the [Cargo dependency order](application-api.md#cargo-dependency-order).
+Make `emuella-jpip-http` available after the facade and protocol and before
+either the CLI or Python Cargo package. The hosted binary builds and Python
+source distribution use workspace sources and can ship independently of
+those registry packages.
 
 ## Cargo archive staging versus release qualification
 

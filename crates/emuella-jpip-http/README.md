@@ -5,6 +5,11 @@ HTTP/1.1, on the Rust standard library alone. They join the protocol of
 `emuella-jpip` to the codec of `emuella-j2k`, and add sockets, threads, time limits
 and names for channels.
 
+The documented client and server are a supported public Rust API for
+0.1.x. Applications can rely on compatible updates within that series.
+The `test-support` feature is for fuzzing and carries no such guarantee.
+For a different transport, use `emuella-jpip` directly.
+
 ## The server
 
 ```rust,ignore

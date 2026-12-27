@@ -16,7 +16,7 @@ whether all packets will decode.
 | Product | Intended use and limits |
 |---|---|
 | Rust sources | `emuella-j2k` and `emuella-jpip` for applications. Rust 1.97.1 minimum. Both default to `std` and support narrower builds without defaults. Optional facade features `parallel` and `simd` enable `std`. |
-| JPIP HTTP | Recommend including `emuella-jpip-http` for the blocking client and server over plain HTTP/1.1. This [decision](application-api.md#jpip-http-decision) is still open. |
+| JPIP HTTP | The documented blocking client and server in `emuella-jpip-http` are a [supported public Rust API for 0.1.x](application-api.md#jpip-http-decision). They use plain HTTP/1.1. |
 | CLI | Default release build of `emuella-j2k`. The executable comes from `emuella-j2k-cli`. |
 | C | Experimental ABI major zero. Match the header with the shared or static library. C11 and C++17 callers use the same ABI. |
 | Python | Experimental `emuella-j2k` distribution. One `cp310-abi3` wheel per platform for regular CPython 3.10–3.14 with [NumPy](python-binding.md#numpy). Excludes free-threaded builds and PyPy. The source archive requires a separate build. |
@@ -158,8 +158,8 @@ general JPEG 2000, HTJ2K, JP2 or JPIP conformance.
 
 ## Before publication
 
-Agree the [0.1.x compatibility scope and dependency order](application-api.md#proposed-first-release-policy)
-and choose the packages and platforms explicitly. Recheck the registry
+Review the [0.1.x compatibility scope and dependency order](application-api.md#proposed-first-release-policy)
+and select the packages and platforms explicitly. Recheck the registry
 baseline and [qualify the exact files](releasing.md) on the selected
 reviewed revision. A new commit, toolchain, lockfile, feature set, target,
 package contents or rebuild needs fresh evidence for that candidate,

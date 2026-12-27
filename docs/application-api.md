@@ -192,9 +192,9 @@ For the **0.1.x** series, preserve the following application contracts.
   [feature boundaries](rust-api.md#features-layers-and-local-api-reference).
   Keep Rust 1.97.1 as the minimum. The development pin is 1.99.0.
 - The `emuella-jpip` protocol, including the older stateless JPP interface
-  and the `alloc` build without default features. Include the documented
-  `std` client and server in `emuella-jpip-http` if the maintainer accepts
-  [the HTTP proposal](#jpip-http-decision).
+  and the `alloc` build without default features.
+- The [supported HTTP API](#jpip-http-decision) in `emuella-jpip-http`,
+  including the documented `std` client and server.
 - The documented CLI commands, options, JSON types, exit codes and file
   handling. A consumer must allow additional JSON members.
 
@@ -240,15 +240,19 @@ interfaces remain development tools.
 
 ### JPIP HTTP decision
 
-Both the CLI and Python crates require `emuella-jpip-http` unconditionally.
-Its Cargo eligibility lets the workspace package them. The maintainer
-must still choose how to treat the HTTP crate before publishing.
+The documented `emuella-jpip-http` [client](jpip.md#the-client) and
+[server](jpip.md#the-server) are a **supported public Rust API for 0.1.x**.
+Applications can use both directly over plain HTTP/1.1. Preserve existing
+calls, defaults, resource limits, completion and retry behaviour, traffic
+counts, timeouts, cancellation and public error meanings in patch releases.
+The `test-support` feature is for fuzzing. It is outside this contract.
+The [independent comparisons](jpip-qualification.md) describe the limits
+of exchange with other implementations.
 
-| Choice | Consequence |
-|---|---|
-| **Recommended** — support the Rust HTTP API | Publish it after its dependencies. Applications already have [client and server guidance](jpip.md). Review changes to both for 0.1.x compatibility, including limits, completion, cancellation and errors. |
-| Publish as an implementation dependency only | Both dependent Cargo packages can still follow. The source and public items are visible to everyone. Revise the application guidance before publication and keep dependent builds working across permitted versions. Users wanting a supported Rust API would supply their own transport over `emuella-jpip`. |
-| Defer the HTTP crate | Defer registry publication of **both** dependent crates. The Rust facade, protocol and C adapter do not need it. |
+Both the CLI and Python crates require `emuella-jpip-http` unconditionally.
+Registry publication of either therefore requires the HTTP crate first,
+after `emuella-j2k` and `emuella-jpip`. The support decision grants no
+publication authority.
 
 The CLI archive and Python wheel already contain the HTTP implementation.
 The Python source distribution includes the local crates for rebuilding.
