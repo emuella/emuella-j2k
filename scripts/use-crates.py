@@ -131,6 +131,7 @@ def environment(place: Path, version: str) -> dict[str, str]:
 
 def make(chosen: Path | None) -> None:
     archives = chosen or release.target_directory() / "package"
+    release.run([sys.executable, Path(__file__).with_name("check-package-contents.py"), archives])
     manifest = tomllib.loads((release.ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     version = manifest["workspace"]["package"]["version"]
     floor = manifest["workspace"]["package"]["rust-version"]

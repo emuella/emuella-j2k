@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import tarfile
 from pathlib import Path, PurePosixPath
@@ -23,7 +22,7 @@ from package_legal_policy import (  # noqa: E402
 )
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGE_DIRECTORY = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "package"
+PACKAGE_DIRECTORY = release.target_directory() / "package"
 
 
 def workspace_package_names() -> set[str]:
@@ -213,6 +212,12 @@ def check_archive(
 
 
 def main() -> int:
+    global PACKAGE_DIRECTORY
+    if len(sys.argv) > 2:
+        print("usage: check-package-contents.py [PACKAGE_DIRECTORY]", file=sys.stderr)
+        return 2
+    if len(sys.argv) == 2:
+        PACKAGE_DIRECTORY = Path(sys.argv[1]).resolve()
     errors: list[str] = []
     commit = release.revision()
     tracked = set(release.answer(["git", "ls-files", "-z"], cwd=ROOT).split("\0"))
