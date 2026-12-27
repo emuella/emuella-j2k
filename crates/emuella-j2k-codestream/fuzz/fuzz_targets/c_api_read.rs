@@ -319,7 +319,7 @@ fn general(source: &Source, choices: &mut Choices<'_>) {
         return;
     };
     let size = codestream_size(source.bytes());
-    for _ in 0..2 {
+    for with_work in [false, true] {
         let request = request!(
             EmuellaJ2kGeneralDecodeRequestV0,
             Asked::drawn(choices, size)
@@ -329,7 +329,26 @@ fn general(source: &Source, choices: &mut Choices<'_>) {
         let decoded = repeated(source, choices, |cancel| {
             let decoder = handle as *const EmuellaJ2kGeneralDecoder;
             publish(emuella_j2k_image_destroy, |output, error| unsafe {
-                if cancel.is_null() {
+                if with_work {
+                    // Each caller owns its report. Even a cancellation must leave
+                    // it alone when the decoder publishes no image.
+                    let before = EmuellaJ2kGeneralDecodeWorkV0 {
+                        code_blocks_decoded: u64::MAX,
+                        ..Default::default()
+                    };
+                    let mut work = before;
+                    let status = emuella_j2k_general_decode_with_work(
+                        decoder, &request, cancel, output, &mut work, error,
+                    );
+                    if status == EMUELLA_J2K_STATUS_OK {
+                        assert_eq!(work.struct_size, size_of_val(&work));
+                        assert_eq!(work.abi_version, EMUELLA_J2K_ABI_VERSION);
+                        assert_eq!(work.reserved, 0);
+                    } else {
+                        assert_eq!(work, before);
+                    }
+                    status
+                } else if cancel.is_null() {
                     emuella_j2k_general_decode(decoder, &request, output, error)
                 } else {
                     emuella_j2k_general_decode_cancellable(decoder, &request, cancel, output, error)
@@ -389,6 +408,20 @@ fn container(source: &Source, choices: &mut Choices<'_>) {
         EMUELLA_J2K_FORMAT_JP2 | EMUELLA_J2K_FORMAT_JPH
     ));
 
+    let mut file_type = EmuellaJ2kContainerFileTypeV0::default();
+    // SAFETY: The handle is live, with a local descriptor and disjoint
+    // destination storage of the stated capacity for each copy.
+    call(|error| unsafe {
+        emuella_j2k_container_decoder_file_type(decoder.get(), &mut file_type, error)
+    })
+    .expect("the file type");
+    let length = file_type.compatible_brand_count.checked_mul(4).unwrap();
+    assert!(length <= source.bytes().len());
+    copied(length, |bytes, capacity, error| unsafe {
+        emuella_j2k_container_decoder_copy_compatible_brands(decoder.get(), bytes, capacity, error)
+    })
+    .expect("four bytes per brand");
+
     let icc = choices.once_in(2).then(|| {
         let mut icc = EmuellaJ2kIccOptionsV0::stated();
         icc.any_profile_intent = choices.below(6);
@@ -430,6 +463,26 @@ fn container(source: &Source, choices: &mut Choices<'_>) {
         });
         if request.mode == EMUELLA_J2K_DECODE_MODE_RENDERED {
             assert!(described.is_err());
+            // SAFETY: The same decoder, request and ICC options as for the
+            // decode remain live. Each call gets private output storage.
+            let rendered = publish(emuella_j2k_inspection_destroy, |output, error| unsafe {
+                emuella_j2k_container_decoder_describe_rendered(
+                    decoder.get(),
+                    &request,
+                    or_null(icc.as_ref()),
+                    output,
+                    error,
+                )
+            });
+            if let (Ok(description), Ok(image)) = (&rendered, &decoded) {
+                let mut model = UNWRITTEN;
+                call(|error| unsafe {
+                    emuella_j2k_inspection_color_model(description.get(), &mut model, error)
+                })
+                .expect("the rendered colour model");
+                assert_eq!(model, image.color_model);
+            }
+            as_described(rendered, &decoded, source);
             let whole = asked.window == EMUELLA_J2K_WINDOW_IMAGE
                 && asked.discard_levels == 0
                 && asked.component_count == 0;

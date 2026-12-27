@@ -270,12 +270,15 @@ static int decode_concurrently(void *opaque) {
   return 0;
 }
 
+#include "concurrent.h"
+
 int main(int argc, char **argv) {
   assert(argc == 3);
   test_multi_component(argv[1], 0);
   test_multi_component(argv[1], 1);
   test_general(argv[2]);
   test_container(argv[2]);
+  test_shared_decoders(argv[2]);
   test_encode(argv[2]);
   test_encode_part2(argv[2]);
   test_files(argv[2]);

@@ -2064,6 +2064,27 @@ fn write(
 }
 
 #[test]
+fn foreign_arrays_are_borrowed_only_with_a_valid_extent() {
+    let call = ForeignCall;
+    let data = [7_u32, 19, 41];
+    let start = data.as_ptr();
+    let misaligned = start.wrapping_byte_add(1);
+    // SAFETY: The array stays initialised and immutable throughout. Null,
+    // unaligned and overflowing spans are checked before any access.
+    unsafe {
+        let read = |input, count| call.slice(input, count, "samples").map_err(refusal);
+        assert_eq!(read(start, data.len()).unwrap(), data);
+        assert!(read(ptr::null(), 0).unwrap().is_empty());
+        for (input, count) in [(ptr::null(), 1), (misaligned, 1), (start, usize::MAX)] {
+            assert_eq!(
+                read(input, count).unwrap_err().0,
+                EMUELLA_J2K_STATUS_INVALID_ARGUMENT
+            );
+        }
+    }
+}
+
+#[test]
 fn a_writer_takes_bounded_pieces_in_order() {
     let encoded = encoded();
     let mut size = 0;

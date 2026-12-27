@@ -3320,6 +3320,103 @@ mod tests {
         assert!(workspace.is_null());
     }
 
+    // Keep both journeys small enough for Miri. Use the real callback and
+    // destroy the decoders before observing the separately owned images.
+    #[test]
+    fn general_and_container_images_outlive_their_decoders() {
+        use emuella_j2k::{FileColor, FileFormat, FileWriteOptions, wrap_codestream};
+
+        let (mut source, expected) = fixture();
+        let options = FileWriteOptions::new(FileFormat::Jp2, FileColor::Grayscale);
+        let file = wrap_codestream(&source.bytes, &options).unwrap();
+        // SAFETY: The boxed source is stable until the general decoder is
+        // destroyed. The JP2 decoder copies its input during creation. Each
+        // output slot and buffer is disjoint and live for the synchronous
+        // call. Each handle is released exactly once after its final use.
+        unsafe {
+            let (status, decoder) = general_create(&mut source, None);
+            assert_eq!(status, EMUELLA_J2K_STATUS_OK);
+            let mut request = general_request_for(&GENERAL_CASES[0]);
+            let mut raw = ptr::dangling_mut();
+            let mut work = EmuellaJ2kGeneralDecodeWorkV0 {
+                code_blocks_decoded: u64::MAX,
+                ..Default::default()
+            };
+            let mut error = ptr::null_mut();
+            let before = work;
+            request.reserved = 1;
+            assert_eq!(
+                emuella_j2k_general_decode_with_work(
+                    decoder,
+                    &request,
+                    ptr::null(),
+                    &mut raw,
+                    &mut work,
+                    &mut error,
+                ),
+                EMUELLA_J2K_STATUS_INVALID_ARGUMENT
+            );
+            assert!(raw.is_null());
+            assert_eq!(work, before);
+            assert_eq!(
+                emuella_j2k_error_status(error),
+                EMUELLA_J2K_STATUS_INVALID_ARGUMENT
+            );
+            emuella_j2k_error_destroy(error);
+
+            request.reserved = 0;
+            assert_eq!(
+                emuella_j2k_general_decode_with_work(
+                    decoder,
+                    &request,
+                    ptr::null(),
+                    &mut raw,
+                    &mut work,
+                    &mut error,
+                ),
+                EMUELLA_J2K_STATUS_OK
+            );
+            assert!(error.is_null());
+            assert_eq!(work.code_blocks_decoded, 1);
+            emuella_j2k_general_decoder_destroy(decoder);
+            emuella_j2k_general_decoder_destroy(ptr::null_mut());
+            drop(source);
+
+            let (status, decoder, error) = container_create(&mut general_source(&file), None);
+            assert_eq!(status, EMUELLA_J2K_STATUS_OK);
+            assert!(error.is_null());
+            let request = container_request_for(&CONTAINER_CASES[0]);
+            let rendered = container_decode_result(decoder, &request).unwrap();
+            emuella_j2k_container_decoder_destroy(decoder);
+            emuella_j2k_container_decoder_destroy(ptr::null_mut());
+
+            for image in [raw, rendered] {
+                let mut bytes = [0xa5; 20];
+                assert_eq!(
+                    emuella_j2k_image_copy_component(
+                        image,
+                        0,
+                        bytes.as_mut_ptr(),
+                        bytes.len(),
+                        5,
+                        ptr::null_mut(),
+                    ),
+                    EMUELLA_J2K_STATUS_OK
+                );
+                for (row, samples) in bytes
+                    .as_chunks::<5>()
+                    .0
+                    .iter()
+                    .zip(expected.as_chunks::<4>().0)
+                {
+                    assert_eq!(&row[..4], samples);
+                    assert_eq!(row[4], 0xa5);
+                }
+                emuella_j2k_image_destroy(image);
+            }
+        }
+    }
+
     #[test]
     fn inspect_decode_copy_and_workspace_reuse_are_failure_atomic() {
         let (mut source, expected) = fixture();
