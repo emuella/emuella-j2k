@@ -99,6 +99,48 @@ The no-default-features group includes `emuella-jpip`. The HTTP client
 and server require `std`. The CLI tests run the program and compare
 `info --json` with expected output, including a file named `--json`.
 
+### Testing without default features
+
+The full gate checks the libraries without default features, then compiles
+these host test targets separately so Cargo cannot combine their features.
+
+```sh
+cargo check -p emuella-j2k-core --tests --no-default-features
+cargo check -p emuella-j2k --tests --no-default-features
+```
+
+The host harness uses `std` for fixtures. The library keeps its
+[`no_std` compilation contract](rust-api.md#features-layers-and-local-api-reference).
+Tests of specialised HTJ2K routes, workspace calls and resource-bounded
+encoders that require the `std` feature run in the default configuration.
+The two commands check compilation only.
+
+## C and Python safety checks
+
+Run these separately from the canonical gate on Linux GNU x86-64.
+
+```sh
+sh scripts/check-c-api-miri.sh
+sh scripts/check-c-api-sanitised.sh address
+sh scripts/check-c-api-sanitised.sh thread
+sh scripts/check-python-decode-sanitised.sh
+```
+
+Use nightly Rust with `miri` and `rust-src`, Clang with its sanitiser
+runtimes and `nm`. Miri runs the [pointer and handle tests](c-abi-safety-contract.md#pointer-handle-and-callback-checks)
+with Rust callbacks. The positioned callback uses exposed provenance, which
+limits what Miri can check. The C sanitiser runs also exercise the C11 and
+C++17 consumers.
+
+The Python check uses `python3` or the interpreter named by `PYTHON`, with
+NumPy installed. It checks the imported extension's path and AddressSanitizer
+symbols, runs the [general decoder tests](python-binding.md#tests) and
+positioned decoder comparisons, then mutates authored inputs and requests
+with seed 200. Every decoder must both decode and refuse cases. Successful
+decodes must match their descriptions, array shapes, types and output limits.
+The Rust extension is instrumented. The interpreter and NumPy use their
+ordinary builds and leak checking is disabled for this process.
+
 ## Versions of Python
 
 The binding supports [CPython 3.10 to 3.14](python-binding.md#versions-of-python)
@@ -2106,8 +2148,9 @@ coefficients and refusals unchanged:
   pictures, options, Part 2 extensions and a writer of their input's choosing, and
   with the parts of a file that it reads. They cover ranges past the end of
   lists, copies that do not fit, cancellation from a callback, calls from two
-  threads, and handles that outlive one another in either order. What is written
-  is read again and compared.
+  threads, and handles that outlive one another in either order. The reader
+  also checks work reports, the bounds on compatible-brand copies and
+  rendered channel descriptions. What is written is read again and compared.
 - The `cli_picture_read` fuzz target of the codestream fuzz workspace reads
   arbitrary bytes as each format of picture that the command line takes: PNM,
   PGX, PNG and the TIFF and PGM files that its comparisons and measurements take.
@@ -2129,8 +2172,9 @@ coefficients and refusals unchanged:
   by ThreadSanitizer with the argument `thread`. With AddressSanitizer the
   consumers are checked by UndefinedBehaviorSanitizer too. Leaks are looked for
   in the consumers and the fuzz targets, but not in the Rust tests, whose
-  fixtures last as long as the process. It needs a nightly toolchain and Clang,
-  so it is run by hand and is not part of the canonical check.
+  fixtures last as long as the process. The [safety checks](#c-and-python-safety-checks)
+  also cover the C helpers under Miri and the Python decoder under
+  AddressSanitizer.
 - The `ht_set_decode` fuzz target of the codestream fuzz workspace decodes
   arbitrary segments as HT sets of every code-block shape up to 64 by 64,
   every `S_blk` below 32, including the values of 18 or more where the set
