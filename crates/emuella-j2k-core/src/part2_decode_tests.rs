@@ -177,9 +177,12 @@ fn every_entry_point_decodes_component_transforms() {
         let mut incremental = IncrementalDecoder::new();
         incremental.feed(&input);
         assert_eq!(incremental.decode(&options).unwrap(), image);
-        let workspace =
-            decode_htj2k_with_workspace(&input, &options, &mut Htj2kDecodeWorkspace::new());
-        assert_eq!(workspace.unwrap(), ht.then(|| image.clone()));
+        #[cfg(feature = "std")]
+        {
+            let workspace =
+                decode_htj2k_with_workspace(&input, &options, &mut Htj2kDecodeWorkspace::new());
+            assert_eq!(workspace.unwrap(), ht.then(|| image.clone()));
+        }
 
         // A selection, in order, that shares one format may be interleaved.
         let selected = components()
@@ -894,9 +897,12 @@ fn every_entry_point_decodes_point_transforms() {
         let mut incremental = IncrementalDecoder::new();
         incremental.feed(&input);
         assert_eq!(incremental.decode(&options).unwrap(), image);
-        let workspace =
-            decode_htj2k_with_workspace(&input, &options, &mut Htj2kDecodeWorkspace::new());
-        assert_eq!(workspace.unwrap(), ht.then(|| image.clone()));
+        #[cfg(feature = "std")]
+        {
+            let workspace =
+                decode_htj2k_with_workspace(&input, &options, &mut Htj2kDecodeWorkspace::new());
+            assert_eq!(workspace.unwrap(), ht.then(|| image.clone()));
+        }
 
         // Only the first and last components share a format.
         let selected = components()
@@ -1015,7 +1021,7 @@ fn point_transforms_outside_the_service_are_refused_by_name() {
 /// Every entry point that takes components returns the planes of [`decode`],
 /// which this returns.
 #[track_caller]
-fn entry_points_agree(input: &[u8], ht: bool, used: &[Part2Extension]) -> Vec<Vec<u8>> {
+fn entry_points_agree(input: &[u8], _ht: bool, used: &[Part2Extension]) -> Vec<Vec<u8>> {
     let metadata = inspect(input, &InspectOptions::default()).unwrap();
     assert_eq!(metadata.support, SupportStatus::Supported);
     assert_eq!(metadata.codestream.unwrap().part2.unwrap().used, used);
@@ -1034,8 +1040,12 @@ fn entry_points_agree(input: &[u8], ht: bool, used: &[Part2Extension]) -> Vec<Ve
     let mut incremental = IncrementalDecoder::new();
     incremental.feed(input);
     assert_eq!(incremental.decode(&options).unwrap(), image);
-    let workspace = decode_htj2k_with_workspace(input, &options, &mut Htj2kDecodeWorkspace::new());
-    assert_eq!(workspace.unwrap(), ht.then(|| image.clone()));
+    #[cfg(feature = "std")]
+    {
+        let workspace =
+            decode_htj2k_with_workspace(input, &options, &mut Htj2kDecodeWorkspace::new());
+        assert_eq!(workspace.unwrap(), _ht.then(|| image.clone()));
+    }
 
     let partial = PartialDecodeOptions::default().with_target_layout(ComponentLayout::Planar);
     assert_eq!(planes(&decode_partial(input, &partial).unwrap()), expected);

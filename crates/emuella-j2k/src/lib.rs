@@ -365,7 +365,10 @@ pub struct FacadeBoundary;
 
 #[cfg(test)]
 mod tests {
+    extern crate alloc;
+
     use super::*;
+    use alloc::vec::Vec;
 
     #[test]
     fn facade_exposes_the_primary_api_types() {

@@ -97,6 +97,7 @@ pub(crate) fn is_atomic_profile(input: &[u8], parsed: &Codestream) -> bool {
 mod tests {
     use super::*;
     use crate::codestream;
+    use alloc::vec::Vec;
 
     fn fixture(components: usize) -> Vec<u8> {
         codestream::encode_planar_u8_no_decomp_test_fixture(5, 3, &vec![&[17; 15][..]; components])

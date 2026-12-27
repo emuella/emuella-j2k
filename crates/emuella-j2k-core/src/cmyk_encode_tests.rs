@@ -3,6 +3,7 @@
 //! general encoder writes none, and takes its samples as they are.
 
 use super::*;
+#[cfg(feature = "std")]
 use alloc::vec;
 
 fn labelled(components: u16) -> (ImageInfo, Vec<u8>) {
@@ -13,6 +14,7 @@ fn labelled(components: u16) -> (ImageInfo, Vec<u8>) {
     (info, samples.collect())
 }
 
+#[cfg(feature = "std")]
 #[test]
 fn an_encoder_of_grey_and_rgb_refuses_an_image_in_cmyk() {
     type Encoder = fn(ImageView<'_>) -> Result<Vec<u8>>;

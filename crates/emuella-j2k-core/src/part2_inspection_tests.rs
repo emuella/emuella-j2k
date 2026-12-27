@@ -84,6 +84,7 @@ fn every_decode_route_refuses_each_extension_by_name() {
                 named(refusal(decode_into(&input, &mut target, &options)));
                 named(refusal(decode_shape(&input, &options)));
                 // This route hands a request on or refuses it.
+                #[cfg(feature = "std")]
                 assert!(!matches!(
                     decode_htj2k_with_workspace(&input, &options, &mut Htj2kDecodeWorkspace::new(),),
                     Ok(Some(_))
@@ -145,6 +146,7 @@ fn an_htj2k_codestream_with_part_2_extensions_is_described_and_refused() {
     let detail = refusal(decode(&input, &options));
     assert!(detail.contains(Part2Extension::ArbitraryRegionOfInterest.name()));
     // This route hands an HTJ2K request on or refuses it, and does not decode.
+    #[cfg(feature = "std")]
     assert!(!matches!(
         decode_htj2k_with_workspace(&input, &options, &mut Htj2kDecodeWorkspace::new()),
         Ok(Some(_))

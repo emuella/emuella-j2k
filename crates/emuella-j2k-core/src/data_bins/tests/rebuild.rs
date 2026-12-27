@@ -10,7 +10,7 @@ pub(super) mod part2;
 
 use super::*;
 use alloc::collections::BTreeMap;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 
 const FORMS: [DataBinForm; 2] = [DataBinForm::Precincts, DataBinForm::Tiles];
 

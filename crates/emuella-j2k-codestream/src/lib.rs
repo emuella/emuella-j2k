@@ -29508,7 +29508,7 @@ fn write_component_samples(
 }
 
 /// [`write_component_samples`] into new storage.
-#[cfg(any(test, feature = "test-fixtures"))]
+#[cfg(all(feature = "std", any(test, feature = "test-fixtures")))]
 fn component_sample_slice_to_bytes(
     bits_per_sample: u8,
     signed: bool,

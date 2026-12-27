@@ -15,7 +15,12 @@
 //! and prepared selective Part 1 profiles are algorithmic; narrower compatibility
 //! rows remain explicitly profile-scoped or adapters.
 
+// The host test harness uses allocation macros and standard-library fixtures
+// even when testing the library without its std feature.
+#[cfg_attr(all(test, not(feature = "std")), macro_use(vec, format))]
 extern crate alloc;
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -116,7 +121,7 @@ pub use source_file::{
     read_source_file_icc_profiles, read_source_file_metadata,
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod htj2k_encode_tests {
     use super::*;
 
@@ -1003,7 +1008,7 @@ mod htj2k_codestream_component_zero_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod htj2k_native_component_grid_tests {
     use super::*;
 
@@ -1550,7 +1555,7 @@ mod htj2k_native_component_grid_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod htj2k_reduced_component_tests {
     use super::*;
 
@@ -5531,6 +5536,7 @@ mod jp2_header_validation_tests {
         wrap_jph(&ht_codestream(components), 5, 3, components, 7, None)
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn htmix_reaches_only_the_general_path() {
         fn unsupported<T>(result: Result<T>) {
@@ -5792,6 +5798,7 @@ mod jp2_header_validation_tests {
         );
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn invalid_mixed_signalling_precedes_unsupported_disposition() {
         let base = ht_codestream(1);
@@ -11466,7 +11473,7 @@ pub fn decode_partial_with_stop(
 /// Whether the general Part 1 path serves a partial request, checking that
 /// its description agrees with the image. Tests use it to separate admitted
 /// neighbours from requests that still fail.
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 fn general_part1_serves_partial(input: &[u8], options: &PartialDecodeOptions) -> bool {
     let Ok((image, route)) = decode_partial_routed(input, options) else {
         return false;
@@ -11562,7 +11569,7 @@ fn general_part1_serves_decode(input: &[u8], options: &DecodeOptions) -> bool {
 /// path does not take. The indices it serves must be exactly `served`, and
 /// those whose headers it admits but whose damaged data it refuses, without
 /// touching a caller's planes, exactly `damaged`. The caller checks the rest.
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 fn refused_by_general_part1_partial(
     inputs: Vec<Vec<u8>>,
     options: &PartialDecodeOptions,
@@ -11586,7 +11593,7 @@ fn refused_by_general_part1_partial(
 
 /// The neighbouring partial requests on one input that the general Part 1
 /// path does not take, as [`refused_by_general_part1_partial`] splits inputs.
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 fn partial_requests_refused_by_general_part1(
     input: &[u8],
     requests: Vec<PartialDecodeOptions>,
@@ -11611,7 +11618,7 @@ fn partial_requests_refused_by_general_part1(
 /// The neighbouring whole-image requests on one input that the general
 /// Part 1 path does not take, as [`refused_by_general_part1_partial`] splits
 /// inputs.
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 fn decode_requests_refused_by_general_part1(
     input: &[u8],
     requests: Vec<DecodeOptions>,
@@ -11635,7 +11642,7 @@ fn decode_requests_refused_by_general_part1(
 
 /// [`general_part1_refuses_partial_data`], and for a planar request also that
 /// caller-owned planes sized from the request's descriptors stay untouched.
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 fn general_part1_refuses_partial_data_atomically(
     input: &[u8],
     options: &PartialDecodeOptions,
@@ -11729,7 +11736,7 @@ fn assert_general_presentation_renders(input: &[u8]) {
 /// Whether the general Part 1 path admits a partial request from its headers
 /// but refuses its damaged data with a typed error. The headers describe the
 /// request, so only decoding can find the damage.
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 fn general_part1_refuses_partial_data(input: &[u8], options: &PartialDecodeOptions) -> bool {
     decode_partial_info(input, options).is_ok()
         && matches!(
@@ -11739,7 +11746,7 @@ fn general_part1_refuses_partial_data(input: &[u8], options: &PartialDecodeOptio
 }
 
 /// [`general_part1_refuses_partial_data`] for whole-image requests.
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 fn general_part1_refuses_decode_data(input: &[u8], options: &DecodeOptions) -> bool {
     decode_shape(input, options).is_ok()
         && matches!(decode(input, options), Err(J2kError::InvalidInput { .. }))
@@ -15920,7 +15927,8 @@ fn checked_byte_slice(input: &[u8], offset: usize, len: usize) -> Result<&[u8]> 
     })
 }
 
-#[cfg(feature = "std")]
+// The no-default tests also wrap fixtures with these JP2 writers.
+#[cfg(any(test, feature = "std"))]
 fn write_jp2_encode_output(
     info: &ImageInfo,
     codestream: &[u8],
@@ -15942,7 +15950,7 @@ fn write_jph_encode_output(
     container::write_contiguous_codestream_box(output, codestream).map_err(map_container_error)
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 fn write_baseline_container_header(
     info: &ImageInfo,
     kind: container::ContainerKind,
@@ -15982,7 +15990,7 @@ fn write_baseline_container_header(
     container::write_jp2_header_box(output, &header_children).map_err(map_container_error)
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 fn write_jp2_metadata_records(output: &mut Vec<u8>, records: &[MetadataRecord]) -> Result<()> {
     for record in records {
         match record.kind {
@@ -16020,7 +16028,7 @@ fn write_jp2_metadata_records(output: &mut Vec<u8>, records: &[MetadataRecord]) 
     Ok(())
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 fn fourcc_from_label(label: &str) -> Option<container::FourCc> {
     let bytes = label.as_bytes();
     if bytes.len() != 4 {
@@ -17367,7 +17375,7 @@ fn component_indices_within(count: u16, components: &ComponentSelection) -> Resu
 }
 
 /// [`interleave_planes_on_threads`] on the calling thread.
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 fn interleave_planes(
     planes: &[Vec<u8>],
     width: u32,
@@ -26363,6 +26371,7 @@ mod general_part1_tests {
 
     /// Compare the high-component adapter with a direct codestream-domain
     /// request that selects every layer.
+    #[cfg(feature = "std")]
     #[test]
     fn general_ht_decode_matches_the_high_component_adapter() {
         // The domain adapter serves component 0 of a high-component

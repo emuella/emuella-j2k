@@ -57,6 +57,10 @@ cargo check \
   -p emuella-j2k-transform \
   -p emuella-jpip \
   --no-default-features
+# Keep these separate so features from one package cannot mask missing imports
+# or references to std-only APIs in the other package's tests.
+cargo check -p emuella-j2k-core --tests --no-default-features
+cargo check -p emuella-j2k --tests --no-default-features
 env CARGO_TARGET_DIR="$fuzz_target" CARGO_BUILD_BUILD_DIR="$fuzz_target" cargo check \
   --manifest-path crates/emuella-j2k-codestream/fuzz/Cargo.toml \
   --all-targets \

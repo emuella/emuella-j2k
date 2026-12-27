@@ -1,5 +1,6 @@
 //! Caller decode budgets: header-only measurement and early rejection.
 use super::*;
+use alloc::string::ToString;
 
 const LARGE_SIDE: u32 = 8192;
 const LARGE_COMPONENTS: u64 = 4;
