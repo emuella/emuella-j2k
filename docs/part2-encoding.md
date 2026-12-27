@@ -700,9 +700,11 @@ holds all planes of the tile at once, four bytes for a sample, beside what a
 single component takes. The matrices and planes are part of the working bytes
 that `general_encode_requirements` tells. The marker segments count beside it, as
 above: 2, 4 or 8 bytes for each element, by its type, of the arrays that differ,
-and 1 or 2 for each index. Each tile's stages run on the thread that codes the
-tile, so an image of one tile transforms its components on one thread, and only
-its code-blocks are shared out. Deriving arrays shares the samples among threads.
+and 1 or 2 for each index. Each tile's component stages run on the thread
+that codes the tile. After those stages the encoder can
+[share standard wavelet levels and code-blocks](general-encode.md#threading).
+Special decompositions and kernels stay on the tile's thread.
+Deriving arrays shares the samples among threads.
 It takes a multiplication for each pair of components at each position.
 
 A decomposition has at most 32 levels and 255 further splits, and a kernel at most 64

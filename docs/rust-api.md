@@ -231,8 +231,8 @@ changes, quality layers and the optional marker segments, and
 
 | Field | Meaning |
 |---|---|
-| `max_threads` | The most threads, counting the calling one, at most `GeneralEncodeControl::MAX_THREADS`. Unset, it is the size of rayon's current pool with the `parallel` feature and one without. Their number never changes the codestream. |
-| `max_working_bytes` | The most working storage at once. `general_encode_requirements` tells the least of it before the samples exist; coded data adds to that, and so do the [tables and arrays of Part 2](part2-encoding.md#bounds) in the main header. |
+| `max_threads` | One [thread limit](general-encode.md#threading) for tiles, wavelet passes and code-blocks, counting the caller and capped at `GeneralEncodeControl::MAX_THREADS`. Unset, it is the size of rayon's current pool with the `parallel` feature and one without. A build without `std` always runs serially. Thread count never changes the codestream. |
+| `max_working_bytes` | The most working storage at once. `general_encode_requirements` gives the serial requirement before the samples exist. Coded data and the [tables and arrays of Part 2](part2-encoding.md#bounds) in the main header add to that. [Optional wavelet storage](general-encode.md#limits-and-storage) uses spare capacity within this limit. |
 | `max_output_bytes` | The longest codestream to return. Comments that alone take more are refused before any is copied. |
 | `stop` | An `AtomicBool` that ends the encode with `J2kError::Cancelled` once set. |
 

@@ -1,0 +1,201 @@
+diff --git a/crates/emuella-j2k-codestream/src/general_encode.rs b/crates/emuella-j2k-codestream/src/general_encode.rs
+index 28b6dfd8c5c7742d1ff7ef9d41b6e9d613384dae..4edd55e46f1805fe8c45f8d1d73bed48f5825aad 100644
+--- a/crates/emuella-j2k-codestream/src/general_encode.rs
++++ b/crates/emuella-j2k-codestream/src/general_encode.rs
+@@ -2447,7 +2447,7 @@ struct TileCoder<'e> {
+     workspace: Workspace,
+     coded: CodedTile<'e>,
+     execution: &'e Execution<'e>,
+-    /// The most threads that may code the code-blocks of a tile-component.
++    /// The most threads available within this tile, including the caller.
+     threads: usize,
+ }
+ 
+@@ -2495,8 +2495,22 @@ impl<'e> TileCoder<'e> {
+             }
+             let [red, green, blue] = &mut planes;
+             forward_reversible_color_transform(red, green, blue)?;
+-            for (part, plane) in parts().zip(planes) {
+-                self.code_reversible(&part, plane)?;
++            let mut prepared: [Option<Result<()>>; 3] = [None, None, None];
++            #[cfg(feature = "std")]
++            if self.threads > 1 && tile == grid.image && planes[0].len() >= THREAD_GRAIN {
++                let geometry = core::array::from_fn(|i| {
++                    tile_component(tile, options, i as u16, &image.components[i])
++                });
++                prepared = self.share_wavelets(&geometry, &mut planes)?;
++            }
++            for (part, mut plane) in parts().zip(planes) {
++                if let Some(result) = prepared[usize::from(part.index)].take() {
++                    result?;
++                    let stride = to_usize(part.geometry.rect.width())?;
++                    self.code_coefficients(&part, &mut plane, stride, 0.0)?;
++                } else {
++                    self.code_reversible(&part, plane)?;
++                }
+             }
+         } else if options.component_transform {
+             let mut planes = [Vec::new(), Vec::new(), Vec::new()];
+@@ -2521,6 +2535,74 @@ impl<'e> TileCoder<'e> {
+         Ok(())
+     }
+ 
++    /// The three planes already coexist after the reversible colour transform.
++    /// Join before coding any blocks. Keep failures in component order so even
++    /// a coding error in an earlier plane precedes a later transform error.
++    /// A missing result leaves that plane untouched for the ordinary path.
++    #[cfg(feature = "std")]
++    fn share_wavelets(
++        &mut self,
++        geometry: &[TileComponent<'_>; 3],
++        planes: &mut [Vec<i32>; 3],
++    ) -> Result<[Option<Result<()>>; 3]> {
++        let mut prepared = [None, None, None];
++        if geometry.iter().any(|g| g.shape.is_some() || g.levels == 0) {
++            return Ok(prepared);
++        }
++
++        // Equal sampling gives the planes the same extent. Every later
++        // low-pass rectangle fits these three lines of the longest axis.
++        let rect = geometry[0].rect;
++        let stride = to_usize(rect.width())?;
++        let length = stride
++            .max(to_usize(rect.height())?)
++            .checked_mul(3)
++            .ok_or(GeneralEncodeError::SizeOverflow)?;
++        let execution = self.execution;
++        let mut extra = [Store::new(execution), Store::new(execution)];
++        let mut count = 0;
++        for lines in extra.iter_mut().take(self.threads - 1) {
++            if lines.room(length).is_err() {
++                break;
++            }
++            lines.resize(length, 0);
++            count += 1;
++        }
++        if count == 0 {
++            return Ok(prepared);
++        }
++        let [own, others @ ..] = planes;
++        let [first, rest @ ..] = &mut prepared;
++        std::thread::scope(|scope| {
++            let jobs = others.iter_mut().zip(rest).zip(&mut extra[..count]);
++            for (index, ((plane, result), lines)) in jobs.enumerate() {
++                let worker = std::thread::Builder::new().spawn_scoped(scope, move || {
++                    *result = Some(forward_wavelet(
++                        &geometry[index + 1],
++                        plane,
++                        stride,
++                        lines,
++                        execution,
++                    ));
++                });
++                if worker.is_err() {
++                    break;
++                }
++            }
++            *first = Some(forward_wavelet(
++                &geometry[0],
++                own,
++                stride,
++                &mut self.workspace.lines,
++                execution,
++            ));
++        });
++        if prepared.contains(&Some(Err(GeneralEncodeError::Cancelled))) {
++            return Err(GeneralEncodeError::Cancelled);
++        }
++        Ok(prepared)
++    }
++
+     fn code_reversible(&mut self, part: &Part<'_>, mut plane: Vec<i32>) -> Result<()> {
+         let stride = to_usize(part.geometry.rect.width())?;
+         if let Some(shape) = part.geometry.shape {
+diff --git a/crates/emuella-j2k-codestream/src/general_encode/tests.rs b/crates/emuella-j2k-codestream/src/general_encode/tests.rs
+index 2c352c667e15b7581009a652d4841aa57f0bffe6..017b0be55d0e3728f35c338e8b7ea4b5000591b2 100644
+--- a/crates/emuella-j2k-codestream/src/general_encode/tests.rs
++++ b/crates/emuella-j2k-codestream/src/general_encode/tests.rs
+@@ -18,6 +18,83 @@ fn whole(image: &GeneralEncodeImage<'_>) -> Rect {
+         .image
+ }
+ 
++#[cfg(feature = "std")]
++#[test]
++fn colour_wavelets_take_only_the_available_lines_and_threads() {
++    // Each plane exceeds the ordinary 65536-sample grain. Check every
++    // coefficient at an odd origin and with different levels per component.
++    let (width, height) = (257, 259);
++    let component = grey(&[], width);
++    let components = [component];
++    let image = GeneralEncodeImage::new(width as u32, height as u32, &components).with_origin(3, 5);
++    let options = GeneralEncodeOptions::default();
++    let settings = Settings::plain(&options);
++    let geometry = [2, 1, 3].map(|levels| TileComponent {
++        levels,
++        ..tile_component(whole(&image), &settings, 0, &component)
++    });
++    let source = [3, 11, 19].map(|step| {
++        (0..width * height)
++            .map(|i| ((i * step) % 511) as i32 - 255)
++            .collect::<Vec<_>>()
++    });
++    let mut expected = source.clone();
++    for (g, plane) in geometry.iter().zip(&mut expected) {
++        forward_wavelet(g, plane, width, &mut Vec::new(), &Execution::unlimited()).unwrap();
++    }
++    let bytes = (3 * height * size_of::<i32>()) as u64;
++    for (threads, free, done) in [
++        (1, 2 * bytes, 0),
++        (8, bytes - 1, 0),
++        (8, bytes, 2),
++        (2, 2 * bytes, 2),
++        (8, 2 * bytes, 3),
++    ] {
++        let control = GeneralEncodeControl::default()
++            .with_max_threads(8)
++            .with_max_working_bytes(free + 100);
++        let execution = Execution::new(&control).unwrap();
++        let _other = execution.hold(100).unwrap();
++        let mut coder = TileCoder::new(&execution, threads, Detail::Segments);
++        let mut planes = source.clone();
++        let results = coder.share_wavelets(&geometry, &mut planes).unwrap();
++        assert_eq!(execution.held(), 100);
++        for (i, result) in results.iter().enumerate() {
++            assert_eq!(*result, (i < done).then_some(Ok(())));
++            let reference = if i < done { &expected } else { &source };
++            assert!(planes[i] == reference[i]);
++        }
++    }
++}
++
++#[cfg(feature = "std")]
++#[test]
++fn colour_wavelets_join_on_cancellation_and_skip_absent_levels() {
++    let options = GeneralEncodeOptions::default().with_decomposition_levels(2);
++    let settings = Settings::plain(&options);
++    let component = grey(&[], 17);
++    let rect = whole(&GeneralEncodeImage::new(17, 15, &[component]));
++    let mut geometry = [tile_component(rect, &settings, 0, &component); 3];
++    let control = GeneralEncodeControl::default().with_max_threads(3);
++    let execution = Execution::new(&control).unwrap();
++    let mut coder = TileCoder::new(&execution, 3, Detail::Segments);
++    let mut planes = [3, 4, 5].map(|sample| vec![sample; 17 * 15]);
++    geometry[2].levels = 0;
++    assert_eq!(
++        coder.share_wavelets(&geometry, &mut planes),
++        Ok([None, None, None])
++    );
++    geometry[2].levels = 2;
++    execution
++        .checks
++        .store(1, core::sync::atomic::Ordering::Relaxed);
++    assert_eq!(
++        coder.share_wavelets(&geometry, &mut planes),
++        Err(GeneralEncodeError::Cancelled)
++    );
++    assert_eq!(execution.held(), 0);
++}
++
+ fn refusal(
+     image: &GeneralEncodeImage<'_>,
+     options: &GeneralEncodeOptions,

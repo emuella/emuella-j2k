@@ -53,6 +53,7 @@ both use; other decoders [check it](#testing).
 | `general_encode/sets.rs` | The HT sets that layers with targets choose from |
 | `general_encode/part2.rs`, `arrays.rs`, `decorrelation.rs`, `trellis.rs`, `decomposition.rs`, `wavelet.rs` | The [extensions of Part 2](part2-encoding.md) |
 | `general_encode/execution.rs` | Threads, limits on storage and the stop flag |
+| `general_encode/lines.rs` | Complete columns and rows of a forward wavelet level shared among threads |
 
 The transforms come from `emuella-j2k-transform`, the reversible ones in their
 checked form and the irreversible ones in `f64`, the classic code-block encoder
@@ -1128,35 +1129,79 @@ image, the output, the stacks of threads, and records that are few and small
 beside the 128 KiB: a program that meters every allocation holds the encoder to
 it.
 
+The working bytes in `general_encode_requirements` include the serial line
+buffers. Sharing a wavelet level uses optional storage from the same
+`max_working_bytes` allowance. For an active rectangle of width W and height H
+each participating thread, including the caller, needs the following.
+
+| Storage | Amount per thread |
+|---|---|
+| References to disjoint parts of the rows | H mutable slice descriptors |
+| Panel of complete columns | 16 × H samples |
+| Column and line scratch, reused for rows | The larger of (L + 1) × H and L × W samples |
+
+For 5/3 each sample takes four bytes (`i32`) and L is two. For 9/7 each
+sample takes eight bytes (`f64`) and L is one. The descriptors and samples
+together may take at most 32 MiB for the level. For example, at 2048 × 2048
+on eight threads with 16-byte slice descriptors, this comes to 1,507,328 bytes
+for 5/3 or 2,621,440 bytes for 9/7.
+The encoder reduces the thread count to fit. It charges and fallibly reserves
+both buffers before changing a sample. If either reservation fails the encoder
+releases any storage and charges and uses the serial transform. It frees the
+descriptors after the column pass and the samples after the row pass, before
+the next level or code-block coding. No further component plane is needed.
+
 ## Threading
 
-The number of threads never changes the codestream. Where an image has as many
-tiles as there are threads, each thread codes and writes tiles of its own into
-its own buffers, a few at a time, and these are joined in tile order. Otherwise
-tiles follow one another and the threads share the code-blocks of each
-tile-component. Code-blocks are coded alone, from coefficients that are
-complete before coding starts, and are stored in component, resolution,
-precinct, sub-band and raster order whatever the progression. The transforms of
-a tile run on one thread.
+The number of threads never changes the codestream. One limit,
+`GeneralEncodeControl::max_threads`, covers tiles, wavelets and code-blocks,
+including the calling thread. Zero is invalid and the cap is 64. Left unset,
+the limit is the size of rayon's current pool with the `parallel` feature and
+one otherwise. A `std` build can use an explicit higher count even without
+`parallel`. The encoder starts its own scoped threads. A build without `std`
+runs serially.
 
-`GeneralEncodeControl::max_threads` sets the most threads, the calling one
-among them. Left unset, it is the size of rayon's current pool in a build with
-the `parallel` feature and one in any other, as for a decode, and 64 is the
-most either way. The threads are scoped ones of the encode's own. An image or
-tile-component of fewer than 65536 samples for each thread uses fewer, and so
-does one whose further threads would exceed `max_working_bytes`, or that the
-operating system gives no more. Several threads hold more coded data than one,
-so an encode that fails on several runs again on one, whose result stands. What
-one thread encodes within a limit any number therefore does, and an image with
-two faults has one error. The converse can fail near the limit: several threads
-grow storage in other steps than one, and may just fit where it does not.
+The encoder allows one thread per 65,536 samples, with at least the caller.
+With enough tiles for that count and enough storage, each thread codes whole
+tiles. These join in tile order. Each such worker uses one thread within its tile.
+Otherwise the encoder takes one tile at a time and can share each component's
+wavelet levels and then its code-blocks. This applies both when writing tiles
+as they are coded and when retaining them for layer selection.
 
-`GeneralEncodeControl::stop` is a flag that any thread may set. The encode reads
-it before each code-block, each level of a wavelet transform and each tile, and
-then returns `Cancelled` and no codestream. Planning reads it for each
-resolution level of each volume and component, for each precinct, and between
-sorts of at most 65536 packets, so that neither layers nor volumes nor precincts
-in extreme numbers delay it. The search for layers of a target size or quality
+Sample loading and the component transform stay on the tile's thread.
+Each standard 5/3 or 9/7 level can use as many threads as its own active area
+allows, with at least 16 columns and one row per thread. Each worker gathers
+up to 16 adjacent complete columns at a time, runs the checked line kernel
+on each and writes the coefficients back to its own part of every row.
+All workers join before the horizontal pass divides up the complete rows.
+That pass joins before the next level splits the low-pass rectangle. Every
+line keeps the phase and extension of the whole axis at this level. The 9/7
+kernel keeps the same order of floating-point operations.
+
+Levels with fewer than two useful threads, including single rows and columns,
+use the serial routine with its handling of lone high-pass samples. Special
+[Part 2 decompositions and kernels](part2-encoding.md#bounds) stay on the tile's
+thread. Code-blocks start only once the coefficients are complete and are
+stored in component, resolution, precinct, sub-band and raster order whatever
+the progression.
+
+If a thread cannot start in a wavelet pass, the caller joins those that started
+and completes the remaining groups. Errors are collected in group order.
+Several threads can hold more coded data than one, so an encode that fails on
+several runs again on one unless cancelled. The serial result stands. This
+keeps the same error for an image with several faults and preserves any
+success within a one-thread limit. Several threads may fit where one does
+not because their storage grows in different steps.
+
+`GeneralEncodeControl::stop` is a flag that any thread may set. The encoder
+reads it before each code-block, wavelet level and tile. On a shared level
+it also checks before each panel of columns and each row of the horizontal
+pass. Cancellation takes precedence over other worker errors. The encoder
+joins the workers and returns `Cancelled` without retrying.
+`encode_general_into` preserves the caller's original bytes on any error.
+Planning reads the flag for each resolution level of each volume and component,
+for each precinct, and between sorts of at most 65,536 packets to keep the
+wait bounded. The search for layers of a target size or quality
 reads it for each code-block of every trial, and for each precinct whose packets
 it measures. The search runs on one thread, and its choice does not depend on
 how many coded the image.
@@ -1339,10 +1384,14 @@ either is right, so the encoder is checked in layers.
   from the mask fails it. The whole codestream must decode as one without a
   region does, to the input samples where nothing is quantised.
 - **Threads, limits and cancellation.** The codestream of every kind of coding
-  is compared over numbers of threads, by tiles and by code-blocks. Each limit
-  is tested at the least value that one thread needs, which must serve any
-  number of them, and the output's length and the storage that the description
-  settles also at one byte less. A flag set at the start and one set while
+  is compared over numbers of threads, by tiles, wavelet lines and code-blocks.
+  The [wavelet tests](../crates/emuella-j2k-codestream/src/general_encode/lines/tests.rs)
+  compare complete planes against serial results, including padding, odd
+  origins, short final rows, singleton axes and the bits of 9/7 coefficients.
+  They require overlapping work in both passes, stop each pass from a worker
+  and simulate refused starts. Each limit is tested at the least value that
+  one thread needs, which must serve any number of them. The output length
+  and the storage settled by the description are also tested one byte short. A flag set at the start and one set while
   other threads work both stop the encode. In all of these the caller's vector
   must keep what it held. `general_encode_facade.rs`, beside the round trips,
   repeats that through the facade, with its errors and image views.
@@ -1358,10 +1407,15 @@ either is right, so the encoder is checked in layers.
   limit in a layer of a target size. The first three tile-parts of a 4K frame,
   with empty packets for the rest, must decode as that frame does at half the
   size.
-- **Allocations.** The `general_encode_allocations` example of the same crate
-  meters every allocation of an encode. The bytes held at once must be within
-  the limit given, on one thread and on four, over tiles, precincts, component
-  counts, transforms and coders. The workspace tests share its images.
+- **Allocations.** The [allocation meter](../crates/emuella-j2k-test-support/examples/general_encode_allocations.rs)
+  checks peak live allocations against working limits with the output reserved
+  beforehand. It covers one and four threads over tiles, precincts, component
+  counts, transforms and coders. At the ordinary grain it also requests eight
+  threads for a 129 × 4097 reversible tile and a 65 × 4097 irreversible tile
+  with layer size targets. These check serial requirements before samples
+  exist, serial stream digests, tight and generous limits, short output,
+  rollback and recovery. The [allocation refusal tests](../crates/emuella-j2k-test-support/tests/failed_allocations/lines.rs)
+  deny each optional buffer separately for both wavelets.
 - **Fuzzing.** `general_encode_round_trip` in the codestream crate's fuzz
   workspace takes an image, its regions of interest, coding, markers, threads
   and limits from its input, or a frame of a cinema profile, whole or with one
@@ -1371,7 +1425,13 @@ either is right, so the encoder is checked in layers.
   encode, and that on output exactly when the codestream is longer. Each prefix
   of its layers must decode as one layer of the same passes does. Layers of a
   target must decode in every prefix, those of target sizes in whole within the
-  last one.
+  last one. A first byte of 239 selects a single greyscale tile with a
+  standard wavelet, 8 or 16 bits, variable stride, origin and level count,
+  and widths around multiples of 16. This path compares the serial bytes
+  with a request for two, three, four or eight threads and checks a tight
+  working limit against the serial result. It decodes the complete stream
+  and compares reversible samples with the source. Fuzz and unit-test builds
+  use a grain of 64 samples.
 - **Extremes.** Images built from the signs of the filters' responses reach
   the worst-case coefficients at 25 to 27 bits. They round trip, or are
   refused as described above.
@@ -1726,6 +1786,13 @@ from a single set split across layers.
 
 ## Time and memory
 
+The observations below predate sharing wavelet lines in the general encoder.
+They describe the earlier serial transforms. For the current scheduling and
+storage rules see [Threading](#threading) and [Limits and storage](#limits-and-storage).
+The allocation meter tracks live allocations separately from the caller's
+preallocated output. Process resident memory can also include input data,
+thread stacks, allocator overhead and other runtime storage.
+
 Observed on 2026-12-24 on an AMD Ryzen 9 9950X3D with Rust 1.99, optimised, on
 one core and one thread. Each time is the least of five encodes of a generated
 image with slopes, edges and a little noise, 2048 samples a side for the first
@@ -1772,8 +1839,8 @@ More threads on an image of one tile, in ms:
 | 8-bit RGB, classic | 896 | 598 | 444 | 376 |
 | 8-bit RGB, HT cleanup | 417 | 353 | 316 | 289 |
 
-Transforms of a tile run on one thread, which leaves about 90 ms of the grey
-image and 280 ms of the RGB one that no number of threads shortens. Eight
+In those runs the transforms of a tile used one thread, leaving about 90 ms
+of the grey image and 280 ms of the RGB one outside the shared work. Eight
 threads held 2 to 17 per cent more memory than one at 8 bits, and 24 to 30 per
 cent more at 16.
 

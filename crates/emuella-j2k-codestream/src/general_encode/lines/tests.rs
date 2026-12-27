@@ -1,7 +1,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::time::Duration;
+use std::sync::{Condvar, Mutex};
 
 use super::*;
 use crate::general_encode::{
@@ -225,6 +227,70 @@ fn overflow_non_finite_values_and_cancellation_leave_no_charge() {
         Some(Err(GeneralEncodeError::Cancelled))
     );
     assert_eq!(execution.held(), 0);
+}
+
+#[test]
+fn both_passes_overlap_and_a_worker_can_stop_either_one() {
+    let (width, height) = (521, 277);
+    let caller = thread::current().id();
+    for cancel in [None, Some(0), Some(1)] {
+        let stop = AtomicBool::new(false);
+        let control = GeneralEncodeControl::default()
+            .with_max_threads(2)
+            .with_stop(&stop);
+        let execution = Execution::new(&control).unwrap();
+        let mut plane = vec![7; width * height];
+        let gates = [(); 2].map(|_| (Mutex::new([false; 2]), Condvar::new()));
+        let counts = [(); 2].map(|_| [AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let result = split(
+            [1, 3, width, height],
+            &mut plane,
+            width,
+            &execution,
+            execution.threads,
+            2,
+            |line, first, work| {
+                let axis = usize::from(line.len() == width);
+                let worker = usize::from(thread::current().id() != caller);
+                if counts[axis][worker].fetch_add(1, Ordering::Relaxed) == 0 {
+                    // Hold the first line in each group until the other
+                    // thread is also inside the kernel. A timeout fails
+                    // the test if execution becomes serial.
+                    let (gate, ready) = &gates[axis];
+                    let mut seen = gate.lock().unwrap();
+                    seen[worker] = true;
+                    ready.notify_all();
+                    let (seen, _) = ready
+                        .wait_timeout_while(seen, Duration::from_secs(10), |seen| !seen[1 - worker])
+                        .unwrap();
+                    assert!(seen[1 - worker], "no overlap on axis {axis}");
+                    if worker == 1 && cancel == Some(axis) {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                }
+                forward_reversible_5_3_line(line, first, work)
+            },
+        );
+        let [columns, rows] =
+            counts.map(|pair| pair.map(AtomicUsize::into_inner).into_iter().sum::<usize>());
+        match cancel {
+            None => {
+                assert_eq!(result, Some(Ok(())));
+                assert_eq!((columns, rows), (width, height));
+            }
+            Some(axis) => {
+                assert_eq!(result, Some(Err(GeneralEncodeError::Cancelled)));
+                if axis == 0 {
+                    assert!(columns < width);
+                    assert_eq!(rows, 0);
+                } else {
+                    assert_eq!(columns, width);
+                    assert!(rows < height);
+                }
+            }
+        }
+        assert_eq!(execution.held(), 0);
+    }
 }
 
 #[test]

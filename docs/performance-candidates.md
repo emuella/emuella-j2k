@@ -407,3 +407,51 @@ C/A satisfied the serial bound for this endpoint, but that does not prove a
 boundary benefit. B/A's present result did not reproduce the historical
 slowdown. C remains recoverable source only; no repair selection, production
 promotion, full-matrix qualification or automatic next experiment follows.
+
+## General encoder component wavelets
+
+The component-only experiment for [#318](https://github.com/emuella/emuella-j2k/issues/318)
+was set aside after discovery. In the general codestream encoder,
+`TileCoder::code` already holds three planes after the reversible colour
+transform. The experiment shared their independent checked 5/3 transforms
+between up to three threads on a single tile. Both ordinary writing and
+retained coding for layer selection use this caller. It left greyscale,
+colour without the component transform, irreversible coding and specialised
+Part 2 shapes on the previous path.
+
+| Identity | Value |
+|---|---|
+| Production base / tree | `a1d6ca6993b8c81100dee5b0d72356776cbc7802` / `2cb2399e7e8e01ab4045b152466922975508d7dd` |
+| Experiment commit / recovered tree | `09c1ad967a7ac643824e10c5d898f0adcecab1df` / `a58e4a8383c3945bb91ad7cec81dcc6db121a4ca` |
+| Complete source and tests | [general-component.patch.txt](performance-candidates/general-component.patch.txt) |
+| Patch SHA-256 | `497466e243b404a5d3a9df78689e2ee0e953eb41ead684cb643636d390f6b1b6` |
+
+The [isolated-index procedure](#exact-source-and-recovery) recovered the
+recorded tree from the production base. The patch changes two files. Its two
+dedicated tests cover coefficients at an odd origin, differing level counts,
+working and thread limits, a missing level and cancellation.
+
+Discovery compared in-memory `encode_general_with` on authored 2048 × 2048
+8-bit images, one tile, two reversible levels and classic style zero.
+RGB used the reversible component transform except in the last row.
+Each mean is from three adjacent pairs of fresh processes. All five cases
+produced the same complete bytes as production.
+
+| Image | Threads | Production mean (ms) | Component experiment mean (ms) |
+|---|---:|---:|---:|
+| RGB | 8 | 377.488 | 238.819 |
+| Greyscale | 8 | 120.825 | 120.315 |
+| RGB | 1 | 1108.447 | 1098.270 |
+| Greyscale | 1 | 351.111 | 348.931 |
+| RGB without component transform | 8 | 357.265 | 358.959 |
+
+Each extra worker needs three `i32` lines of the longer axis within the
+working limit. The caller must join before coding blocks, keep errors in
+component order, give cancellation priority and handle unstarted components
+on the original path. Sharing by component has no way to speed up a single
+greyscale plane. Sharing complete lines was selected for further assessment.
+Both mechanisms draw on the same tile thread budget and touch the same
+wavelet calls. Nesting them would need a new scheduling and storage design.
+There was no combined experiment, confirmation or memory qualification for
+the component alternative. Any future use needs fresh review and measurement
+against a contemporary base.
