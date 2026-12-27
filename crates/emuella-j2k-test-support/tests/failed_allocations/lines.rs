@@ -62,6 +62,7 @@ pub(super) fn check() {
         .install(parallel);
     whole();
     arbitrary_splits();
+    optional_panels();
     shared();
     #[cfg(unix)]
     required_window();
@@ -312,6 +313,47 @@ fn arbitrary_splits() {
             |error| matches!(error, J2kError::AllocationFailed { .. }),
         );
         LINE_BYTES.store(0, SeqCst);
+    }
+}
+
+/// Refuse the shared transform's two allocations separately. An encode must
+/// still return the serial bytes, even when it already has the first buffer.
+fn optional_panels() {
+    use emuella_j2k::{GeneralEncodeQuantization, GeneralEncodeStep};
+
+    // A single level with two workers at the production grain. The samples
+    // cross a panel boundary and reach the short panel at the right edge.
+    let (width, height) = (521, 277);
+    let mut samples = vec![128; width * height];
+    samples[width + 15..width + 17].copy_from_slice(&[0, 255]);
+    samples[width * height - 1] = 1;
+    let component = GeneralEncodeComponent::new(8, false, &samples, width);
+    let options = GeneralEncodeOptions::default().with_decomposition_levels(1);
+    let markers = GeneralEncodeMarkers::default();
+    let step = GeneralEncodeStep::new(8, 0).unwrap();
+    for (quantization, lines, bytes) in [
+        (GeneralEncodeQuantization::Reversible, 2, size_of::<i32>()),
+        (
+            GeneralEncodeQuantization::ScalarDerived(step),
+            1,
+            size_of::<f64>(),
+        ),
+    ] {
+        let components = [component.with_quantization(quantization)];
+        let image = GeneralEncodeImage::new(width as u32, height as u32, &components);
+        let encode = |threads| {
+            let control = GeneralEncodeControl::default().with_max_threads(threads);
+            encode_general_with(&image, &options, &markers, &control)
+        };
+        let expected = encode(1).unwrap();
+        // Each worker has a panel, scratch shared between passes, and one
+        // mutable slice descriptor for each row.
+        let scratch = 2 * (16 * height + ((lines + 1) * height).max(lines * width)) * bytes;
+        let rows = 2 * height * size_of::<&mut [i32]>();
+        for size in [scratch, rows] {
+            assert_eq!(refuse_one(size, 0, || encode(2)).unwrap(), expected);
+        }
+        assert_eq!(encode(2).unwrap(), expected);
     }
 }
 
