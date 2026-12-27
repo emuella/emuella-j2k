@@ -49,6 +49,8 @@ mod distortion;
 mod execution;
 mod geometry;
 mod layers;
+#[cfg(feature = "std")]
+mod lines;
 mod markers;
 mod packet;
 mod part2;
@@ -2447,7 +2449,7 @@ struct TileCoder<'e> {
     workspace: Workspace,
     coded: CodedTile<'e>,
     execution: &'e Execution<'e>,
-    /// The most threads that may code the code-blocks of a tile-component.
+    /// The most threads for the transforms or code-blocks of a tile-component.
     threads: usize,
 }
 
@@ -2528,7 +2530,14 @@ impl<'e> TileCoder<'e> {
             wavelet::analyse(&mut plane, part.index, geometry, shape, self.execution)?;
         } else {
             let lines = &mut self.workspace.lines;
-            forward_wavelet(&part.geometry, &mut plane, stride, lines, self.execution)?;
+            forward_wavelet(
+                &part.geometry,
+                &mut plane,
+                stride,
+                lines,
+                self.execution,
+                self.threads,
+            )?;
         }
         self.code_coefficients(part, &mut plane, stride, 0.0)
     }
@@ -2541,7 +2550,14 @@ impl<'e> TileCoder<'e> {
         } else {
             let lines = &mut self.workspace.real_lines;
             let geometry = &part.geometry;
-            forward_irreversible_wavelet(geometry, &mut plane, stride, lines, self.execution)?;
+            forward_irreversible_wavelet(
+                geometry,
+                &mut plane,
+                stride,
+                lines,
+                self.execution,
+                self.threads,
+            )?;
         }
         if part.quantization.trellis {
             // The coefficients take twice the storage of indices, and the marks
@@ -3039,10 +3055,26 @@ fn forward_wavelet(
     stride: usize,
     lines: &mut Vec<i32>,
     execution: &Execution<'_>,
+    _threads: usize,
 ) -> Result<()> {
     for area in level_areas(geometry) {
         execution.check()?;
         let area @ [x0, y0, width, height] = area?;
+        #[cfg(feature = "std")]
+        if _threads > 1
+            && let Some(result) = lines::split(
+                area,
+                plane,
+                stride,
+                execution,
+                _threads,
+                2,
+                crate::transform::forward_reversible_5_3_line,
+            )
+        {
+            result?;
+            continue;
+        }
         let config = Reversible53Config {
             width,
             height,
@@ -3070,10 +3102,26 @@ fn forward_irreversible_wavelet(
     stride: usize,
     lines: &mut Vec<f64>,
     execution: &Execution<'_>,
+    _threads: usize,
 ) -> Result<()> {
     for area in level_areas(geometry) {
         execution.check()?;
         let area @ [x0, y0, width, height] = area?;
+        #[cfg(feature = "std")]
+        if _threads > 1
+            && let Some(result) = lines::split(
+                area,
+                plane,
+                stride,
+                execution,
+                _threads,
+                1,
+                crate::transform::forward_irreversible_9_7_f64_line,
+            )
+        {
+            result?;
+            continue;
+        }
         let config = Irreversible97Config {
             width,
             height,

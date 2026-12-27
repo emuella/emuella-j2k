@@ -949,6 +949,49 @@ pub fn inverse_irreversible_9_7_f64(
     validate_finite_irreversible_samples(plane, config)
 }
 
+/// Apply one complete row or column of [`forward_reversible_5_3`] in place.
+///
+/// The first sample lies in band `first`. The result has low-pass
+/// coefficients first. The caller supplies two scratch lines and samples
+/// in the signed 32-bit range. Every lifting step checks for overflow.
+pub fn forward_reversible_5_3_line(
+    line: &mut [i32],
+    first: TransformBand,
+    scratch: &mut [i32],
+) -> Result<(), TransformError> {
+    let len = line.len();
+    if len == 0 {
+        return Err(TransformError::EmptyPlane);
+    }
+    let required = len.checked_mul(2).ok_or(TransformError::SizeOverflow)?;
+    if scratch.len() < required {
+        return Err(TransformError::ScratchTooSmall {
+            required,
+            actual: scratch.len(),
+        });
+    }
+    let (read, coeffs) = scratch.split_at_mut(len);
+    transform_line_forward(line, low_sample_count(len, first), first, read, coeffs)
+}
+
+/// Apply one complete row or column of [`forward_irreversible_9_7_f64`]
+/// in place, with its first sample in band `first` and one scratch line.
+pub fn forward_irreversible_9_7_f64_line(
+    line: &mut [f64],
+    first: TransformBand,
+    scratch: &mut [f64],
+) -> Result<(), TransformError> {
+    let low = low_sample_count(line.len(), first);
+    validate_line(line.len(), low, first, scratch.len())?;
+    let check = |values: &[f64]| match values.iter().position(|v| !v.is_finite()) {
+        None => Ok(()),
+        Some(index) => Err(TransformError::NonFiniteSample { index }),
+    };
+    check(line)?;
+    forward_irreversible_9_7_line(line, low, first, scratch);
+    check(line)
+}
+
 /// Apply one line of [`inverse_reversible_5_3`] in place.
 ///
 /// `line` holds one row or column of a level in the layout that function
@@ -2164,6 +2207,50 @@ fn floor_div2_sum_bounded(a: i32, b: i32) -> i32 {
 
 fn floor_div4_sum_plus_two_bounded(a: i32, b: i32) -> i32 {
     a.wrapping_add(b).wrapping_add(2) >> 2
+}
+
+#[cfg(test)]
+mod forward_line_tests {
+    use super::*;
+
+    #[test]
+    fn checked_lines_reject_short_buffers_and_invalid_samples() {
+        let first = TransformBand::Low;
+        assert_eq!(
+            forward_reversible_5_3_line(&mut [], first, &mut []),
+            Err(TransformError::EmptyPlane)
+        );
+        assert_eq!(
+            forward_irreversible_9_7_f64_line(&mut [], first, &mut []),
+            Err(TransformError::EmptyPlane)
+        );
+        assert_eq!(
+            forward_reversible_5_3_line(&mut [1, 2], first, &mut [0; 3]),
+            Err(TransformError::ScratchTooSmall {
+                required: 4,
+                actual: 3
+            })
+        );
+        assert_eq!(
+            forward_irreversible_9_7_f64_line(&mut [1.0, 2.0], first, &mut [0.0; 1]),
+            Err(TransformError::ScratchTooSmall {
+                required: 2,
+                actual: 1
+            })
+        );
+        assert_eq!(
+            forward_reversible_5_3_line(&mut [i32::MAX, i32::MIN], first, &mut [0; 4]),
+            Err(TransformError::ArithmeticOverflow)
+        );
+        assert_eq!(
+            forward_irreversible_9_7_f64_line(&mut [1.0, f64::NAN], first, &mut [0.0; 2]),
+            Err(TransformError::NonFiniteSample { index: 1 })
+        );
+        assert!(matches!(
+            forward_irreversible_9_7_f64_line(&mut [f64::MAX; 2], first, &mut [0.0; 2]),
+            Err(TransformError::NonFiniteSample { .. })
+        ));
+    }
 }
 
 #[cfg(test)]

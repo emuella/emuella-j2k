@@ -192,7 +192,7 @@ fn a_level_of_part_1_is_that_of_part_1() {
                     if reversible {
                         let (mut own, mut part_1) = (samples.clone(), samples.clone());
                         analyse(&mut own, 0, &two, shape, &execution).unwrap();
-                        forward_wavelet(&one, &mut part_1, stride, &mut Vec::new(), &execution)
+                        forward_wavelet(&one, &mut part_1, stride, &mut Vec::new(), &execution, 1)
                             .unwrap();
                         for (place, (own, part_1)) in own.iter().zip(&part_1).enumerate() {
                             assert!(!high(place) || own == part_1, "{rect:?} {place}");
@@ -207,6 +207,7 @@ fn a_level_of_part_1_is_that_of_part_1() {
                             stride,
                             &mut Vec::new(),
                             &execution,
+                            1,
                         )
                         .unwrap();
                         for (place, (own, part_1)) in own.iter().zip(&part_1).enumerate() {

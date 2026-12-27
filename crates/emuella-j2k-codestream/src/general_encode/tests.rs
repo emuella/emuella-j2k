@@ -2226,6 +2226,7 @@ fn worst_case(level: u8, start: u64, length: usize, reversible: bool) -> [(f64, 
                 length,
                 &mut Vec::new(),
                 &Execution::unlimited(),
+                1,
             )
             .unwrap();
             plane.into_iter().map(f64::from).collect()
@@ -2237,6 +2238,7 @@ fn worst_case(level: u8, start: u64, length: usize, reversible: bool) -> [(f64, 
                 length,
                 &mut Vec::new(),
                 &Execution::unlimited(),
+                1,
             )
             .unwrap();
             plane
@@ -2314,6 +2316,7 @@ fn a_lone_odd_sample_doubles() {
             stride,
             &mut Vec::new(),
             &Execution::unlimited(),
+            1,
         )
         .unwrap();
         forward_irreversible_wavelet(
@@ -2322,6 +2325,7 @@ fn a_lone_odd_sample_doubles() {
             stride,
             &mut Vec::new(),
             &Execution::unlimited(),
+            1,
         )
         .unwrap();
         (reversible, real)
