@@ -10,16 +10,22 @@ beside the Python that runs it. Nothing is published.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
+import tomllib
+import zipfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 
 import release_bundle as release  # noqa: E402
+import release_runtime  # noqa: E402
 
 CRATE = release.ROOT / "crates/emuella-j2k-python"
+sys.path.insert(0, str(CRATE))
+import emuella_build  # noqa: E402
 # What Cargo calls the extension depends on the system.
 EXTENSION = {"win32": "emuella_j2k.dll", "darwin": "libemuella_j2k.dylib"}.get(
     sys.platform, "libemuella_j2k.so"
@@ -27,14 +33,26 @@ EXTENSION = {"win32": "emuella_j2k.dll", "darwin": "libemuella_j2k.dylib"}.get(
 # The names by which every version of Python finds one for the stable ABI.
 MEMBER = f"emuella_j2k/emuella_j2k{'.pyd' if release.WINDOWS else '.abi3.so'}"
 PIP = ["-m", "pip", "--disable-pip-version-check"]
-# Names the package that the tests are to import, and what they need beside it.
+# Run in the consumer interpreter, in the same process as the binding tests.
 IDENTITY = """\
-import importlib.metadata, pathlib, sys
-import emuella_j2k, numpy
-place = pathlib.Path(emuella_j2k.__file__).resolve()
-assert place.is_relative_to(pathlib.Path(sys.prefix).resolve()), place
-assert emuella_j2k.version() == importlib.metadata.version("emuella-j2k")
-print(f"emuella-j2k {emuella_j2k.version()} and numpy {numpy.__version__} for Python {sys.version}")
+import hashlib, importlib.metadata, json, pathlib, sys, sysconfig, unittest
+import emuella_j2k, emuella_j2k.emuella_j2k as native, numpy
+package = importlib.metadata.distribution("emuella-j2k")
+assert emuella_j2k.version() == package.version
+assert sys.implementation.name == "cpython" and not sysconfig.get_config_var("Py_GIL_DISABLED")
+for module, name, expected in ((emuella_j2k, "emuella_j2k/__init__.py", sys.argv[1]),
+                               (native, sys.argv[2], sys.argv[3])):
+    loaded = pathlib.Path(module.__file__).resolve()
+    assert loaded.is_relative_to(pathlib.Path(sys.prefix).resolve()), loaded
+    assert loaded == package.locate_file(name).resolve(), loaded
+    assert hashlib.sha256(loaded.read_bytes()).hexdigest() == expected, loaded
+suite = unittest.defaultTestLoader.discover("tests")
+result = unittest.TextTestRunner().run(suite)
+if not result.wasSuccessful() or result.testsRun == len(result.skipped):
+    raise SystemExit("no successful binding tests")
+print(json.dumps(dict(python=sys.version.split()[0], numpy=numpy.__version__,
+                      version=package.version, extension=sys.argv[2], sha256=sys.argv[3],
+                      tests=result.testsRun, skipped=len(result.skipped))))
 """
 
 
@@ -45,25 +63,69 @@ def one(directory: Path, pattern: str) -> Path:
     return found[0]
 
 
+def venv(base: str, place: Path, environment: dict[str, str]) -> Path:
+    release.run([base, "-I", "-m", "venv", place], cwd=place.parent, env=environment)
+    return place / ("Scripts/python.exe" if release.WINDOWS else "bin/python")
+
+
 def install(base: str, wheel: Path, place: Path, environment: dict[str, str]) -> Path:
-    """Install the wheel, and the numpy that it asks for, in an environment of its own."""
-    release.run([base, "-m", "venv", place], env=environment)
-    python = place / ("Scripts/python.exe" if release.WINDOWS else "bin/python")
-    wanted = ["--require-hashes", "-r", CRATE / "tests/requirements.txt"]
+    """Install the wheel and its NumPy floor in a fresh environment."""
+    python = venv(base, place, environment)
+    wanted = ["--require-hashes", "-r", place.parent / "tests/requirements.txt"]
     release.run([python, *PIP, "install", "--no-deps", "--only-binary", ":all:", *wanted],
-                env=environment)
-    release.run([python, *PIP, "install", "--no-index", "--no-deps", wheel], env=environment)
-    release.run([python, *PIP, "check"], env=environment)
+                cwd=place, env=environment)
+    release.run([python, *PIP, "install", "--no-index", "--no-deps", wheel], cwd=place, env=environment)
+    release.run([python, *PIP, "check"], cwd=place, env=environment)
     return python
 
 
-def use(python: Path, place: Path, environment: dict[str, str]) -> str:
-    """Run the binding's tests against the installed package."""
-    identity = release.answer([python, "-I", "-c", IDENTITY], cwd=place, env=environment)
-    release.run([python, "-I", "-B", "-m", "unittest", "discover", "-s", place / "tests",
-                 "-p", "test_*.py"],
-                cwd=place, env=environment | {"EMUELLA_PYTHON_FIXTURES": str(place / "fixtures")})
-    return identity
+def use(wheel: Path, bases: list[str], place: Path, evidence: Path, label: str) -> None:
+    """Bind each installation to the same archive and native library bytes."""
+    digest = release.sha256_bytes(wheel.read_bytes())
+    with zipfile.ZipFile(wheel) as archive:
+        module = release.sha256_bytes(archive.read("emuella_j2k/__init__.py"))
+        extension = release.sha256_bytes(archive.read(MEMBER))
+        inspected = place / label / Path(MEMBER).name
+        inspected.parent.mkdir()
+        inspected.write_bytes(archive.read(MEMBER))
+    release_runtime.inspect(inspected, evidence, label)
+    identities = []
+    environment = release.clean_environment()
+    for number, base in enumerate(bases):
+        python = install(base, wheel, place / f"{label} {number}", environment)
+        if release.sha256_bytes(wheel.read_bytes()) != digest:
+            raise release.ReleaseError("the wheel changed during installation")
+        result = json.loads(release.answer(
+            [python, "-I", "-B", "-c", IDENTITY, module, MEMBER, extension],
+            cwd=place, env=environment | {"EMUELLA_PYTHON_FIXTURES": str(place / "fixtures")},
+        ))
+        result["wheel_sha256"] = digest
+        identities.append(result)
+        print(label, result)
+    if label == "wheel" and os.environ.get("GITHUB_ACTIONS") == "true":
+        versions = [entry["python"].rsplit(".", 1)[0] for entry in identities]
+        if sorted(versions) != ["3.10", "3.11", "3.12", "3.13", "3.14"]:
+            raise release.ReleaseError(f"incomplete or duplicate CPython matrix: {versions}")
+    (evidence / f"installed-{label}.txt").write_text(
+        "".join(json.dumps(entry) + "\n" for entry in identities), "utf-8"
+    )
+
+
+def rebuild(source: Path, place: Path, rebuilt: Path) -> Path:
+    """Use the source archive's PEP 517 backend with a fresh target and pinned tools."""
+    target = place / "target"
+    environment = release.clean_environment()
+    builder = venv(sys.executable, place / "builder", environment)
+    release.run([builder, *PIP, "install", "--only-binary", ":all:", "maturin==1.14.1"],
+                env=environment, cwd=place)
+    toolchain = tomllib.loads((release.ROOT / "rust-toolchain.toml").read_text("utf-8"))
+    environment.update({key: os.environ[key] for key in ("RUSTUP_HOME", "CARGO_HOME")
+                        if key in os.environ})
+    environment.update(CARGO_TARGET_DIR=str(target), RUSTUP_TOOLCHAIN=toolchain["toolchain"]["channel"],
+                       PATH=str(builder.parent) + os.pathsep + environment["PATH"])
+    release.run([builder, *PIP, "wheel", "--no-build-isolation", "--no-cache-dir", "--no-deps",
+                 "--no-index", "--wheel-dir", rebuilt, source], env=environment, cwd=place)
+    return target / "release" / EXTENSION
 
 
 def make(chosen: Path | None, pythons: list[str]) -> None:
@@ -74,8 +136,9 @@ def make(chosen: Path | None, pythons: list[str]) -> None:
     if any(directory.exists() for directory in (distributions, rebuilt)):
         raise release.ReleaseError(f"{evidence} has distributions already; remove them first")
     manifest = ["--manifest-path", CRATE / "Cargo.toml", "--out", distributions]
-    release.run([sys.executable, "-m", "maturin", "build", "--release", "--locked",
-                 "--interpreter", sys.executable, *manifest], cwd=release.ROOT)
+    with emuella_build.rust_notices():
+        release.run([sys.executable, "-m", "maturin", "build", "--release", "--locked",
+                     "--interpreter", sys.executable, *manifest], cwd=release.ROOT)
     release.run([sys.executable, "-m", "maturin", "sdist", *manifest], cwd=release.ROOT)
     inspection = [
         sys.executable, release.ROOT / "scripts/check-python-distributions.py",
@@ -84,28 +147,17 @@ def make(chosen: Path | None, pythons: list[str]) -> None:
     ]
     release.run(inspection)
 
-    environment = release.clean_environment()
     with release.clean_place() as place:
         release.run(["cargo", "run", "--release", "--locked", "-p", "emuella-j2k-test-support",
                      "--example", "python_binding_fixtures", "--", place / "fixtures"],
                     cwd=release.ROOT)
         shutil.copytree(CRATE / "tests", place / "tests")
-        identities = []
-        for number, base in enumerate(pythons or [sys.executable]):
-            python = install(base, one(distributions, "*.whl"), place / f"python {number}",
-                             environment)
-            identities.append(use(python, place, environment))
-        (evidence / "installed-wheel.txt").write_text(
-            "".join(f"{identity}\n" for identity in identities), encoding="utf-8"
-        )
-        # The build of the source distribution shares nothing with the first.
-        target = place / "target"
-        release.run([sys.executable, *PIP, "wheel", "--no-cache-dir", "--no-deps", "--wheel-dir",
-                     rebuilt, one(distributions, "*.tar.gz")],
-                    env=os.environ | {"CARGO_TARGET_DIR": str(target)})
+        use(one(distributions, "*.whl"), pythons or [sys.executable], place, evidence, "wheel")
+        binary = rebuild(one(distributions, "*.tar.gz"), place, rebuilt)
         release.run([*inspection, "--rebuilt-wheel-dir", rebuilt,
-                     "--rebuilt-wheel-binary", target / "release" / EXTENSION])
-    print(f"Python: {one(distributions, '*.whl').name} passed:", *identities, sep="\n")
+                     "--rebuilt-wheel-binary", binary])
+        use(one(rebuilt, "*.whl"), [sys.executable], place, evidence, "rebuilt-wheel")
+    print(f"Python: {one(distributions, '*.whl').name} and independent rebuild passed")
 
 
 if __name__ == "__main__":

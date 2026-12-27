@@ -1,6 +1,7 @@
 [build-system]
 requires = ["maturin>=1.14.1,<2"]
-build-backend = "maturin"
+build-backend = "emuella_build"
+backend-path = ["."]
 
 [project]
 name = "emuella-j2k"
@@ -15,6 +16,7 @@ license-files = [
   "THIRD_PARTY.md",
   "THIRD_PARTY_DEPENDENCIES.md",
   "THIRD_PARTY_LICENSES/**/*",
+  "RUST-LIBRARY-NOTICES.html",
 ]
 # The oldest version is also that of the stable ABI in Cargo.toml, and hosted CI
 # runs the binding's tests on each version of the classifiers.
@@ -36,4 +38,5 @@ classifiers = [
 
 [tool.maturin]
 module-name = "emuella_j2k"
+include = [{ path = "emuella_build.py", format = "sdist" }]
 features = ["pyo3/extension-module"]

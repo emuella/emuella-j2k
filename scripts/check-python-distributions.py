@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import csv
+import io
+import re
 import hashlib
 import stat
 import sys
@@ -16,12 +20,16 @@ from pathlib import Path, PurePosixPath
 
 sys.dont_write_bytecode = True
 
+import release_bundle as release  # noqa: E402
 from package_legal_policy import notice_errors  # noqa: E402
 from public_tree_policy import content_policy_errors, sha256_bytes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON_PROJECT = ROOT / "crates/emuella-j2k-python"
 STABLE_ABI = "cp310-abi3"
+PROJECT = tomllib.loads((PYTHON_PROJECT / "pyproject.toml").read_text("utf-8"))
+DIST = "emuella_j2k-" + PROJECT["project"]["version"]
+INFO = DIST + ".dist-info"
 EXPECTED_LICENSE_EXPRESSION = "Apache-2.0 AND BSD-2-Clause"
 EXPECTED_TOP_LEVEL_LEGAL_FILES = (
     "LICENSE-APACHE-2.0",
@@ -71,6 +79,7 @@ def safe_archive_path(name: str) -> bool:
     path = PurePosixPath(name)
     return (
         bool(name)
+        and path.as_posix() == name
         and not path.is_absolute()
         and ".." not in path.parts
         and "\\" not in name
@@ -103,7 +112,10 @@ def check_metadata(
             f"{label}: License-Expression {expression!r} does not match "
             f"{EXPECTED_LICENSE_EXPRESSION!r}"
         )
-    project = tomllib.loads((PYTHON_PROJECT / "pyproject.toml").read_text("utf-8"))
+    project = PROJECT
+    for field in ("Name", "Version"):
+        if metadata.get_all(field) != [project["project"][field.lower()]]:
+            errors.append(f"{label}: wrong {field} metadata")
     requirements = metadata.get_all("Requires-Dist", [])
     if requirements != project["project"]["dependencies"]:
         errors.append(f"{label}: Requires-Dist {requirements!r} is not what pyproject.toml has")
@@ -133,6 +145,24 @@ def member_manifest(names: list[str]) -> str:
     return "".join(f"{name}\n" for name in sorted(names))
 
 
+def check_record(archive: zipfile.ZipFile, errors: list[str], label: str) -> None:
+    record = f"{INFO}/RECORD"
+    if record not in archive.namelist():
+        errors.append(f"{label}: missing RECORD")
+        return
+    expected = {record: ("", "")}
+    for name in archive.namelist():
+        if name != record:
+            data = archive.read(name)
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+            expected[name] = ("sha256=" + digest, str(len(data)))
+    for row in csv.reader(io.StringIO(archive.read(record).decode("utf-8"))):
+        if len(row) != 3 or expected.pop(row[0], None) != tuple(row[1:]):
+            errors.append(f"{label}: unexpected or incorrect RECORD entry {row!r}")
+    if expected:
+        errors.append(f"{label}: RECORD is missing {sorted(expected)}")
+
+
 def check_wheel(
     wheel_path: Path,
     expected_binary_path: Path,
@@ -151,6 +181,16 @@ def check_wheel(
             )
             if len(names) != len(set(names)):
                 errors.append(f"{label}: archive contains duplicate member names")
+            expected_members = {
+                "emuella_j2k/__init__.py", str(expected_binary_member),
+                f"{INFO}/METADATA", f"{INFO}/WHEEL", f"{INFO}/RECORD",
+                f"{INFO}/sboms/emuella-j2k-python.cyclonedx.json",
+                *(f"{INFO}/licenses/{name}" for name in legal_sources),
+            }
+            if set(names) != expected_members:
+                errors.append(f"{label}: unexpected or missing members {sorted(set(names) ^ expected_members)}")
+                return
+            check_record(archive, errors, label)
             compiled_extensions = [
                 info
                 for info in infos
@@ -158,7 +198,10 @@ def check_wheel(
                 and PurePosixPath(info.filename).suffix.lower()
                 in COMPILED_EXTENSION_SUFFIXES
             ]
-            binary_exceptions: dict[PurePosixPath, str] = {}
+            binary_exceptions = {
+                PurePosixPath(INFO, "licenses", release.RUST_NOTICES):
+                    sha256_bytes(legal_sources[release.RUST_NOTICES])
+            }
             compiled_paths = {
                 PurePosixPath(info.filename) for info in compiled_extensions
             }
@@ -229,8 +272,10 @@ def check_wheel(
             tags = BytesParser(policy=policy.default).parsebytes(archive.read(wheel_name)).get_all(
                 "Tag", []
             )
-            if not tags or not all(tag.startswith(f"{STABLE_ABI}-") for tag in tags):
-                errors.append(f"{label}: tags {tags!r} are not all for {STABLE_ABI}")
+            platform = r"win_amd64" if release.WINDOWS else r"(?:(?:manylinux_2_\d+)|linux)_x86_64"
+            if (len(tags) != 1 or not re.fullmatch(f"{STABLE_ABI}-{platform}", tags[0])
+                    or wheel_path.name != f"{DIST}-{tags[0]}.whl"):
+                errors.append(f"{label}: unexpected platform, ABI or filename for tags {tags!r}")
 
             license_root = PurePosixPath(metadata_name).parent / "licenses"
             expected_members = {
@@ -261,6 +306,42 @@ def check_wheel(
         errors.append(f"{label}: cannot inspect {wheel_path}: {error}")
 
 
+def sdist_inputs(legal_sources: dict[str, bytes]) -> dict[str, bytes | dict]:
+    """Mirror only maturin's workspace pruning, inherited readmes and manifest relocation."""
+    workspace = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))
+    members = workspace["workspace"]["members"]
+    manifests = {}
+    pending = [PYTHON_PROJECT.relative_to(ROOT).as_posix()]
+    while pending:
+        member = pending.pop()
+        manifest = tomllib.loads((ROOT / member / "Cargo.toml").read_text("utf-8"))
+        manifests[member] = manifest
+        for dependency in manifest.get("dependencies", {}):
+            child = f"crates/{dependency}"
+            if child in members and child not in manifests:
+                pending.append(child)
+    workspace["workspace"]["members"] = [name for name in members if name in manifests]
+    project = tomllib.loads((PYTHON_PROJECT / "pyproject.toml").read_text("utf-8"))
+    project["tool"]["maturin"]["manifest-path"] = "crates/emuella-j2k-python/Cargo.toml"
+    expected = {
+        **legal_sources,
+        "Cargo.toml": workspace,
+        "Cargo.lock": (ROOT / "Cargo.lock").read_bytes(),
+        "pyproject.toml": project,
+        "emuella_build.py": (PYTHON_PROJECT / "emuella_build.py").read_bytes(),
+    }
+    tracked = release.answer(["git", "ls-files", "-z", "--", *manifests], cwd=ROOT)
+    for name in tracked.split("\0"):
+        if name and "/fuzz/" not in name and name != "crates/emuella-j2k-python/pyproject.toml":
+            expected[name] = (ROOT / name).read_bytes()
+    for member, manifest in manifests.items():
+        if manifest["package"].get("readme") == {"workspace": True}:
+            manifest["package"]["readme"] = "README.md"
+            expected[f"{member}/README.md"] = (ROOT / "README.md").read_bytes()
+        expected[f"{member}/Cargo.toml"] = manifest
+    return expected
+
+
 def check_sdist(
     sdist_path: Path,
     evidence_dir: Path,
@@ -289,12 +370,17 @@ def check_sdist(
             errors.extend(f"sdist: {error}" for error in notice_errors(notices, names))
 
             roots = {PurePosixPath(name).parts[0] for name in names if name}
-            if len(roots) != 1:
+            if roots != {DIST} or sdist_path.name != f"{DIST}.tar.gz":
                 errors.append(
                     f"sdist: expected one archive root, found {sorted(roots)!r}"
                 )
                 return
-            root = PurePosixPath(next(iter(roots)))
+            root = PurePosixPath(DIST)
+            inputs = sdist_inputs(legal_sources)
+            expected = {f"{root}/{name}" for name in inputs} | {f"{root}/PKG-INFO"}
+            if set(names) != expected:
+                errors.append(f"sdist: unexpected or missing members {sorted(expected ^ set(names))}")
+                return
             for member in members:
                 if not safe_archive_path(member.name):
                     continue
@@ -315,9 +401,14 @@ def check_sdist(
                 if extracted is None:
                     errors.append(f"sdist: cannot read archive member: {member.name}")
                     continue
+                data = extracted.read()
+                if relative.as_posix() in inputs:
+                    original = inputs[relative.as_posix()]
+                    actual = tomllib.loads(data.decode("utf-8")) if isinstance(original, dict) else data
+                    if actual != original:
+                        errors.append(f"sdist: stale or changed input {relative}")
                 errors.extend(
-                    f"sdist: {error}"
-                    for error in content_policy_errors(relative, extracted.read())
+                    f"sdist: {error}" for error in content_policy_errors(relative, data)
                 )
             metadata_name = (root / "PKG-INFO").as_posix()
             if metadata_name not in names:
@@ -409,7 +500,13 @@ def main() -> int:
             errors,
         )
 
+    release.revision()
     legal_sources = source_legal_files()
+    rust = Path(release.answer(["rustc", "--print", "sysroot"], cwd=ROOT))
+    notices = (rust / "share/doc/rust/COPYRIGHT-library.html").read_bytes()
+    if not notices:
+        errors.append("Rust library notices are empty")
+    wheel_legal = legal_sources | {release.RUST_NOTICES: notices}
     artifacts: list[Path] = []
     if wheel is not None:
         artifacts.append(wheel)
@@ -419,7 +516,7 @@ def main() -> int:
             options.wheel_binary_member,
             "wheel",
             evidence_dir,
-            legal_sources,
+            wheel_legal,
             errors,
         )
     if sdist is not None:
@@ -433,7 +530,7 @@ def main() -> int:
             options.wheel_binary_member,
             "rebuilt-wheel",
             evidence_dir,
-            legal_sources,
+            wheel_legal,
             errors,
         )
     write_hashes(artifacts, evidence_dir)

@@ -346,6 +346,7 @@ def main() -> int:
         "THIRD_PARTY.md",
         "THIRD_PARTY_DEPENDENCIES.md",
         "THIRD_PARTY_LICENSES/**/*",
+        "RUST-LIBRARY-NOTICES.html",
     ]
     if python.get("project", {}).get("license-files") != expected_python_license_files:
         errors.append(
