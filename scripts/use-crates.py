@@ -45,11 +45,17 @@ fn main() -> Result<(), emuella_j2k::J2kError> {
     let info = ImageInfo::new(61, 47, 1, SampleFormat::U8,
         ColorModel::Grayscale, ComponentLayout::Interleaved)?;
     let image = ImageView::Interleaved { info: &info, samples: &samples, stride_bytes: 61 };
-    let encoded = encode_htj2k(image, &Htj2kEncodeOptions::default())?;
-    let options = DecodeOptions::default()
-        .with_mode(DecodeMode::Components)
-        .with_target_layout(ComponentLayout::Interleaved);
-    assert_eq!(decode(&encoded, &options)?.data, ImageData::Interleaved(samples));
+    let result = encode_htj2k(image, &Htj2kEncodeOptions::default());
+    if cfg!(feature = "default") {
+        let options = DecodeOptions::default()
+            .with_mode(DecodeMode::Components)
+            .with_target_layout(ComponentLayout::Interleaved);
+        assert_eq!(decode(&result?, &options)?.data, ImageData::Interleaved(samples));
+    } else {
+        assert!(matches!(result, Err(emuella_j2k::J2kError::Unsupported {
+            feature: emuella_j2k::UnsupportedFeature::EntropyCoder, ..
+        })));
+    }
 
     let query = Query::parse("target=picture&len=2000", &QueryLimits::default())
         .expect("a query");
