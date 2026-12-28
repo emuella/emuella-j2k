@@ -26,7 +26,8 @@ SURFACES = {"README.md": ["rust,no_run"], "docs/README.md": [],
 REFERENCE_GUIDES = ("docs/wasm.md",)
 PACKAGES = ("emuella-j2k", "emuella-j2k-core", "emuella-j2k-codestream",
             "emuella-j2k-container")
-SAME_REPO = "https://github.com/emuella/emuella-j2k/blob/main/"
+REPOSITORY = "https://github.com/emuella/emuella-j2k"
+SAME_REPO = REPOSITORY + "/blob/main/"
 
 
 class DocumentationError(Exception):
@@ -99,12 +100,24 @@ def check_target(root: Path, source: str, target: str) -> None:
             raise DocumentationError(f"missing local anchor: {source}: {target}")
 
 
-def check_references(root: Path, source: str, prose: str) -> None:
+def check_references(root: Path, source: str, prose: str, *, public_prefix: str | None = None) -> None:
     # Inspected surfaces use only simple inline and explicit reference links.
     # Reject extra syntax rather than accepting an unverified extension.
     prose = re.sub(r"`[^`\n]*`", "", prose)
     if "![" in prose or re.search(r"\[\[|\]\[\]", prose):
         raise DocumentationError("unsupported image/wiki/shortcut reference syntax")
+
+    def check(target: str) -> None:
+        # Packages and release bodies render away from the source directory.
+        # Resolve their absolute GitHub links against the tree being packaged.
+        if public_prefix:
+            if target.startswith(public_prefix):
+                target = "/" + target[len(public_prefix):]
+            elif not (target.startswith("#") or target in
+                      {REPOSITORY, REPOSITORY + "/issues", REPOSITORY + "/releases"}):
+                raise DocumentationError(f"unexpected public reference: {source}: {target}")
+        check_target(root, source, target)
+
     definitions = {}
     def definition(match: re.Match[str]) -> str:
         label, target = match.groups()
@@ -112,11 +125,11 @@ def check_references(root: Path, source: str, prose: str) -> None:
         if key in definitions:
             raise DocumentationError(f"duplicate reference definition: {label}")
         definitions[key] = target
-        check_target(root, source, target)
+        check(target)
         return ""
     prose = re.sub(r"^\[([^]\n]+)\]: +(\S+) *$", definition, prose, flags=re.MULTILINE)
     def inline(match: re.Match[str]) -> str:
-        check_target(root, source, match.group(2))
+        check(match.group(2))
         return match.group(1)
     prose = re.sub(r"\[([^]\n]+)\]\(([^()\s]+)\)", inline, prose)
     def reference(match: re.Match[str]) -> str:

@@ -15,6 +15,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -23,6 +24,7 @@ from unittest import mock
 sys.dont_write_bytecode = True
 
 import release_bundle as release  # noqa: E402
+import documentation_checks as docs  # noqa: E402
 
 
 def load_script(name):
@@ -34,6 +36,7 @@ def load_script(name):
 
 c_library = load_script("package-c-library")
 cargo = load_script("check-package-contents")
+consumers = load_script("use-crates")
 distributions = load_script("check-python-distributions")
 package_python = load_script("package-python")
 
@@ -178,12 +181,54 @@ class ArchiveTests(unittest.TestCase):
 
 
 class CrateTests(unittest.TestCase):
+    def test_selected_archives_and_exact_application_dependencies(self):
+        excluded = {
+            "emuella-j2k-capi", "emuella-j2k-cli", "emuella-j2k-python",
+            "emuella-j2k-wasm", "emuella-j2k-test-support",
+        }
+        self.assertEqual(set(release.RUST), set(cargo.PACKAGE_POLICY) - excluded)
+        self.assertEqual(len(release.RUST), 11)
+        version = cargo.package_version()
+        for name in consumers.APPLICATIONS:
+            root = release.ROOT if name == "emuella-j2k" else release.ROOT / "crates" / name
+            text = (root / "README.md").read_text("utf-8")
+            manifest, program = consumers.readme_project(name, version, text)
+            self.assertIn("fn main()", program)
+            self.assertEqual(tomllib.loads(manifest)["dependencies"][name], f"={version}")
+            for bad in (text.replace(f'"={version}"', '{ git = "moving" }', 1),
+                        text.replace("```rust", "```rust,ignore", 1)):
+                with self.subTest(name=name), self.assertRaises(release.ReleaseError):
+                    consumers.readme_project(name, version, bad)
+
+    def test_release_notes_and_package_links_work_away_from_the_source_tree(self):
+        version = cargo.package_version()
+        source = f"docs/release-notes-{version}.md"
+        notes = (release.ROOT / source).read_text("utf-8")
+        self.assertTrue(notes.startswith(f"# Emuella {version}\n\n"))
+        prefix = f"{docs.REPOSITORY}/blob/v{version}/"
+        prose, _ = docs.prose_and_examples(notes, strict=False)
+        docs.check_references(release.ROOT, source, prose, public_prefix=prefix)
+        # The installation snippets must match those run by the archive consumers.
+        http = (release.ROOT / "crates/emuella-jpip-http/README.md").read_text("utf-8")
+        dependencies = http.split("```toml\n")[1].split("```")[0]
+        self.assertIn(f"```toml\n{dependencies}```", notes)
+        self.assertIn(f"<<'PY'\n{package_python.readme_example()}\nPY\n", notes)
+        for link in ("application-api.md", docs.SAME_REPO + "docs/application-api.md",
+                     prefix + "docs/missing.md", prefix + "docs/application-api.md#unknown"):
+            with self.subTest(link=link), self.assertRaises(docs.DocumentationError):
+                docs.check_references(release.ROOT, source, f"[link]({link})", public_prefix=prefix)
+
     def test_archive_binds_revision_and_contents_even_without_ci(self) -> None:
         crate = "emuella-jpip"
         source = release.ROOT / "crates" / crate
         files = {f.name: f.read_bytes() for f in source.iterdir() if f.is_file()}
         files["Cargo.toml.orig"] = files.pop("Cargo.toml")
-        files["Cargo.toml"] = b'[package]\nname="emuella-jpip"\nversion="1"\nlicense="Apache-2.0"'
+        description = tomllib.loads(files["Cargo.toml.orig"].decode())["package"]["description"]
+        files["Cargo.toml"] = (
+            f'[package]\nname="emuella-jpip"\nversion="1"\nlicense="Apache-2.0"\n'
+            f'description="{description}"\nreadme="README.md"\nrust-version="1.97.1"\n'
+            f'repository="{docs.REPOSITORY}"\nhomepage="{docs.REPOSITORY}"\n'
+        ).encode()
         vcs = {"git": {"sha1": "abc"}, "path_in_vcs": f"crates/{crate}"}
         files[".cargo_vcs_info.json"] = json.dumps(vcs).encode()
         files["Cargo.lock"] = b"version = 4"
@@ -202,6 +247,11 @@ class CrateTests(unittest.TestCase):
             self.assertIn("stale, dirty or misplaced", " ".join(check("def")))
             for name in ("README.md", "extra.md"):
                 self.assertIn("unexpected or stale", " ".join(check(**{name: b"unrelated"})))
+            for key in ("readme", "rust-version", "homepage", "repository", "description"):
+                altered = files["Cargo.toml"].replace(f'{key}="'.encode(), f'{key}="stale'.encode())
+                self.assertIn(f"wrong normalised {key}", " ".join(check(**{"Cargo.toml": altered})))
+            relative = files["README.md"] + b"\n[guide](../../docs/jpip.md)\n"
+            self.assertIn("unexpected public reference", " ".join(check(**{"README.md": relative})))
             del files["Cargo.toml.orig"]
             self.assertIn("missing members", " ".join(check()))
 
@@ -211,6 +261,15 @@ class PythonTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.place = Path(temporary.name)
+
+    def test_python_readme_and_project_urls_resolve(self):
+        project = distributions.PROJECT["project"]
+        self.assertEqual(project["readme"], "README.md")
+        self.assertEqual(set(project["urls"]), {"Documentation", "Source", "Issues"})
+        source = "crates/emuella-j2k-python/README.md"
+        prose, _ = docs.prose_and_examples((release.ROOT / source).read_text("utf-8"), strict=False)
+        links = "\n".join(f"[{key}]({value})" for key, value in project["urls"].items())
+        docs.check_references(release.ROOT, source, prose + "\n" + links, public_prefix=docs.SAME_REPO)
 
     def test_notice_staging_never_replaces_a_file_and_cleans_up_after_failure(self):
         backend = package_python.emuella_build
@@ -240,16 +299,20 @@ class PythonTests(unittest.TestCase):
         binary.write_bytes(b"\x7fELF from this build")
         metadata = [
             f"Name: {project['name']}", f"Version: {project['version']}",
+            f"Summary: {project['description']}",
+            f"Description-Content-Type: {distributions.MARKDOWN}",
+            *[f"Project-URL: {key}, {value}" for key, value in project["urls"].items()],
             f"License-Expression: {project['license']}", f"License-File: {release.RUST_NOTICES}",
             f"Requires-Python: {project['requires-python']}",
             *[f"Requires-Dist: {value}" for value in project["dependencies"]],
             *[f"Classifier: {value}" for value in project["classifiers"]],
         ]
+        raw = "\n".join(metadata).encode() + b"\n\n" + (package_python.CRATE / "README.md").read_bytes()
         notice = f"{info}/licenses/{release.RUST_NOTICES}"
         files = {
             package_python.MEMBER: binary.read_bytes(),
             "emuella_j2k/__init__.py": b"",
-            f"{info}/METADATA": "\n".join(metadata).encode(),
+            f"{info}/METADATA": raw,
             f"{info}/WHEEL": f"Tag: {tag}\n".encode(),
             f"{info}/sboms/emuella-j2k-python.cyclonedx.json": b"{}",
             notice: b"rust notices",
@@ -279,6 +342,18 @@ class PythonTests(unittest.TestCase):
             ({package_python.MEMBER: b"another build"}, package_python.MEMBER),
             ({f"{info}/WHEEL": b"Tag: cp311-abi3-win_amd64\n"}, "unexpected platform"),
         ]
+        for invalid, reason in (
+            (raw.replace(b"Summary:", b"Stale:"), "Summary"),
+            (raw.replace(b"Project-URL:", b"Missing:", 1), "Project-URL"),
+            (raw.replace(b"Project-URL:", b"Project-URL: Issues, old\nProject-URL:", 1), "Project-URL"),
+            (raw.replace(b"text/markdown", b"text/plain"), "Description-Content-Type"),
+            (raw.split(b"\n\n", 1)[0], "long description"),
+            (raw + b"stale text", "long description"),
+        ):
+            errors = []
+            distributions.check_metadata(invalid, "sdist", {release.RUST_NOTICES}, errors)
+            self.assertIn(reason, " ".join(errors))
+            cases.append(({f"{info}/METADATA": invalid}, reason))
         for label in ("wheel", "rebuilt-wheel"):
             self.assertEqual(inspect(label, {}), [])
             for changes, message in cases:

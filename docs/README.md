@@ -1,15 +1,14 @@
 # Documentation
 
-Start with the [README](../README.md) for project status and a first inspection.
-The Rust facade is the application-facing API; supported inputs and output
-requests remain bounded while the project prepares its first release.
+Start with the [README](../README.md) to install the Rust facade and inspect
+your first image. Check the supported input and output profiles together.
 
 ## Choose an operation
 
 - [Application choices and compatibility](application-api.md) compares the
   interfaces, links tested examples and explains changes and migration.
-- [Draft 0.1.0 release notes](release-notes-0.1.0.md) give the proposed
-  package scope, local installation examples and interoperability limits.
+- [Emuella 0.1.0 release notes](release-notes-0.1.0.md) cover installation,
+  platform requirements, migration and interoperability limits.
 - [Command line](command-line.md) is the guide to the program that prints what a
   file holds, as text or JSON, decodes it to PNM, PGX or PNG files, encodes
   those, and serves and fetches images over JPIP.

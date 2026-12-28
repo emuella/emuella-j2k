@@ -33,6 +33,17 @@ ROOT = Path(__file__).resolve().parent.parent
 WINDOWS = sys.platform == "win32"
 SUFFIX = ".zip" if WINDOWS else ".tar.gz"
 RUST_NOTICES = "RUST-LIBRARY-NOTICES.html"
+# The 0.1.0 application crates and their implementation dependencies, in
+# registry order. The four Cargo adapters and test helper stay out of this set.
+RUST = (
+    "emuella-j2k-accel", "emuella-j2k-container", "emuella-j2k-icc",
+    "emuella-j2k-tier1", "emuella-jpip",
+    "emuella-j2k-ht", "emuella-j2k-transform",
+    "emuella-j2k-codestream",
+    "emuella-j2k-core",
+    "emuella-j2k",
+    "emuella-jpip-http",
+)
 
 
 class ReleaseError(Exception):

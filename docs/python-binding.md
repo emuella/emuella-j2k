@@ -1,8 +1,8 @@
 # Python binding
 
-Status: experimental and unpublished. The `emuella_j2k` extension module is
-built from `crates/emuella-j2k-python`; no package or wheel is published, and
-its Python surface carries no compatibility promise before the first release.
+The `emuella_j2k` extension module is experimental. Pin the version you
+test. See [installation and a lossless round trip](../crates/emuella-j2k-python/README.md)
+for the 0.1.0 wheel and source build requirements.
 
 The binding is an adapter over the [Rust facade](rust-api.md). It calls the
 facade and adds no codec behaviour: admission, sample values, descriptors,

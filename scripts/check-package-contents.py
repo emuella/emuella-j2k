@@ -13,6 +13,12 @@ import tomllib
 sys.dont_write_bytecode = True
 
 import release_bundle as release  # noqa: E402
+from documentation_checks import (  # noqa: E402
+    DocumentationError,
+    SAME_REPO,
+    check_references,
+    prose_and_examples,
+)
 from public_tree_policy import content_policy_errors  # noqa: E402
 from package_legal_policy import (  # noqa: E402
     PACKAGE_POLICY,
@@ -22,12 +28,12 @@ from package_legal_policy import (  # noqa: E402
 )
 
 ROOT = Path(__file__).resolve().parent.parent
+WORKSPACE = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["workspace"]
 
 
 def workspace_package_names() -> set[str]:
-    manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     names: set[str] = set()
-    for relative in manifest["workspace"]["members"]:
+    for relative in WORKSPACE["members"]:
         member = tomllib.loads(
             (ROOT / relative / "Cargo.toml").read_text(encoding="utf-8")
         )
@@ -36,8 +42,7 @@ def workspace_package_names() -> set[str]:
 
 
 def package_version() -> str:
-    manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
-    return manifest["workspace"]["package"]["version"]
+    return WORKSPACE["package"]["version"]
 
 
 def archive_text(archive: tarfile.TarFile, member_name: str) -> str:
@@ -198,6 +203,20 @@ def check_archive(
             package = normalized.get("package", {})
             if package.get("name") != package_name or package.get("version") != version:
                 errors.append(f"{archive_path.name}: wrong package identity")
+            if package_name in release.RUST:
+                for key in ("rust-version", "homepage", "repository", "readme"):
+                    if package.get(key) != WORKSPACE["package"][key]:
+                        errors.append(f"{archive_path.name}: wrong normalised {key}")
+                for key in ("description", "documentation"):
+                    if package.get(key) != manifest["package"].get(key):
+                        errors.append(f"{archive_path.name}: wrong normalised {key}")
+                try:
+                    readme = archive_text(archive, (prefix / "README.md").as_posix())
+                    prose, _ = prose_and_examples(readme, strict=False)
+                    source = "README.md" if inherited else source_prefix + "README.md"
+                    check_references(ROOT, source, prose, public_prefix=SAME_REPO)
+                except (KeyError, ValueError, DocumentationError) as error:
+                    errors.append(f"{archive_path.name}: invalid README: {error}")
             if package_name == "emuella-j2k-test-support" and package.get("publish") is not False:
                 errors.append(f"{archive_path.name}: test support is publishable")
             packaged_license = package.get("license")

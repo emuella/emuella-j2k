@@ -3,15 +3,15 @@
 
 Run `cargo package --workspace --locked` first. This script unpacks what that left
 and puts it where Cargo looks for crates.io, with no network. Outside the
-repository, it then builds and runs a package that depends on `emuella-j2k` and
-`emuella-jpip` as an application would. One of its programs is that of
-`docs/getting-started.md`. Nothing is published.
+repository, it builds and runs the three application README programs, the
+example in `docs/getting-started.md` and a feature matrix. Nothing is published.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tarfile
 import tomllib
@@ -21,10 +21,10 @@ sys.dont_write_bytecode = True
 
 import release_bundle as release  # noqa: E402
 from documentation_checks import prose_and_examples  # noqa: E402
-from package_legal_policy import PACKAGE_POLICY  # noqa: E402
 from public_tree_policy import sha256_bytes  # noqa: E402
 
 GUIDE = release.ROOT / "docs/getting-started.md"
+APPLICATIONS = ("emuella-j2k", "emuella-jpip", "emuella-jpip-http")
 CONFIGURATION = """\
 [source.crates-io]
 replace-with = "unpacked"
@@ -50,7 +50,9 @@ fn main() -> Result<(), emuella_j2k::J2kError> {
         let options = DecodeOptions::default()
             .with_mode(DecodeMode::Components)
             .with_target_layout(ComponentLayout::Interleaved);
-        assert_eq!(decode(&result?, &options)?.data, ImageData::Interleaved(samples));
+        let encoded = result?;
+        assert_eq!(decode(&encoded, &options)?.data, ImageData::Interleaved(samples));
+        std::fs::write("sample.j2k", encoded).expect("write the README inspection input");
     } else {
         assert!(matches!(result, Err(emuella_j2k::J2kError::Unsupported {
             feature: emuella_j2k::UnsupportedFeature::EntropyCoder, ..
@@ -74,9 +76,7 @@ fn main() -> Result<(), emuella_j2k::J2kError> {
 
 def unpack(archives: Path, version: str, crates: Path) -> int:
     """Unpack the archive of each package into a directory that Cargo can read."""
-    for name in PACKAGE_POLICY:
-        if name == "emuella-j2k-test-support":
-            continue  # Deliberately absent from the application registry.
+    for name in release.RUST:
         archive = archives / f"{name}-{version}.crate"
         if not archive.is_file():
             raise release.ReleaseError(
@@ -86,7 +86,24 @@ def unpack(archives: Path, version: str, crates: Path) -> int:
             opened.extractall(crates, filter="data")
         checksum = {"files": {}, "package": sha256_bytes(archive.read_bytes())}
         (crates / f"{name}-{version}/.cargo-checksum.json").write_text(json.dumps(checksum))
-    return len(PACKAGE_POLICY) - 1
+    return len(release.RUST)
+
+
+def readme_project(name: str, version: str, text: str) -> tuple[str, str]:
+    """Use exactly the dependencies and program shown to a first-time caller."""
+    dependencies = re.findall(r"^```toml\n(.+?)\n```$", text, re.MULTILINE | re.DOTALL)
+    expected = APPLICATIONS if name == "emuella-jpip-http" else (name,)
+    if len(dependencies) != 1 or tomllib.loads(dependencies[0]) != {
+        package: f"={version}" for package in expected
+    }:
+        raise release.ReleaseError(f"{name}: unexpected README dependencies")
+    examples = prose_and_examples(text, strict=False)[1]
+    kind = "rust,no_run" if name == "emuella-j2k" else "rust"
+    if len(examples) != 1 or examples[0][0] != kind:
+        raise release.ReleaseError(f"{name}: expected one {kind} README example")
+    manifest = (f'[package]\nname = "{name}-example"\nversion = "0.0.0"\nedition = "2024"\n'
+                f'\n[dependencies]\n{dependencies[0]}\n')
+    return manifest, examples[0][1]
 
 
 def write_consumer(place: Path, version: str) -> None:
@@ -113,6 +130,11 @@ simd = ["emuella-j2k/simd"]
         "src/bin/guide.rs": guide,
         "src/bin/other.rs": OTHER_PROGRAM,
     }
+    for name in APPLICATIONS:
+        readme = place / "crates" / f"{name}-{version}" / "README.md"
+        manifest, program = readme_project(name, version, readme.read_text(encoding="utf-8"))
+        files[f"{name}/Cargo.toml"] = manifest
+        files[f"{name}/src/main.rs"] = program
     for name, content in files.items():
         path = place / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -154,7 +176,12 @@ def make(chosen: Path | None) -> None:
             for features in ([], ["--no-default-features"], ["--features", "parallel,simd,http"]):
                 release.run(["cargo", "tree", "--frozen", "-f", "{p} [{f}]", *features], **options)
                 release.run(["cargo", "run", "--frozen", "--bin", "other", *features], **options)
-    print(f"Rust crates: {count} application and dependency archives available, both programs passed")
+            for name in APPLICATIONS:
+                manifest_path = ["--manifest-path", f"{name}/Cargo.toml"]
+                extra = ["--", "sample.j2k"] if name == "emuella-j2k" else []
+                release.run(["cargo", "generate-lockfile", "--offline", *manifest_path], **options)
+                release.run(["cargo", "run", "--frozen", *manifest_path, *extra], **options)
+    print(f"Rust crates: {count} application and dependency archives, guide, feature and README examples passed")
 
 
 if __name__ == "__main__":

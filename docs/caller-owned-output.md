@@ -13,7 +13,7 @@ lossless JP2 profile as [getting started](getting-started.md). It discovers
 native interleaved output, adds three padding bytes per row, compares decoded
 rows with owned output and checks padding. It creates every input in memory.
 Paste it into `src/main.rs` of the application configured by the
-[source dependency instructions](../README.md#get-started), then run `cargo run`.
+[installation instructions](../README.md#get-started), then run `cargo run`.
 Documentation verification executes it.
 
 ```rust

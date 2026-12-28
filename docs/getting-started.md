@@ -1,9 +1,8 @@
 # Getting started with the Rust facade
 
 Use `emuella-j2k` as the application-facing package. The
-[root README](../README.md#get-started) shows how to depend on the source tree
-and inspect a file you supply. The package is preparing its first release;
-the API and supported profiles may change.
+[root README](../README.md#get-started) shows how to add the versioned
+dependency and inspect a file you supply.
 
 ## Create, inspect and decode a small image
 
@@ -12,7 +11,7 @@ encodes it as lossless JP2, inspects the declared geometry and decodes the
 stored component samples. It requires no external image or codec.
 Documentation verification executes the assertions.
 Paste the complete program into `src/main.rs` of the application configured by
-the source dependency in the README, then run `cargo run`.
+the README, then run `cargo run`.
 
 ```rust
 use emuella_j2k::{decode, encode, inspect, ColorModel, ComponentLayout,

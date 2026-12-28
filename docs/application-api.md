@@ -140,12 +140,11 @@ success.
 
 ## Reviewing changes
 
-### Current pre-release policy
+### Source builds
 
-Version `0.1.0` is in source. The packages are unpublished. Pin the revision
-you test and use matching generated artefacts. Preserve working callers by
-default, including the Rust 1.97.1 floor. The experimental adapters and C ABI
-major zero carry no release stability guarantee.
+Pin the revision you test and use matching generated artefacts. Preserve
+working callers by default, including the Rust 1.97.1 floor. The experimental
+adapters and C ABI major zero carry no release stability guarantee.
 
 An addition must preserve existing calls. A behavioural change affects an
 observable result even if the signature stays the same. Treat incompatible
@@ -175,16 +174,11 @@ guide and release notes. Check warning-as-error builds before adding Rust or C
 attributes, Python warnings, CLI notices or JavaScript and TypeScript warnings.
 A new warning can itself break a consumer. Seek explicit approval for a break.
 
-### Proposed first-release policy
+### 0.1.x compatibility policy
 
-Use **0.1.0** for the first release, subject to maintainer approval.
-No published baseline was found for these packages. Check registry names,
-versions, tags and releases again before publication. A source checkout
-reporting `0.1.0` can predate these interfaces. Compare revisions and follow
+The first release version is **0.1.0**. A source checkout reporting
+`0.1.0` can predate these interfaces. Compare revisions and follow
 the [migration notes](release-notes-0.1.0.md#moving-from-a-source-checkout).
-Keep the dry run unpublished. If a public pre-release is wanted, choose
-its version separately, align manifests, dependency requirements and
-package metadata, and qualify that build before seeking approval.
 
 For the **0.1.x** series, preserve the following application contracts.
 
@@ -225,11 +219,11 @@ The order below covers the workspace dependencies at 0.1.0.
 3. `emuella-j2k-codestream`.
 4. `emuella-j2k-core`.
 5. `emuella-j2k`.
-6. `emuella-jpip-http` after both the facade and protocol. The optional
-   registry packages `emuella-j2k-capi` and `emuella-j2k-wasm` can follow
-   the facade independently of HTTP. Keep the generated JavaScript
-   package private regardless of Cargo eligibility.
-7. `emuella-j2k-cli` and `emuella-j2k-python` after HTTP.
+6. `emuella-jpip-http` after both the facade and protocol.
+
+Exclude the four adapter crates `emuella-j2k-capi`, `emuella-j2k-wasm`,
+`emuella-j2k-cli` and `emuella-j2k-python` from the 0.1.0 registry set.
+Keep the generated JavaScript package private.
 
 The eight lower-level codec crates in steps 1–4 are implementation
 dependencies. Pin them exactly for lower-level work and keep every

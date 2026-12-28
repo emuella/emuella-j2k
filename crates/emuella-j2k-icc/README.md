@@ -1,5 +1,8 @@
 # emuella-j2k-icc
 
+This crate is an implementation dependency. For a supported Rust application
+API in 0.1.x, use the [codec facade](https://github.com/emuella/emuella-j2k/blob/main/README.md#get-started).
+
 This dependency-free Rust package reads ICC profiles of major versions 2 and 4
 within stated bounds and converts device values of 1 to 15 channels, such as
 RGB, grey, CMYK, L\*a\*b\* and named colours, through the profile connection
@@ -23,7 +26,7 @@ It converts one colour at a time, to these three outputs only. It does not
 convert to another profile's device values or write profiles. On request it also
 applies the black-point compensation of ISO 18619:2015, under
 [Black-point compensation](#black-point-compensation). The codec uses it to
-[present images with ICC profiles](../../docs/jp2-presentation.md#any-icc-profile),
+[present images with ICC profiles](https://github.com/emuella/emuella-j2k/blob/main/docs/jp2-presentation.md#any-icc-profile),
 within the limits stated there.
 
 ## Use
@@ -361,8 +364,8 @@ from the same profile marked as either version, and every truncation of and
 single-byte change to four profiles. For black-point compensation it covers
 worked colours for each data colour space, PCS, intent, version and type of
 `B2A0`, the limit at L\* 50, each refusal, and every truncation and changed bytes
-of three `B2A0` tables. The `icc_profile` target of the [codestream
-fuzz workspace](../emuella-j2k-codestream/fuzz/Cargo.toml) parses arbitrary
+of three `B2A0` tables. The `icc_profile` target of the
+[codestream fuzz workspace](https://github.com/emuella/emuella-j2k/blob/main/crates/emuella-j2k-codestream/fuzz/Cargo.toml) parses arbitrary
 bytes as a curve, as a lookup table, as a profile, and as the tag table and
 elements that follow a valid header of version 2 or 4. It also builds lookup
 tables of each type with a valid layout and the bytes as their contents, alone

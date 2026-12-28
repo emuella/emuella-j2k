@@ -50,7 +50,7 @@ with no ignored examples.
 | Getting-started, caller-output and error guides | Exactly one `rust` block each executes project-authored facade assertions: owned round trip, discovery/padded caller output, and structured failures |
 | Seven strictly inspected Markdown surfaces | README, documentation index, getting-started, application choices and compatibility, Rust API map, caller-output and error guides. Local destinations, heading anchors and explicit references are checked against current source, including same-repository `blob/main` URLs |
 | WebAssembly guide | The same local reference checks, allowing non-Rust example fences. Rust blocks without a consumer fail |
-| Eight inherited README package consumers | Locked Cargo source inventory and exact legal source bytes for facade/CLI/core/codestream/container/HT/tier1/transform |
+| Nine inherited README package consumers | Locked Cargo source inventory and exact legal source bytes for facade/CLI/core/codestream/container/HT/tier1/transform/accel |
 
 Explicit temporary Rustdoc consumers read every selected Markdown block, each
 through a distinct include. The four consumers must all pass, with zero ignored,
@@ -67,9 +67,12 @@ API and contract guides remain full-only. Adding a consumer does not make its
 path eligible. Policy and wiring changes themselves require full verification.
 
 Source inventory does not qualify `.crate` archives. Actual archive/distribution
-qualification stays in [release preparation](releasing.md). JPIP, ICC and C API use
-their own README; acceleration/Python/test-support do not inherit the root README.
-The existing all-member legal-source audit covers them. No publication runs.
+qualification stays in [release preparation](releasing.md). JPIP, HTTP, ICC,
+Python and the C API have their own READMEs. The other adapters and test support
+remain covered by the all-member legal-source audit. During packaging the
+offline consumers run the facade, protocol and HTTP README programs against
+the 11 selected archives, and each Python installation runs its README round trip.
+No publication runs.
 
 ## Full gate, cache and ownership
 

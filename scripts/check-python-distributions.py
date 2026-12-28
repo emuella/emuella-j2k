@@ -31,6 +31,7 @@ PROJECT = tomllib.loads((PYTHON_PROJECT / "pyproject.toml").read_text("utf-8"))
 DIST = "emuella_j2k-" + PROJECT["project"]["version"]
 INFO = DIST + ".dist-info"
 EXPECTED_LICENSE_EXPRESSION = "Apache-2.0 AND BSD-2-Clause"
+MARKDOWN = "text/markdown; charset=UTF-8; variant=GFM"
 EXPECTED_TOP_LEVEL_LEGAL_FILES = (
     "LICENSE-APACHE-2.0",
     "LICENSE-OPENJPH-BSD-2-CLAUSE",
@@ -123,6 +124,17 @@ def check_metadata(
         errors.append(f"{label}: Requires-Python is not what pyproject.toml has")
     if sorted(metadata.get_all("Classifier", [])) != sorted(project["project"]["classifiers"]):
         errors.append(f"{label}: classifiers are not what pyproject.toml has")
+    if metadata.get_all("Summary") != [project["project"]["description"]]:
+        errors.append(f"{label}: wrong Summary metadata")
+    urls = [f"{key}, {value}" for key, value in project["project"]["urls"].items()]
+    if sorted(metadata.get_all("Project-URL", [])) != sorted(urls):
+        errors.append(f"{label}: Project-URL entries differ from pyproject.toml")
+    if metadata.get_all("Description-Content-Type") != [MARKDOWN]:
+        errors.append(f"{label}: expected a Markdown Description-Content-Type")
+    readme = (PYTHON_PROJECT / "README.md").read_bytes()
+    # Maturin may append one newline after the long description.
+    if not readme.strip() or metadata.get_payload(decode=True) not in (readme, readme + b"\n"):
+        errors.append(f"{label}: long description differs from README.md")
     license_files = metadata.get_all("License-File", [])
     if len(license_files) != len(set(license_files)):
         errors.append(f"{label}: duplicate License-File metadata entries")
@@ -279,6 +291,7 @@ def sdist_inputs(legal_sources: dict[str, bytes]) -> dict[str, bytes | dict]:
     project["tool"]["maturin"]["manifest-path"] = "crates/emuella-j2k-python/Cargo.toml"
     expected = {
         **legal_sources,
+        "README.md": (PYTHON_PROJECT / "README.md").read_bytes(),
         "Cargo.toml": workspace,
         "Cargo.lock": (ROOT / "Cargo.lock").read_bytes(),
         "pyproject.toml": project,

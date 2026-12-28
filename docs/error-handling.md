@@ -14,7 +14,7 @@ This complete program creates a supported image in memory. It distinguishes
 empty/truncated input, malformed container bytes, readable metadata followed by
 an unsupported requested operation, invalid caller geometry and insufficient
 caller storage. Paste it into `src/main.rs` with the
-[source dependency](../README.md#get-started) and run `cargo run`.
+[facade dependency](../README.md#get-started) and run `cargo run`.
 Documentation verification executes its variant assertions.
 
 ```rust

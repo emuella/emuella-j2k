@@ -12,11 +12,16 @@ an image may have readable metadata while a particular decode request remains
 unsupported. Native component output also preserves codestream sample meaning
 instead of applying a display colour interpretation.
 
-**Development status:** The project is preparing its first public release.
-Version `0.1.0` is present in the source tree but is not published on crates.io.
-The public facade is the intended entry point for applications; its APIs and
-supported profiles may still change. Support is deliberately bounded and does
-not imply general JPEG 2000, HTJ2K or JP2 conformance. Start with the
+For **0.1.x**, use `emuella-j2k` for the codec,
+[emuella-jpip](https://github.com/emuella/emuella-j2k/blob/main/crates/emuella-jpip/README.md)
+for the protocol or
+[emuella-jpip-http](https://github.com/emuella/emuella-j2k/blob/main/crates/emuella-jpip-http/README.md)
+for the HTTP client and server. These are the supported Rust application
+APIs. The eight lower-level codec crates are implementation dependencies.
+Several of them share this README.
+
+Support is bounded and does not imply general JPEG 2000, HTJ2K or JP2
+conformance. Start with the
 [supported-profile guide](https://github.com/emuella/emuella-j2k/blob/main/docs/supported-profiles.md)
 when deciding whether a particular input and output request is covered.
 
@@ -57,18 +62,20 @@ when deciding whether a particular input and output request is covered.
 
 ## Get started
 
-Install Git and the repository's pinned Rust toolchain (currently Rust 1.99.0).
-Until a crate is published, add the facade to your application's `Cargo.toml`
-from source:
+Use Rust 1.97.1 or later. Start with `cargo new inspect-image` and
+`cd inspect-image`. To use version 0.1.0 from crates.io, put this entry
+under the existing `[dependencies]` heading in `Cargo.toml`.
 
 ```toml
-[dependencies]
-emuella-j2k = { git = "https://github.com/emuella/emuella-j2k", branch = "main" }
+emuella-j2k = "=0.1.0"
 ```
 
-The package name uses a hyphen; Rust imports use `emuella_j2k`. This example
-inspects a JPEG 2000 or HTJ2K file you supply and prints its declared image
-size, component count and current decode-support classification. Inspection
+If you build from source, pin the full revision you tested. Different
+checkouts can report the same version.
+
+Replace `src/main.rs` with this program. It inspects a JPEG 2000 or HTJ2K
+file you supply and prints its declared image size, component count and
+current decode-support classification. Inspection
 does not reconstruct pixels, and a reported input may still be outside a
 particular decode request.
 
@@ -90,31 +97,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Run it as `cargo run -- path/to/image.jp2` in your application. The repository
-also contains the `emuella-j2k-cli` package, whose program
-[describes, decodes, encodes, serves and fetches files](https://github.com/emuella/emuella-j2k/blob/main/docs/command-line.md).
-From a source checkout, run it against your own file:
-
-```sh
-git clone https://github.com/emuella/emuella-j2k.git
-cd emuella-j2k
-cargo run --release -p emuella-j2k-cli -- info path/to/image.jp2
-cargo run --release -p emuella-j2k-cli -- decode path/to/image.jp2 image.png
-cargo run --release -p emuella-j2k-cli -- encode image.png image.jph
-```
-
-These examples accept a local input supplied by you; no private corpus or test
-fixture is required. For pixel decoding and encoding, choose options from the
-[profile guide](https://github.com/emuella/emuella-j2k/blob/main/docs/supported-profiles.md)
-and the public Rust API before assuming an input is admitted.
+Run `cargo run -- path/to/image.jp2` in your application. For an example
+that generates its own image and checks every decoded sample, try the
+[in-memory round trip](https://github.com/emuella/emuella-j2k/blob/main/docs/getting-started.md).
+To work with files directly, see the
+[command-line guide](https://github.com/emuella/emuella-j2k/blob/main/docs/command-line.md)
+and check [GitHub Releases](https://github.com/emuella/emuella-j2k/releases)
+for the archive matching your platform.
 
 ## Documentation and help
 
 Start with [application choices and compatibility](https://github.com/emuella/emuella-j2k/blob/main/docs/application-api.md)
 to choose an interface and plan an upgrade. Use the
 [Rust application API map](https://github.com/emuella/emuella-j2k/blob/main/docs/rust-api.md)
-for detailed options, the [in-memory round trip](https://github.com/emuella/emuella-j2k/blob/main/docs/getting-started.md)
-to encode and decode, and [caller-owned output](https://github.com/emuella/emuella-j2k/blob/main/docs/caller-owned-output.md)
+for detailed options. See [caller-owned output](https://github.com/emuella/emuella-j2k/blob/main/docs/caller-owned-output.md)
 and [structured errors](https://github.com/emuella/emuella-j2k/blob/main/docs/error-handling.md)
 for storage and failure handling. The API map also gives local Rustdoc generation
 and entry instructions.

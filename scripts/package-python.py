@@ -65,6 +65,14 @@ def one(directory: Path, pattern: str) -> Path:
     return found[0]
 
 
+def readme_example() -> str:
+    readme = (CRATE / "README.md").read_text(encoding="utf-8")
+    examples = re.findall(r"^```python\n(.+?)\n```$", readme, re.MULTILINE | re.DOTALL)
+    if len(examples) != 1:
+        raise release.ReleaseError("expected one Python round trip in the package README")
+    return examples[0]
+
+
 def venv(base: str, place: Path, environment: dict[str, str]) -> Path:
     release.run([base, "-I", "-m", "venv", place], cwd=place.parent, env=environment)
     return place / ("Scripts/python.exe" if release.WINDOWS else "bin/python")
@@ -130,6 +138,7 @@ def use(wheel: Path, bases: list[str], place: Path, evidence: Path, label: str,
             [python, "-I", "-B", "-c", IDENTITY, module, MEMBER, extension],
             cwd=place, env=running,
         ))
+        release.run([python, "-I", "-B", "-c", readme_example()], cwd=place, env=environment)
         result["wheel_sha256"] = digest
         if cli:
             result["cli_sha256"] = release.sha256_bytes(cli.read_bytes())

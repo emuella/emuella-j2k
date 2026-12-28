@@ -4,8 +4,7 @@ Start applications with the `emuella-j2k` package and `emuella_j2k` imports.
 See [application choices and compatibility](application-api.md) to compare
 interfaces and plan a migration.
 The [getting-started example](getting-started.md) creates, inspects and decodes
-an image entirely in memory. The API is preparing its first release and may
-change. Choose a supported input **and request** from the
+an image entirely in memory. Choose a supported input **and request** from the
 [profile guide](supported-profiles.md); inspection success alone does not
 establish pixel decode support or general JPEG 2000/HTJ2K conformance.
 

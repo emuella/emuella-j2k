@@ -1,68 +1,56 @@
-# Emuella 0.1.0 draft release notes
-
-**Unreleased.** This is the proposed first release. The files below are
-local candidates. There is no release tag or registry installation to use.
+# Emuella 0.1.0
 
 Emuella reads and writes JPEG 2000 and HTJ2K. Use the
-[Rust facade](getting-started.md) for an in-memory round trip, positioned
-reads for repeated windows, or the [command line](command-line.md) for
+[Rust facade](https://github.com/emuella/emuella-j2k/blob/v0.1.0/docs/getting-started.md)
+for an in-memory round trip, positioned reads for repeated windows, or the
+[command line](https://github.com/emuella/emuella-j2k/blob/v0.1.0/docs/command-line.md) for
 files. Choose native components to preserve sample values or rendered
-output for display. Check the [profiles](supported-profiles.md) for the
+output for display. Check the
+[profiles](https://github.com/emuella/emuella-j2k/blob/v0.1.0/docs/supported-profiles.md) for the
 input, operation and output together. Inspection alone cannot predict
 whether all packets will decode.
 
-## Proposed scope
+## Installation
 
-| Product | Intended use and limits |
-|---|---|
-| Rust sources | `emuella-j2k` and `emuella-jpip` for applications. Rust 1.97.1 minimum. Both default to `std` and support narrower builds without defaults. Optional facade features `parallel` and `simd` enable `std`. |
-| JPIP HTTP | The documented blocking client and server in `emuella-jpip-http` are a [supported public Rust API for 0.1.x](application-api.md#jpip-http-decision). They use plain HTTP/1.1. |
-| CLI | Default release build of `emuella-j2k`. The executable comes from `emuella-j2k-cli`. |
-| C | Experimental ABI major zero. Match the header with the shared or static library. C11 and C++17 callers use the same ABI. |
-| Python | Experimental `emuella-j2k` distribution. One `cp310-abi3` wheel per platform for regular CPython 3.10–3.14 with [NumPy](python-binding.md#numpy). Excludes free-threaded builds and PyPy. The source archive requires a separate build. |
-| WebAssembly | Private experimental [bundle](wasm.md) for local use. Scalar, single-threaded, without JPIP. No npm or other public distribution proposed. |
+Use crates.io for Rust and PyPI for Python. Download the command line
+and C library separately from the assets on this release. The prebuilt
+binaries target **x86-64 Linux GNU** with glibc 2.34 or later and
+**x86-64 Windows MSVC** with the Universal CRT and Visual C++ runtime.
+These are runtime requirements. Minimum operating system versions have
+not been tested. Arm testing covers source builds only.
 
-The native binary candidates target **x86-64 Linux GNU and Windows MSVC**.
-Check the measured glibc requirements and the wheel tag for Linux.
-Windows needs the Visual C++ runtime. See [binary packages](releasing.md#binary-packages)
-for discovery and runtime checks. Processor tests on Arm establish no Arm
-binary distribution. Other operating systems remain outside this proposal.
+| Platform | Command line | Experimental C library |
+| --- | --- | --- |
+| Linux | `emuella-j2k-0.1.0-x86_64-unknown-linux-gnu.tar.gz` | `emuella-j2k-capi-0.1.0-x86_64-unknown-linux-gnu.tar.gz` |
+| Windows | `emuella-j2k-0.1.0-x86_64-pc-windows-msvc.zip` | `emuella-j2k-capi-0.1.0-x86_64-pc-windows-msvc.zip` |
 
-## Try the local candidates
-
-Use trusted files from one verified build. Compare their SHA-256 values
-with the build record first. Keep the licences, notices and dependency
-inventories with the files. The examples use Linux x86-64. Run the binary
-examples in a fresh directory outside a source checkout, with the named
-archives or wheel in that directory.
+Keep the licences, notices and dependency inventories with the files.
+Run the Linux archive examples in a fresh directory with the named
+downloads. On Windows, extract the corresponding ZIP files.
 
 ### Rust
 
-From the matching clean checkout, set `ARCHIVES` to the directory containing
-the complete set of verified `.crate` files. With the toolchains and Cargo
-cache from [release preparation](releasing.md), run the packaged
-[8 × 8 example](getting-started.md) and JPIP consumer offline.
-
-```sh
-python3 scripts/use-crates.py "$ARCHIVES"
-```
-
-For a local application, put the verified checkout in `source` and the
-application in a sibling directory. Use this dependency in the application's
-`Cargo.toml`. Keep the checkout pinned to the verified commit. The version
-alone cannot distinguish source builds.
+Use Rust 1.97.1 or later. Run `cargo new picture` and `cd picture`.
+Add the entries you need under `[dependencies]` in `Cargo.toml`.
 
 ```toml
-[dependencies]
-emuella-j2k = { path = "../source/crates/emuella-j2k", version = "=0.1.0" }
+emuella-j2k = "=0.1.0"
+emuella-jpip = "=0.1.0"
+emuella-jpip-http = "=0.1.0"
 ```
 
-Copy the [example](getting-started.md) into `src/main.rs` and run
-`cargo run --offline`. It checks the image geometry and every decoded sample.
+Copy the [lossless JP2 example](https://github.com/emuella/emuella-j2k/blob/v0.1.0/docs/getting-started.md)
+into `src/main.rs` and run `cargo run`. It uses only `emuella-j2k`.
+For a local server and client, use all three dependencies and the
+[HTTP example](https://github.com/emuella/emuella-j2k/blob/v0.1.0/crates/emuella-jpip-http/README.md#serve-and-fetch-an-image).
+The facade and protocol default to `std` and support narrower builds
+without defaults. The facade's `parallel` and `simd` features enable `std`.
+HTTP requires `std` and uses plain HTTP/1.1 without encryption or authentication.
 
 ### CLI
 
-This makes an 8 × 8 greyscale PGM, writes a lossless JP2, reports the
+Run the extracted `emuella-j2k` or `emuella-j2k.exe` directly.
+This Linux example makes an 8 × 8 greyscale PGM, writes a lossless JP2, reports the
 metadata and compares the entire decoded PGM with its input.
 
 ```sh
@@ -77,8 +65,10 @@ cmp grey.pgm result.pgm
 
 ### C shared library
 
-Use a C11 compiler and `pkg-config`. The program checks the package version
-and ABI major. The loader looks in the unpacked directory for this run.
+Keep `include/emuella_j2k.h` with the matching shared and static libraries.
+Use a C11 compiler and `pkg-config` for the example below. The program checks
+the package version and ABI major. The loader looks in the unpacked directory
+for this run.
 
 ```sh
 tar -xzf emuella-j2k-capi-0.1.0-x86_64-unknown-linux-gnu.tar.gz
@@ -97,15 +87,23 @@ cc -std=c11 version.c $flags -o version
 LD_LIBRARY_PATH="$lib" ./version
 ```
 
+For Windows, link `lib/emuella_j2k_capi.dll.lib` and put
+`bin/emuella_j2k_capi.dll` alongside the executable. For static linking use
+`lib/libemuella_j2k_capi.a` on Linux or `lib/emuella_j2k_capi.lib` on Windows.
+See the [linking guide](https://github.com/emuella/emuella-j2k/blob/v0.1.0/crates/emuella-j2k-capi/README.md)
+for the required system libraries.
+
 ### Python wheel
 
-Use regular CPython 3.14 with `venv`. Only NumPy comes from the package
-index. The local wheel in this example targets glibc 2.34 or later.
+Use regular CPython 3.10–3.14 with
+[NumPy](https://github.com/emuella/emuella-j2k/blob/v0.1.0/docs/python-binding.md#numpy).
+Each platform uses one `cp310-abi3` wheel across these versions.
+PyPy and free-threaded builds are unsupported. This Linux example uses
+CPython 3.14. On Windows, use `.venv\Scripts\python.exe` in the environment.
 
 ```sh
 python3.14 -m venv .venv
-.venv/bin/python -m pip install --only-binary=:all: numpy==2.3.2
-.venv/bin/python -m pip install --no-index --no-deps ./emuella_j2k-0.1.0-cp310-abi3-manylinux_2_34_x86_64.whl
+.venv/bin/python -m pip install --only-binary=:all: emuella-j2k==0.1.0
 .venv/bin/python -I - <<'PY'
 import emuella_j2k as j2k
 import numpy as np
@@ -117,9 +115,21 @@ np.testing.assert_array_equal(j2k.Decoder(data).decode().planes[0], grey)
 PY
 ```
 
-Building `emuella_j2k-0.1.0.tar.gz` requires the Rust toolchain with its
-standard library notices and the Python build backend. Follow the
-[source rebuild checks](releasing.md#binary-packages) for that separate wheel.
+Building `emuella_j2k-0.1.0.tar.gz` requires Rust and Cargo, the Rust
+standard library notices, a native linker and the Python build backend.
+Follow the [source build instructions](https://github.com/emuella/emuella-j2k/blob/v0.1.0/crates/emuella-j2k-python/README.md#build-from-source).
+
+## Compatibility
+
+The [0.1.x policy](https://github.com/emuella/emuella-j2k/blob/v0.1.0/docs/application-api.md#01x-compatibility-policy)
+covers the Rust facade, JPIP protocol, documented HTTP client and server,
+and documented CLI. Allow extra members in CLI JSON. The eight other Rust
+crates are implementation dependencies. The Cargo adapters, development
+tools and WebAssembly bundle are outside this distribution.
+
+C and Python are experimental. C11 and C++17 callers use **ABI major zero**
+without a binary stability guarantee. The Python wheel's stable ABI concerns
+the CPython runtime only.
 
 ## Moving from a source checkout
 
@@ -127,40 +137,33 @@ No specialised decode operation is deprecated. Keep working calls and
 pin the full source revision or the exact package files. When upgrading
 from an older checkout, compare results, refusals and resource limits.
 
-- Prefer the facade over direct imports from implementation crates. For
-  [repeated raw reads](rust-api.md#moving-an-existing-call), use
+- Replace Git or path dependencies with the versioned entries above. An
+  older checkout may report the same package version. Prefer the facade
+  over direct imports from implementation crates. For
+  [repeated raw reads](https://github.com/emuella/emuella-j2k/blob/v0.1.0/docs/rust-api.md#moving-an-existing-call), use
   `SourceDecoder` for HT or classic data. The reusable `Part1SourceIndex`
   accepts classic data only.
-- For display, size each channel from its [rendered description](application-api.md#choose-a-rust-operation).
-  Python and WebAssembly default to components. Rust `decode` and the CLI
-  default to rendering. Review [allocation errors](error-handling.md#changed-error-variants)
+- For display, size each channel from its
+  [rendered description](https://github.com/emuella/emuella-j2k/blob/v0.1.0/docs/application-api.md#choose-a-rust-operation).
+  Python defaults to components. Rust `decode` and the CLI default to
+  rendering. Review [allocation errors](https://github.com/emuella/emuella-j2k/blob/v0.1.0/docs/error-handling.md#changed-error-variants)
   separately from malformed input.
 - Rebuild C callers with the matching header and library. Install each
-  Python wheel in a clean environment. Keep the generated WebAssembly,
-  JavaScript and TypeScript declarations together.
+  Python wheel in a clean environment.
 
 ## Interoperability limits
 
-These are [bounded comparisons](interop-probes.md). They establish no
+These are [bounded comparisons](https://github.com/emuella/emuella-j2k/blob/v0.1.0/docs/interop-probes.md). They establish no
 general JPEG 2000, HTJ2K, JP2 or JPIP conformance.
 
 - HT precision, region coding and mixed blocks can give different samples
-  or refusals in [other readers](ht-interoperability.md). Test the target
+  or refusals in [other readers](https://github.com/emuella/emuella-j2k/blob/v0.1.0/docs/ht-interoperability.md). Test the target
   reader and settings before exchanging files.
 - Part 2 transform, quantisation and masking support varies. Selected
   static JPX layers and compositions have independent evidence. Animation
   and presentation threads lack it. Colour measurements give no general
   error bound.
-- Some [JPP requests](jpip-qualification.md) worked between independent
+- Some [JPP requests](https://github.com/emuella/emuella-j2k/blob/v0.1.0/docs/jpip-qualification.md) worked between independent
   peers. Discovery and reconstruction can fail in either direction.
   JPT and changed targets lack independent confirmation. A complete
   reply can still lack dimensions or enough data to rebuild an image.
-
-## Before publication
-
-Review the [0.1.x compatibility scope and dependency order](application-api.md#proposed-first-release-policy)
-and select the packages and platforms explicitly. Recheck the registry
-baseline and [qualify the exact files](releasing.md) on the selected
-reviewed revision. A new commit, toolchain, lockfile, feature set, target,
-package contents or rebuild needs fresh evidence for that candidate,
-including the hosted dry run. Approval to publish is separate.

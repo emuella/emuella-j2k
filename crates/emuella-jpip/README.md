@@ -12,9 +12,35 @@ assembly from positioned source ranges.
 The implementation is a protocol/cache foundation. Package tests do not claim a
 composed viewer, general JPIP conformance or external-server interoperability.
 
-[`docs/jpip.md`](../../docs/jpip.md) describes the package: the request fields
-that it uses, ignores and refuses, its types, the limits, and the readings
-chosen. Its types are `Query`, `Reply`, `Window`, `Sessions`, `ServerModel`,
+## Parse a query
+
+Use Rust 1.97.1 or later. Run `cargo new read-query`, then `cd read-query`.
+For version 0.1.0 from crates.io, add this entry under `[dependencies]` in
+`Cargo.toml`.
+
+```toml
+emuella-jpip = "=0.1.0"
+```
+
+Replace `src/main.rs` with this program and run `cargo run`. It checks the
+target name and response budget without opening a connection.
+
+```rust
+use emuella_jpip::{Query, QueryLimits};
+
+fn main() {
+    let query = Query::parse("target=harbour&len=2000", &QueryLimits::default())
+        .expect("valid query");
+    assert_eq!(query.target.as_deref(), Some("harbour"));
+    assert_eq!(query.len, Some(2000));
+}
+```
+
+For a working client and server see the
+[HTTP example](https://github.com/emuella/emuella-j2k/blob/main/crates/emuella-jpip-http/README.md#serve-and-fetch-an-image).
+[The JPIP guide](https://github.com/emuella/emuella-j2k/blob/main/docs/jpip.md)
+explains which request fields the package uses, ignores and refuses, and
+describes its types and limits. Its types are `Query`, `Reply`, `Window`, `Sessions`, `ServerModel`,
 `Responder`, `Decoder::for_stream` and `Cache::for_stream`. `Cache::held` lends
 what a client holds to the codec, which makes a codestream or a file of it.
 
@@ -132,9 +158,9 @@ cargo clippy -p emuella-jpip --all-targets -- -D warnings
 cargo check -p emuella-jpip --no-default-features --target wasm32-unknown-unknown
 ```
 
-[`docs/jpip.md`](../../docs/jpip.md#checks) lists what the tests of the wider
-interface check. Those of the older one exercise every fragmentation size across
-integer boundaries,
+[The JPIP guide](https://github.com/emuella/emuella-j2k/blob/main/docs/jpip.md#checks)
+lists tests for the wider interface. Tests of the older one exercise every
+fragmentation size across integer boundaries,
 independent small wire layouts, inherited and skipped classes, extended fields,
 EOR bodies, truncation at every byte, invalid/overflowing headers, body limits,
 sparse/final holes, agreeing/conflicting duplicates, empty mandatory bins,

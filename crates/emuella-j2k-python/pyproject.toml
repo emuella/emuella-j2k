@@ -7,6 +7,7 @@ backend-path = ["."]
 name = "emuella-j2k"
 version = "0.1.0"
 description = "Experimental Python binding for the Emuella JPEG 2000 and HTJ2K codec"
+readme = "README.md"
 # Combined because the native extension embeds the OpenJPH-derived HT code.
 license = "Apache-2.0 AND BSD-2-Clause"
 license-files = [
@@ -35,6 +36,11 @@ classifiers = [
   "Programming Language :: Python :: Implementation :: CPython",
   "Programming Language :: Rust",
 ]
+
+[project.urls]
+Documentation = "https://github.com/emuella/emuella-j2k/blob/main/docs/python-binding.md"
+Source = "https://github.com/emuella/emuella-j2k"
+Issues = "https://github.com/emuella/emuella-j2k/issues"
 
 [tool.maturin]
 module-name = "emuella_j2k"

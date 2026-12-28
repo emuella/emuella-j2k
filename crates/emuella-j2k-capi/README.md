@@ -57,14 +57,20 @@ Visual Studio's compiler, and links with the import library
 that links the static library also needs `kernel32.lib`, `ntdll.lib`,
 `userenv.lib`, `ws2_32.lib` and `dbghelp.lib`, and the dynamic C runtime (`/MD`).
 
-`python3 scripts/package-c-library.py` makes an archive of the header and both
-libraries, which is not published. In it is a file for `pkg-config`, so that a
-program can be compiled on Linux with
+Keep the header and both libraries from the same 0.1.0 archive together.
+`python3 scripts/package-c-library.py` builds one from source. Its
+`pkg-config` file lets you compile a program on Linux with
 
 ```sh
 export PKG_CONFIG_PATH=/path/to/archive/lib/pkgconfig
 cc program.c $(pkg-config --cflags --libs emuella-j2k-capi)
 ```
+
+For shared linking, make the archive's `lib` directory available to the
+loader. For static linking, select `lib/libemuella_j2k_capi.a` explicitly
+and add the system libraries from `Libs.private` in
+`lib/pkgconfig/emuella-j2k-capi.pc`. Using `pkg-config --static --libs`
+alone can still select the shared library.
 
 The additive `emuella_j2k_decode_components_region` request selects one through
 four distinct component indices in caller order. All selected components share
