@@ -3,7 +3,7 @@
 Review [application compatibility](application-api.md#reviewing-changes)
 against the previous revision and any published baseline. Include the
 affected interfaces, version decisions and migration examples in the release
-notes. The [first-release proposal](application-api.md#proposed-first-release-policy)
+notes. The [0.1.x compatibility policy](application-api.md#01x-compatibility-policy)
 includes the [supported JPIP HTTP API](application-api.md#jpip-http-decision).
 Publication of the selected packages requires separate approval.
 
@@ -41,11 +41,13 @@ Complete these checks before seeking approval.
 4. Exercise the packaged libraries in a clean temporary consumer with
    `python3 scripts/use-crates.py`. It unpacks the archives of step 3, and builds
    and runs programs that depend on them, outside the repository and without the
-   network. It first checks the chosen archives, omits the test helper from
-   the consumer registry and supplies the locked external crates from the
-   cache. Both compilers run [Getting started](getting-started.md) with
-   defaults. They also run the HT and JPIP consumer with defaults, without
-   defaults, and with parallel, SIMD and HTTP together. Without defaults
+   network. It checks the archives, then supplies the 11 selected crates
+   alongside the locked external dependencies from the cache. The test helper and four
+   Cargo adapters stay outside the consumer registry. Both compilers run the
+   three application README examples, including the HTTP client and server,
+   and [Getting started](getting-started.md) with defaults. They also run
+   the HT and JPIP consumer with defaults, without defaults, and with
+   parallel, SIMD and HTTP together. Without defaults
    the query still parses and HT encoding must report the documented
    [feature limitation](rust-api.md#features-layers-and-local-api-reference).
 5. Build, inspect and use the [binary packages](#binary-packages) on Linux and on
@@ -54,7 +56,9 @@ Complete these checks before seeking approval.
    lockfiles, feature selections, artefact hashes, member inventories,
    binary hashes, metadata and consumer results before the uploads expire.
    A new build needs new verification, including another dry run on the
-   selected revision. Obtain explicit publication authority separately.
+   selected revision.
+7. [Rehearse transfer offline](#offline-transfer-rehearsal), then obtain
+   explicit publication authority separately.
 
 The `emuella-j2k release dry run` workflow runs steps 3 to 5 with read
 access on the selected revision. Verify its actual commit. It publishes
@@ -89,8 +93,8 @@ python3 scripts/package-python.py EVIDENCE_DIRECTORY python3.10 python3.14
 Each installation uses the same wheel digest and the [pinned NumPy floor](python-binding.md#numpy)
 for that interpreter. The installed module and native extension must resolve
 inside the fresh environment and match their archive hashes before running
-the binding tests. The dry run sets `EMUELLA_RELEASE_CLI` to
-`target/release-evidence/cli` to include the packaged command in loopback
+the binding tests and the Python README round trip. The dry run sets
+`EMUELLA_RELEASE_CLI` to `target/release-evidence/cli` to include the packaged command in loopback
 JPIP tests. Without it, those tests are skipped. The results and skip reasons
 are in `installed-wheel.txt` and `installed-rebuilt-wheel.txt`.
 
@@ -194,3 +198,80 @@ basename allowlists to admit one exceptional binary.
 
 This repository contains automation for validation and package dry runs. It
 does not grant authority to publish to crates.io, PyPI, or another registry.
+
+## Offline transfer rehearsal
+
+Use the three package uploads for a single successful dry run. Verify each
+upload ID, name, size, SHA-256 and expiry against the run and attempt.
+Extract them into fresh `cargo`, `linux` and `windows` directories beneath
+`ROOT`, keeping all paths and evidence. Keep download ZIPs, test reports
+and the manifest outside `ROOT`. Verify the hosted contents and consumer
+results before recording a selection. A rehearsal cannot authenticate
+an upload or confirm account access.
+
+Prepare a UTF-8 JSON manifest with these fields.
+
+| Field | Value |
+| --- | --- |
+| `commit`, `tree`, `version` | Full Git identities and `0.1.0` |
+| `run_id`, `attempt` | Positive integers for the workflow run and attempt |
+| `uploads` | Map each directory to its `id`, `name`, `size_in_bytes`, `digest` (`sha256:` and lowercase hex) and UTC `expires_at` ending in `Z` |
+| `files` | Map every extracted regular file's path relative to `ROOT`, with forward slashes, to `size` in bytes and lowercase hex `sha256` |
+| `selection` | The four ordered path lists in [the rehearsal's `SELECTION`](../scripts/release_transfer.py) |
+| `cargo_metadata` | Map each selected Cargo path to the lowercase SHA-256 of the canonical JSON upload metadata |
+
+From the checkout, use `PYTHONPATH=scripts` to import `release_transfer`.
+For each selected archive, `canonical(cargo_metadata(archive_bytes, commit=commit))`
+gives the metadata bytes. Compare with the qualified manifest, packaged
+README and Cargo's interpretation, including dependency kinds and features.
+Canonical JSON sorts object keys, uses UTF-8 without ASCII escaping and
+omits whitespace between tokens. Preserve array order. Review the selection
+and pin the SHA-256 of the exact manifest bytes separately. Never regenerate
+this pin to get a failing rehearsal to pass.
+
+Run from the reviewed checkout with the pinned digest, full commit and tree.
+
+```sh
+python3 scripts/test-release-transfer.py
+python3 scripts/rehearse-release.py "$ROOT" "$MANIFEST" \
+    --sha256 "$DIGEST" --commit "$COMMIT" --tree "$TREE" > "$REPORT"
+```
+
+Keep the report outside `ROOT`. Require exit zero. The rehearsal checks all
+files, the workflow's package checksum lists and the source revisions.
+It has no network transport or credential lookup. Its output records the
+four explicit file lists and the size and digest of each Cargo request body.
+
+- **Rust.** [Cargo's publish command](https://doc.rust-lang.org/cargo/commands/cargo-publish.html)
+  packages from source. To preserve the selected archives, use the
+  [Registry Web API](https://doc.rust-lang.org/cargo/reference/registry-web-api.html#publish).
+  The rehearsal constructs a `PUT /api/v1/crates/new` request with dummy
+  authorisation. Its in-memory receiver decodes both length fields, checks
+  the metadata digest and compares the archive byte for byte. For an
+  authorised transfer to crates.io, use the identical `publish_body` bytes
+  and verify the recorded digest before sending each request.
+- **Python.** The `python` list contains both primary wheels and the Linux
+  source archive once. Require identical source archives. Check the embedded
+  metadata against the inspected files. The Windows rebuilt wheel shares the
+  primary filename. Keep both original paths and hashes. Run
+  [Twine's strict check](https://twine.readthedocs.io/en/stable/#twine-check)
+  (`python3 -m twine check --strict`)
+  with only the three listed paths, render the descriptions and inspect the
+  links before proposing those same files for PyPI project `emuella-j2k`.
+- **CLI and C.** Keep the two archive lists separate. Use only approved lists
+  as assets on the `emuella/emuella-j2k` GitHub release. Both the `v0.1.0`
+  tag at the selected commit and the release need separate approval. For the
+  full selection the first heading in the [release notes](release-notes-0.1.0.md)
+  gives the title. The text after the blank line gives the body. Confirm
+  any revised wording for a partial selection before publication.
+
+After explicit approval, recheck the candidate, digests, expiry, destinations,
+access, name and version availability, rate limits, tag and release state
+before writing. For Rust, require a clean response and check the index
+version and checksum and the downloaded bytes before proceeding in order.
+Stop all writes on a collision, warning, uncertain result or partial failure.
+Reconcile confirmed, missing and unknown items separately. Resume Rust only
+after independently confirming a contiguous prefix of previous receipts
+for this exact selection and positive absence of the rest. Never retry an
+uncertain upload, overwrite, yank or move a tag. Verify all public hashes
+and run clean consumers from the approved destinations.
