@@ -192,6 +192,9 @@ fn derived_steps_follow_the_level() {
         assert_eq!(subband.available_bitplanes, 1);
     }
     coarse.values.guard_bits = 2;
+    let zero_plane = coarse.subband(transform, None, 2, 0).unwrap();
+    assert_eq!(zero_plane.available_bitplanes, 0);
+    coarse.values.guard_bits = 1;
     assert!(matches!(
         coarse.subband(transform, None, 2, 0),
         Err(CodestreamError::InvalidMarker { .. })

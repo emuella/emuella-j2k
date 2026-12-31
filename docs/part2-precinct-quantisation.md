@@ -53,11 +53,14 @@ These are invalid input:
   tile-component of its scope has;
 - a marker segment that comes after a packet of the precinct that it quantises;
 - steps for fewer sub-bands than the resolution level has, a style that does not
-  suit the reversibility of the transform, or an exponent and guard bits that
-  leave no magnitude bit-planes.
+  suit the reversibility of the transform, or a negative magnitude bit-plane
+  count before Maxshift.
 
 The last two are checked where a packet that carries code-blocks uses the marker
 segment. A fault in one that no such packet uses may stay unreported.
+A precinct override can leave a sub-band with zero planes. Its blocks then
+follow the [same rule as for QCD and QCC](general-part1-decode.md#scalar-derived-quantisation)
+and can carry no magnitude data.
 
 ## Readings of the text
 

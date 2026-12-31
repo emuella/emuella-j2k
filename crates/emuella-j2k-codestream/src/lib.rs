@@ -226,14 +226,14 @@ impl ResolvedStep {
     const NO_MAGNITUDE_PLANES: &'static str =
         "quantization exponent and guard bits produce no decodable magnitude bitplanes";
 
-    fn positive_magnitude_planes(self, guards: u8) -> Option<u8> {
-        u8::try_from(self.exponent + i16::from(guards) - 1)
-            .ok()
-            .filter(|value| *value != 0)
+    fn checked_magnitude_planes(self, guards: u8) -> Option<u8> {
+        // E-2 allows zero. Only the packet reader can check that such
+        // a band carries no magnitude data (B.10.5).
+        u8::try_from(self.exponent + i16::from(guards) - 1).ok()
     }
 
     fn magnitude_planes(self, guards: u8) -> Result<u8> {
-        self.positive_magnitude_planes(guards)
+        self.checked_magnitude_planes(guards)
             .ok_or_else(|| invalid(None, Some(Marker::Qcd), Self::NO_MAGNITUDE_PLANES))
     }
 }
@@ -294,16 +294,18 @@ impl ComponentQuantization {
 
     fn available_bitplanes(&self, subband_index: usize, entropy_coder: EntropyCoder) -> Result<u8> {
         let step = self.resolved_step(subband_index, None)?;
-        let guards = if self.style == transform::QuantizationStyle::NoQuantization
+        let planes = step.magnitude_planes(self.guard_bits)?;
+        if planes != 0
+            && self.style == transform::QuantizationStyle::NoQuantization
             && entropy_coder == EntropyCoder::HtBlockCoding
         {
-            // The HT transfer resolves its QCD guard-bit contribution after
-            // packet planning, so retain the exponent representation here.
-            2
+            // The HT transfer resolves guard bits after packet planning.
+            // Retain exponent plus one for data-bearing bands, but keep
+            // zero visible so the packet reader can reject a contribution.
+            step.magnitude_planes(2)
         } else {
-            self.guard_bits
-        };
-        step.magnitude_planes(guards)
+            Ok(planes)
+        }
     }
 }
 
@@ -356,8 +358,18 @@ mod reversible_quantization_tests {
     }
 
     #[test]
-    fn rejects_reversible_qcd_without_a_magnitude_plane() {
-        for (guard_bits, exponent) in [(0, 0), (0, 1), (1, 0)] {
+    fn accepts_zero_and_rejects_negative_reversible_magnitude_planes() {
+        for (guard_bits, exponent) in [(0, 1), (1, 0)] {
+            let quantization = reversible_quantization(guard_bits, &[exponent]);
+            assert_eq!(
+                quantization
+                    .available_bitplanes(0, EntropyCoder::ClassicTier1)
+                    .unwrap(),
+                0
+            );
+        }
+
+        for (guard_bits, exponent) in [(0, 0), (u8::MAX, 31)] {
             let quantization = reversible_quantization(guard_bits, &[exponent]);
             assert!(matches!(
                 quantization.available_bitplanes(0, EntropyCoder::ClassicTier1),
@@ -367,15 +379,29 @@ mod reversible_quantization_tests {
                 })
             ));
         }
+    }
 
-        let quantization = reversible_quantization(u8::MAX, &[31]);
-        assert!(matches!(
-            quantization.available_bitplanes(0, EntropyCoder::ClassicTier1),
-            Err(CodestreamError::InvalidMarker {
-                marker: Some(Marker::Qcd),
-                ..
-            })
-        ));
+    #[test]
+    fn scalar_derived_subband_count_admits_zero_plane_finest_level() {
+        let make = |guard_bits: u8, exponent: u8| QuantizationDeclaration {
+            marker: Marker::Qcd,
+            marker_offset: 0,
+            quantization: ComponentQuantization {
+                style: transform::QuantizationStyle::ScalarDerived,
+                guard_bits,
+                steps: alloc::vec![
+                    transform::IrreversibleQuantizationStep::new(exponent, 0).unwrap()
+                ],
+            },
+            serves_tiles: false,
+        };
+        // A negative count excludes LL itself. Zero allows LL and the
+        // first three details. Each extra plane allows one more level.
+        assert_eq!(make(0, 0).subband_count(), 0);
+        assert_eq!(make(1, 0).subband_count(), 4);
+        assert_eq!(make(3, 0).subband_count(), 10);
+        assert_eq!(make(3, 3).subband_count(), 19);
+        assert_eq!(make(7, 31).subband_count(), 1 + 3 * 32);
     }
 
     #[test]
@@ -839,16 +865,17 @@ impl QuantizationDeclaration {
             return self.quantization.steps.len();
         }
         // LL and the first detail level have the same magnitude count. Each
-        // finer level loses one plane (E-2 and E-5), so the LL count is also
-        // the number of usable detail levels. Compare this limit only with
-        // effective tile-component styles, after all overrides are known.
+        // finer level loses one plane (E-2 and E-5), so M_0 + 1 is the number
+        // of detail levels whose plane count stays non-negative. Compare this
+        // limit only with effective tile-component styles, after all overrides
+        // are known.
         self.quantization
             .steps
             .first()
             .and_then(|&base| {
-                ResolvedStep::from(base).positive_magnitude_planes(self.quantization.guard_bits)
+                ResolvedStep::from(base).checked_magnitude_planes(self.quantization.guard_bits)
             })
-            .map_or(0, |levels| 1 + 3 * usize::from(levels.min(32)))
+            .map_or(0, |m0| 1 + 3 * (usize::from(m0) + 1).min(32))
     }
 }
 
@@ -16398,37 +16425,54 @@ enum ExplicitPrecinctPermission {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PacketOrganisationConfig {
     explicit_precinct_permission: ExplicitPrecinctPermission,
+    part15_signalling_only: bool,
 }
 
 #[cfg_attr(not(feature = "std"), allow(dead_code))]
 impl PacketOrganisationConfig {
     const DEFAULT: Self = Self {
         explicit_precinct_permission: ExplicitPrecinctPermission::None,
+        part15_signalling_only: false,
     };
     const GENERAL_PART1: Self = Self {
         explicit_precinct_permission: ExplicitPrecinctPermission::GeneralPart1,
+        ..Self::DEFAULT
     };
     const HT_TILE_WINDOW: Self = Self {
         explicit_precinct_permission: ExplicitPrecinctPermission::HtTileWindow,
+        ..Self::DEFAULT
     };
     const HT_HIGH_COMPONENT: Self = Self {
         explicit_precinct_permission: ExplicitPrecinctPermission::HtHighComponent,
+        ..Self::DEFAULT
     };
     const HT_REDUCED_ROI: Self = Self {
         explicit_precinct_permission: ExplicitPrecinctPermission::HtReducedRoi,
+        ..Self::DEFAULT
     };
     const HT_ROI_WINDOW: Self = Self {
         explicit_precinct_permission: ExplicitPrecinctPermission::HtRoiWindow,
+        ..Self::DEFAULT
     };
     const HT_SIX_LEVEL_REDUCED: Self = Self {
         explicit_precinct_permission: ExplicitPrecinctPermission::HtSixLevelReduced,
+        ..Self::DEFAULT
     };
     const HT_HETEROGENEOUS_REVERSIBLE_REDUCED: Self = Self {
         explicit_precinct_permission: ExplicitPrecinctPermission::HtHeterogeneousReversibleReduced,
+        ..Self::DEFAULT
     };
     const HT_SCALAR_DERIVED_REDUCED: Self = Self {
         explicit_precinct_permission: ExplicitPrecinctPermission::HtScalarDerivedReduced,
+        ..Self::DEFAULT
     };
+
+    fn for_part15_signalling(self) -> Self {
+        Self {
+            part15_signalling_only: true,
+            ..self
+        }
+    }
 }
 
 const MIN_PARALLEL_TILES: usize = 2;
@@ -19109,20 +19153,19 @@ fn walk_tile_packets(
             let component_style = *component_styles
                 .get(component_index)
                 .ok_or(CodestreamError::SizeOverflow)?;
+            let component_index =
+                u16::try_from(component_index).map_err(|_| CodestreamError::SizeOverflow)?;
+            let maxshift = match general_maxshifts {
+                Some(maxshifts) => maxshifts.shift(tile_rect.tile_index, component_index),
+                None => tile_maxshift
+                    .filter(|maxshift| maxshift.component_index == component_index)
+                    .map(|maxshift| maxshift.shift),
+            };
             default_precinct_subbands(
                 topology,
                 component_style,
                 quantization,
-                match general_maxshifts {
-                    Some(maxshifts) => maxshifts.shift(
-                        tile_rect.tile_index,
-                        u16::try_from(component_index)
-                            .map_err(|_| CodestreamError::SizeOverflow)?,
-                    ),
-                    None => tile_maxshift
-                        .filter(|maxshift| usize::from(maxshift.component_index) == component_index)
-                        .map(|maxshift| maxshift.shift),
-                },
+                maxshift,
                 if matches!(
                     packet_organisation.explicit_precinct_permission,
                     ExplicitPrecinctPermission::HtHighComponent
@@ -19137,12 +19180,10 @@ fn walk_tile_packets(
                     PacketBitplaneDomain::ClassicCoefficientStore
                 },
             )
-            .and_then(|subbands| {
-                Ok(DefaultPrecinctComponentState {
-                    component_index: u16::try_from(component_index)
-                        .map_err(|_| CodestreamError::SizeOverflow)?,
-                    subbands,
-                })
+            .map(|subbands| DefaultPrecinctComponentState {
+                component_index,
+                maxshift,
+                subbands,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -19431,17 +19472,21 @@ fn walk_tile_packets(
                                 packet_cursor.resolution,
                                 position,
                             )?;
-                            let shift = general_maxshifts.and_then(|maxshifts| {
-                                maxshifts.shift(tile_rect.tile_index, packet_cursor.component)
-                            });
                             quantiser.available_bitplanes = general_part1::coded_bitplanes(
                                 quantiser.available_bitplanes,
-                                shift,
+                                component_state.maxshift,
                             )?;
                             Some(quantiser)
                         }
                         None => None,
                     };
+                    let available_bitplanes = precinct_quantiser
+                        .map_or(subband.available_bitplanes, |quantiser| {
+                            quantiser.available_bitplanes
+                        });
+                    // A shift adds coding positions, but cannot supply a
+                    // magnitude bit after realignment (Part 1 H.1).
+                    let zero_planes = available_bitplanes == component_state.maxshift.unwrap_or(0);
                     // Visit only the code-blocks whose inclusion is not already
                     // decided against this layer, so a packet costs work in
                     // proportion to the header bits it carries rather than to
@@ -19730,6 +19775,21 @@ fn walk_tile_packets(
                             if ht_coded && codeword_len == 0 && ht_coding_set.is_none() {
                                 continue;
                             }
+                            // Classic passes need a plane even when their bytes
+                            // arrive later. A mixed block with no bytes can
+                            // still turn out to be an HT placeholder (B.3).
+                            // The bounded CAP check can still read the packet
+                            // lengths and must see any later SINGLEHT violation.
+                            if zero_planes
+                                && !packet_organisation.part15_signalling_only
+                                && (codeword_len != 0 || packet_style.code_block_style & 0x40 == 0)
+                            {
+                                return Err(invalid(
+                                    None,
+                                    Some(Marker::Sod),
+                                    "a code-block contribution needs a magnitude bit-plane before Maxshift",
+                                ));
+                            }
                             if let Some(quantiser) = precinct_quantiser
                                 && observer.is_none()
                             {
@@ -19758,10 +19818,7 @@ fn walk_tile_packets(
                                 y: subband.code_block_sample_y(code_block_y)?,
                                 width: subband.code_block_sample_width(code_block_x)?,
                                 height: subband.code_block_sample_height(code_block_y)?,
-                                available_bitplanes: precinct_quantiser
-                                    .map_or(subband.available_bitplanes, |quantiser| {
-                                        quantiser.available_bitplanes
-                                    }),
+                                available_bitplanes,
                                 irreversible_quantization_step: precinct_quantiser
                                     .map_or(subband.irreversible_quantization_step, |quantiser| {
                                         quantiser.step.and_then(ResolvedStep::unsigned)
@@ -26104,6 +26161,7 @@ impl Part1SubbandTopology {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DefaultPrecinctComponentState {
     component_index: u16,
+    maxshift: Option<u8>,
     subbands: Vec<DefaultPrecinctSubband>,
 }
 
@@ -27006,7 +27064,6 @@ fn parse_component_quantization_for_styles_with_markers(
         checked_slice(input, qcd.data_offset, qcd.data_len)?,
         resolved_default_expected_subbands,
         default_style.transform,
-        default_style.entropy_coder,
         Marker::Qcd,
         qcd.offset,
         selected_components.is_none(),
@@ -27091,7 +27148,6 @@ fn parse_component_quantization_for_styles_with_markers(
             &segment[component_index_bytes..],
             expected_subbands_by_component[component_index],
             coding_style.transform,
-            coding_style.entropy_coder,
             Marker::Qcc,
             qcc.offset,
             selected[component_index],
@@ -27150,7 +27206,6 @@ fn parse_quantization_marker_payload(
     segment: &[u8],
     expected_subbands: usize,
     wavelet_transform: WaveletTransform,
-    entropy_coder: EntropyCoder,
     marker: Marker,
     marker_offset: usize,
     enforce_transform_compatibility: bool,
@@ -27246,17 +27301,26 @@ fn parse_quantization_marker_payload(
             }
         }
     }
-    let quantization = ComponentQuantization {
+    // Validate the declared guard bits even for reversible HT, whose
+    // profile-specific packet plans use a different representation.
+    if style != transform::QuantizationStyle::ScalarDerived
+        && steps.iter().any(|&step| {
+            ResolvedStep::from(step)
+                .checked_magnitude_planes(guard_bits)
+                .is_none()
+        })
+    {
+        return Err(invalid(
+            Some(marker_offset),
+            Some(marker),
+            ResolvedStep::NO_MAGNITUDE_PLANES,
+        ));
+    }
+    Ok(ComponentQuantization {
         style,
         guard_bits,
         steps,
-    };
-    if style != transform::QuantizationStyle::ScalarDerived {
-        for subband_index in 0..expected_subbands {
-            quantization.available_bitplanes(subband_index, entropy_coder)?;
-        }
-    }
-    Ok(quantization)
+    })
 }
 
 fn validate_quantization_transform_compatibility(
@@ -33534,7 +33598,7 @@ fn validate_part15_packet_signalling_within(
             None,
             None,
             None,
-            packet_organisation,
+            packet_organisation.for_part15_signalling(),
             HtCodingSetRetention::Complete,
         ) && (error.is_allocation_failure()
             || matches!(
@@ -34294,7 +34358,6 @@ fn parse_quantization_declaration(
         payload,
         expected_subbands,
         coding_style.transform,
-        coding_style.entropy_coder,
         segment.marker,
         segment.offset,
         false,
@@ -36788,6 +36851,43 @@ mod part15_signalling_tests {
     }
 
     #[test]
+    fn zero_planes_do_not_mask_singleht_contradictions() {
+        for (mut bytes, multiple_sets) in [(ht_fixture(), false), (multiple_ht_set_fixture(), true)]
+        {
+            let qcd = find_marker(&bytes, 0, Marker::Qcd).unwrap();
+            bytes[qcd + 4..qcd + 6].copy_from_slice(&[1 << 5, 0]);
+            let parsed = parse(&bytes).unwrap();
+            let result = validate_part15_packet_signalling(&bytes, &parsed);
+            if multiple_sets {
+                let cap = find_marker(&bytes, 0, Marker::Cap).unwrap();
+                assert!(matches!(
+                    result,
+                    Err(CodestreamError::InvalidMarker {
+                        marker: Some(Marker::Cap),
+                        offset: Some(offset),
+                        message,
+                    }) if offset == cap && message.contains("SINGLEHT")
+                ));
+            } else {
+                result.unwrap();
+            }
+            assert!(matches!(
+                parse_default_precinct_lrcp_packets(
+                    &bytes,
+                    &parsed,
+                    tile_rects(&parsed).unwrap()[0],
+                    tile_payload(&bytes, &parsed.tiles[0]).unwrap(),
+                ),
+                Err(CodestreamError::InvalidMarker {
+                    marker: Some(Marker::Sod),
+                    message: "a code-block contribution needs a magnitude bit-plane before Maxshift",
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
     fn singleht_distinguishes_placeholder_passes_from_later_empty_sets() {
         let delayed = delayed_first_ht_set_fixture();
         let parsed = parse(&delayed).unwrap();
@@ -37522,6 +37622,7 @@ mod mixed_placeholder_tests {
         let blocks = methods.len();
         DefaultPrecinctComponentState {
             component_index,
+            maxshift: None,
             subbands: alloc::vec![DefaultPrecinctSubband {
                 index: 0,
                 resolution: 0,

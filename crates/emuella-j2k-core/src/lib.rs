@@ -5914,6 +5914,36 @@ mod jp2_header_validation_tests {
         ));
     }
 
+    #[cfg(feature = "std")]
+    #[test]
+    fn zero_planes_do_not_mask_singleht_in_jph_inspection() {
+        for split in [false, true] {
+            let mut bytes =
+                codestream::encode_htj2k_two_layer_multiple_set_test_fixture(split).unwrap();
+            let qcd = marker_offset(&bytes, [0xff, 0x5c]);
+            bytes[qcd + 4..qcd + 6].copy_from_slice(&[1 << 5, 0]);
+            let mut jph = wrap_jph(&bytes, 8, 8, 1, 7, None);
+            let cap = marker_offset(&jph, [0xff, 0x50]);
+            for classify in [false, true] {
+                let options = InspectOptions::default().with_classify_support(classify);
+                assert!(matches!(
+                    inspect(&jph, &options),
+                    Err(J2kError::InvalidInput { offset: Some(offset), message })
+                        if offset == cap as u64 && message.contains("SINGLEHT")
+                ));
+            }
+
+            // MULTIHT removes the contradiction. Decoding still needs a plane.
+            jph[cap + 8] |= 0x20;
+            inspect(&jph, &InspectOptions::default()).unwrap();
+            assert!(matches!(
+                decode(&jph, &DecodeOptions::default()),
+                Err(J2kError::InvalidInput { message, .. })
+                    if message.contains("magnitude bit-plane before Maxshift")
+            ));
+        }
+    }
+
     #[test]
     fn jph_header_fields_match_the_first_codestream_siz() {
         let mut base = valid_jph(1);

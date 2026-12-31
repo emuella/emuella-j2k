@@ -227,7 +227,7 @@ fn walk(input: &[u8], c: &Codestream) -> Result<()> {
             None,
             None,
             None,
-            PacketOrganisationConfig::HT_TILE_WINDOW,
+            PacketOrganisationConfig::HT_TILE_WINDOW.for_part15_signalling(),
             None,
             HtCodingSetRetention::NativeAdmission,
         ) {
@@ -557,6 +557,20 @@ mod tests {
                 assert!(result.is_ok());
             }
         }
+    }
+
+    #[test]
+    fn zero_planes_do_not_mask_singleht_in_a_later_tile() {
+        let mut bytes = encode_htj2k_tile_window_test_fixture(3, true).unwrap();
+        let qcd = find_marker(&bytes, 0, Marker::Qcd).unwrap();
+        bytes[qcd + 4..qcd + 6].copy_from_slice(&[1 << 5, 0]);
+        assert!(matches!(
+            validate_part15_packet_signalling(&bytes, &parse(&bytes).unwrap()),
+            Err(CodestreamError::InvalidMarker {
+                marker: Some(Marker::Cap),
+                ..
+            })
+        ));
     }
 
     #[test]
