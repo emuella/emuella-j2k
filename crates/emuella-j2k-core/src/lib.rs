@@ -16643,8 +16643,15 @@ fn unsupported_container_presentation(
             ) => Some(
                 "sYCC rendered output is limited to the bounded direct unsigned 8-bit JP2 4:2:0 profile",
             ),
+            (
+                container::ColorSpecificationMethod::RestrictedIccProfile
+                | container::ColorSpecificationMethod::AnyIccProfile,
+                _,
+            ) => Some(
+                "ICC colour profile is not rendered by default; set DecodeOptions::any_icc_profile or request component mode",
+            ),
             _ => Some(
-                "ICC, vendor, reserved, and unrecognised colour metadata is not implemented for rendered output",
+                "vendor, reserved, and unrecognised colour metadata is not implemented for rendered output",
             ),
         };
         if let Some(detail) = detail {

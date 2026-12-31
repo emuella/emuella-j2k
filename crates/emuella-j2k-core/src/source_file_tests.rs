@@ -1056,3 +1056,44 @@ fn storage_is_told_from_an_overflow_and_from_damage() {
         "{damage:?}"
     );
 }
+
+#[test]
+fn icc_default_rendered_refusal_names_any_icc_profile_option() {
+    let profile = icc_profile();
+    let any_icc = file(
+        3,
+        &FileWriteOptions::new(FileFormat::Jph, FileColor::AnyIccProfile(&profile)),
+        true,
+        1,
+    );
+    let metadata = inspect(&any_icc, &InspectOptions::default()).unwrap();
+    assert!(
+        matches!(
+            &metadata.support,
+            SupportStatus::Unsupported {
+                feature: UnsupportedFeature::ColorModel,
+                detail,
+            } if detail.contains("DecodeOptions::any_icc_profile")
+        ),
+        "{:?}",
+        metadata.support
+    );
+    let refusal = decode(&any_icc, &DecodeOptions::default()).unwrap_err();
+    assert!(
+        matches!(
+            &refusal,
+            J2kError::Unsupported {
+                feature: UnsupportedFeature::ColorModel,
+                detail,
+            } if detail.contains("DecodeOptions::any_icc_profile")
+        ),
+        "{refusal:?}"
+    );
+    let rendered = decode(
+        &any_icc,
+        &DecodeOptions::default().with_any_icc_profile(Some(IccRenderingIntent::Perceptual)),
+    )
+    .unwrap();
+    assert_eq!(rendered.info.width, WIDTH);
+    assert_eq!(rendered.info.height, HEIGHT);
+}
