@@ -358,10 +358,14 @@ fn optional_panels() {
 }
 
 fn shared() {
-    // Above two workers' threshold. Each active column worker needs two
-    // lines. Which worker takes the next column group depends on scheduling.
+    // One level above the two-worker threshold. Either worker may take both
+    // groups. Cross strip and group boundaries and reach both short tails.
     let (width, height) = (521, 277);
-    let samples = vec![128; width * height];
+    let mut samples = vec![128; width * height];
+    for x in [15, 16, 260, 261, 520] {
+        samples[width + x] = 0;
+        samples[(height - 1) * width + x] = 255;
+    }
     let components = [GeneralEncodeComponent::new(8, false, &samples, width)];
     let image = GeneralEncodeImage::new(width as u32, height as u32, &components);
     let raw = encode_general_with(
@@ -373,10 +377,45 @@ fn shared() {
     .unwrap();
     let options = DecodeOptions::default()
         .with_mode(DecodeMode::Components)
+        .with_target_layout(ComponentLayout::Interleaved)
         .with_limits(DecodeLimits::default().with_max_threads(2));
     let expected = decode(&raw, &options).unwrap();
-    for (length, turn) in [(width, 0), (height, 0), (height, 1)] {
-        refuse_line(length * size_of::<i32>(), turn, || decode(&raw, &options));
+    let stride = width + 3;
+    let mut padded = vec![0xa5; height * stride];
+    for (row, source) in padded.chunks_mut(stride).zip(samples.chunks(width)) {
+        row[..width].copy_from_slice(source);
     }
+    let write = |workspace: &mut Part1DecodeWorkspace, output: &mut [u8]| {
+        decode_into_with_workspace(
+            &raw,
+            &mut ImageViewMut::Interleaved {
+                info: &expected.info,
+                samples: output,
+                stride_bytes: stride,
+            },
+            &options,
+            workspace,
+        )
+    };
+    // Even a worker that takes both groups needs a column and a work
+    // line. Refuse each in turn and recover with the same workspace.
+    for (length, turn) in [(width, 0), (height, 0), (height, 1)] {
+        let bytes = length * size_of::<i32>();
+        refuse_line(bytes, turn, || decode(&raw, &options));
+        let mut workspace = Part1DecodeWorkspace::new();
+        let mut output = vec![0xa5; padded.len()];
+        refuse_line(bytes, turn, || write(&mut workspace, &mut output));
+        assert!(output.iter().all(|&value| value == 0xa5));
+        write(&mut workspace, &mut output).unwrap();
+        assert_eq!(output, padded);
+    }
+    // Only the growth to 16 columns is optional. A refusal must still
+    // give the correct samples and leave the row padding untouched.
+    let mut output = vec![0xa5; padded.len()];
+    refuse_one(16 * height * size_of::<i32>(), 0, || {
+        write(&mut Part1DecodeWorkspace::new(), &mut output)
+    })
+    .unwrap();
+    assert_eq!(output, padded);
     assert_eq!(decode(&raw, &options).unwrap(), expected);
 }

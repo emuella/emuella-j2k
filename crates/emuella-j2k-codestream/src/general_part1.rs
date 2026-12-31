@@ -3239,10 +3239,11 @@ impl TileDecode<'_> {
     /// [`MAX_GENERAL_PART1_WINDOW_SAMPLES`]. Beyond that a tile worker adds
     /// only its packet scope, its code-block scratch and the storage of at
     /// most one windowed synthesis, which
-    /// [`window_storage_allowance`] bounds by its tile's planes; a thread
-    /// sharing a tile's work adds only its code-block scratch or a few lines
-    /// of synthesis scratch, and a shared column pass adds references to
-    /// its level's rows of at most a sixteenth of that level's bytes.
+    /// [`window_storage_allowance`] bounds by its tile's planes. A thread
+    /// sharing a tile's work adds code-block scratch or synthesis lines.
+    /// The column pass needs two lines per worker and can grow one into
+    /// a strip by less than 2 MiB. Its references to the level's rows
+    /// take at most a sixteenth of that level's bytes.
     fn run(
         self,
         tiles: &[GeneralPart1Tile],

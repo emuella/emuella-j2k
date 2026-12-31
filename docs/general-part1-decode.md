@@ -85,11 +85,11 @@ reconstructs a component join it in two places:
   maximum. A tile shares its code-blocks only when it has at least eight per
   thread.
 - Whole-plane synthesis. Each decomposition level's horizontal pass splits
-  among threads by rows and the vertical pass by columns, each line run by
-  the same public line form of the transform crate that the plane form runs
-  (`inverse_reversible_5_3_line`, `inverse_irreversible_9_7_f32_line` and
-  `inverse_irreversible_9_7_f64_line`), whose equality with the plane forms
-  the transform crate's tests prove. A level shares only with at least
+  among threads by rows and the vertical pass by groups of columns. A worker
+  gathers adjacent columns into a strip and synthesises each independently.
+  The 5-3 and 9-7 line forms in the transform crate use the same arithmetic
+  as the serial plane transforms, including the bounded form of 5-3 where
+  the coefficients permit it. A level shares only with at least
   65,536 samples and 64 columns per thread. Windowed synthesis stays on one
   thread.
 
@@ -116,8 +116,13 @@ behind the `parallel` feature, so one decode's `max_threads` budget could
 neither bound it nor share it with the tile and code-block workers. Its 5-3
 lines also return no overflow refusal, where the checked 5-3 synthesis of
 components above 16 bits must refuse one, and it has no `f64` form for the
-tiles that reconstruct 9-7 components in `f64`. The line forms named above
-serve both the serial and the shared synthesis instead.
+tiles that reconstruct 9-7 components in `f64`.
+
+The serial whole-plane 5-3 and 9-7 transforms lift adjacent samples across
+rows for levels up to 32,768 rows high. They permute whole rows in place,
+using one row of the existing line scratch and a 4 KiB bitset on the stack
+to track visited rows. Taller levels use one column at a time. Neither
+traversal touches padding between rows.
 
 A `SourceDecoder` keeps what its requests learn and allocate, shared by its
 threads and by concurrent requests. The first decode of a tile for a set of
@@ -656,10 +661,20 @@ naming `plane.sample_format` when a selected component differs.
   add only each tile worker's packet scope, code-block
   scratch and the storage of at most one windowed synthesis, bounded as
   above. A thread sharing a tile's code-blocks adds one code-block's decode
-  workspace, the scratch one code-block already needs on one thread. A
-  thread sharing a synthesis level adds two lines of scratch, and the level
-  holds one reference per row for each column group, at least 64 samples
-  wide, so at most one sixteenth of the level's bytes.
+  workspace, the scratch one code-block already needs on one thread.
+- A worker sharing a synthesis level needs one scratch line in the row pass
+  and two in the column pass. It can grow one of the two into a strip of up
+  to 16 columns through 16,384 rows, or four through 65,536 rows. Taller
+  levels and workers refused that growth use a single column. A strip pads
+  each column by one sample when the height is a multiple of eight. The
+  largest strip therefore requests 262,160 samples including padding. Its
+  growth above the two mandatory lines costs less than 1 MiB per worker for
+  `i32` or `f32`, or 2 MiB for `f64`, hence less than 128 MiB across 64
+  workers. The allocator can briefly hold the original line during growth.
+  Workers release strips at the end of the pass. They do not count towards
+  retained workspace or change admission. The level also holds one reference
+  per row per column group, with at most one group per 64 columns, so at
+  most one sixteenth of the level's bytes.
 - A packet may include coding passes whose bytes all arrive in later packets
   (ISO/IEC 15444-1:2024 B.10.7, PDF page 93), so a quality-layer limit can
   leave a classic code-block with included passes but no codeword bytes. Such
@@ -814,9 +829,13 @@ and 65,536 samples per level, must share both its code-blocks and its levels
 and equal the serial decode. Direct tests compare shared
 5-3 and 9-7 levels with the plane forms at built-in and test-only grain, both
 origin parities and padded strides, including overflow and non-finite
-refusals, and the transform crate's tests compare its line forms with its
-plane forms. `SourceDecoder` must report the same work for every request on
-one thread and on three.
+refusals. The transform crate compares whole-plane output with the line
+forms on both sides of the 32,768-row switch. Shared synthesis tests cover
+the strip width and padding bounds, including short tails. The
+[allocation refusal tests](../crates/emuella-j2k-test-support/tests/failed_allocations/lines.rs)
+check recovery with the same workspace after each required line fails and
+exact output after optional strip growth fails. `SourceDecoder` must report
+the same work for every request on one thread and on three.
 
 Thread-budget tests require the default budget to be rayon's current pool
 size, capped at the built-in cap, in a build with the `parallel` feature and

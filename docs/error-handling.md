@@ -137,10 +137,11 @@ returns `HtCleanupEncodeError::UvlcValueTooLarge` for refused storage.
 No admitted coefficient can produce a U-VLC residual that large.
 
 Encoders and decoders check the working storage for wavelet transform lines,
-including each worker's scratch. If the decoder cannot reserve a window plan
-or its scratch, it can still synthesise from a whole coefficient plane where
-one is available. A request that needs the window reports `AllocationFailed`
-when that storage is refused.
+including each worker's scratch. A decoder worker that cannot grow its
+column buffer into a strip continues one column at a time. If the decoder
+cannot reserve a window plan or its scratch, it can still synthesise from a
+whole coefficient plane where one is available. A request that needs the
+window reports `AllocationFailed` when that storage is refused.
 
 The main allocations that are not checked are:
 

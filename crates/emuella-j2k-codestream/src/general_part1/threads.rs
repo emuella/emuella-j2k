@@ -583,29 +583,74 @@ where
             rest = tail;
         }
     }
+    // Gather adjacent columns on each visit to a row. Each worker keeps
+    // the same two buffers for every group it takes at this level.
     let columns = threads_of.run(
         helpers,
         groups.into_iter(),
         || (Vec::new(), Vec::new()),
-        |(column, work), _, mut group| {
-            resize_transform_scratch(column, height)?;
+        |(strip, work), _, mut group| {
+            let group_width = group.first().map_or(0, |part| part.len());
+            if group_width == 0 {
+                return Ok(());
+            }
             resize_transform_scratch(work, height)?;
-            for x in 0..group.first().map_or(0, |part| part.len()) {
-                for (sample, part) in column.iter_mut().zip(&group) {
-                    *sample = part[x];
+            let (strip_width, pitch) = prepare_column_strip(strip, height, group_width)?;
+            let mut x_base = 0;
+            while x_base < group_width {
+                let n = strip_width.min(group_width - x_base);
+                for (y, part) in group.iter().enumerate() {
+                    let src = &part[x_base..x_base + n];
+                    for (lane, &value) in src.iter().enumerate() {
+                        strip[lane * pitch + y] = value;
+                    }
                 }
-                line(column, vertical.0, vertical.1, work)?;
-                if finite.is_some_and(|finite| !column.iter().all(finite)) {
-                    return Err(non_finite);
+                for lane in 0..n {
+                    let column = &mut strip[lane * pitch..lane * pitch + height];
+                    line(column, vertical.0, vertical.1, work)?;
+                    if finite.is_some_and(|finite| !column.iter().all(finite)) {
+                        return Err(non_finite);
+                    }
                 }
-                for (sample, part) in column.iter().zip(&mut group) {
-                    part[x] = *sample;
+                for (y, part) in group.iter_mut().enumerate() {
+                    let dst = &mut part[x_base..x_base + n];
+                    for (lane, slot) in dst.iter_mut().enumerate() {
+                        *slot = strip[lane * pitch + y];
+                    }
                 }
+                x_base += n;
             }
             Ok(())
         },
     );
     Some(columns)
+}
+
+/// Reserve one column before attempting to grow it into a strip. A failed
+/// growth leaves that column usable, even after the row pass has run.
+#[cfg(feature = "std")]
+fn prepare_column_strip<T: Copy + Default>(
+    strip: &mut Vec<T>,
+    height: usize,
+    columns: usize,
+) -> core::result::Result<(usize, usize), transform::TransformError> {
+    if strip.is_empty() {
+        resize_transform_scratch(strip, height)?;
+    }
+    let width = columns.min(match height {
+        ..=16_384 => 16,
+        16_385..=65_536 => 4,
+        _ => 1,
+    });
+    if width > 1 {
+        // Pad aligned columns to reduce cache conflicts. The two height
+        // caps bound the product, including padding, to 262,160 samples.
+        let pitch = height + usize::from(height.is_multiple_of(8));
+        if resize_transform_scratch(strip, width * pitch).is_ok() {
+            return Ok((width, pitch));
+        }
+    }
+    Ok((1, height))
 }
 
 /// One level of whole-plane synthesis: the plane's leading `width` by
@@ -807,7 +852,12 @@ mod tests {
     /// column groups, and small ones shared at the finest grain, at both
     /// origin parities and with padded strides.
     fn shapes() -> Vec<(usize, usize, usize, bool)> {
-        let mut shapes = vec![(515, 301, 515, false), (300, 513, 307, false)];
+        let mut shapes = vec![
+            (515, 301, 515, false),
+            (300, 513, 307, false),
+            // A padded column pitch, full strips and one-column tails.
+            (129, 32, 137, true),
+        ];
         for width in 1..=9 {
             for height in 1..=9 {
                 shapes.push((width, height, width + height % 2, true));
@@ -836,6 +886,121 @@ mod tests {
         let result = threads.synthesise_level(plane, level, line, finite);
         assert_eq!(take(&threads.spare, usize::MAX) + 1, 4, "threads returned");
         result
+    }
+
+    #[test]
+    fn column_strip_bounds_include_pitch_padding_and_stop_at_one_line() {
+        for (height, columns, width, pitch) in [
+            (8, 1, 1, 8),
+            (8, 3, 3, 9),
+            (16_383, 64, 16, 16_383),
+            (16_384, 64, 16, 16_385),
+            (16_385, 64, 4, 16_385),
+            (65_536, 64, 4, 65_537),
+            (65_537, 64, 1, 65_537),
+            (65_544, 64, 1, 65_544),
+        ] {
+            let mut strip = Vec::<f64>::new();
+            let shape = prepare_column_strip(&mut strip, height, columns).unwrap();
+            assert_eq!(shape, (width, pitch));
+            assert_eq!(strip.len(), width * pitch);
+            assert!((strip.len() - height) * size_of::<f64>() < 2 * 1024 * 1024);
+        }
+    }
+
+    /// Test both tall cases with the same padded plane geometry. With
+    /// four groups of up to five columns the four-column strips have tails.
+    #[test]
+    fn tall_bounded_columns_equal_checked_synthesis() {
+        let mut samples = Samples(7);
+        let (width, stride) = (17, 19);
+        for height in [16_392, 65_544] {
+            let level = level(width, height, stride, 1, 1);
+            let config = transform::Reversible53Config {
+                width,
+                height,
+                stride,
+                edges: transform::Reversible53Edges::from_tile_origin(1, 1, width, height),
+                sample_range: transform::ComponentSampleRange::signed(32),
+            };
+            let mut plane: Vec<_> = (0..(height - 1) * stride + width)
+                .map(|_| i32::try_from(samples.next(1 << 15)).unwrap())
+                .collect();
+            let mut expected = plane.clone();
+            transform::inverse_reversible_5_3(
+                &mut expected,
+                config,
+                &mut vec![0; config.scratch_len()],
+            )
+            .unwrap();
+            assert_eq!(
+                shared(
+                    4,
+                    true,
+                    &mut plane,
+                    level,
+                    transform::inverse_reversible_5_3_line_bounded,
+                    None,
+                ),
+                Some(Ok(()))
+            );
+            assert_eq!(plane, expected);
+        }
+    }
+
+    /// Each horizontal line is valid. Its reconstructed samples cause
+    /// overflow only when the vertical pass combines the two bands.
+    #[test]
+    fn shared_columns_refuse_overflow_after_finite_rows() {
+        let (width, height) = (129, 32);
+        let level = level(width, height, width, 0, 0);
+        let (low, first) = level.horizontal;
+        let mut integers = vec![0; width * height];
+        let mut reals = vec![0.0; width * height];
+        for y in 0..height {
+            let start = y * width;
+            let upper = y < level.vertical.0;
+            integers[start..start + low].fill(if upper { i32::MIN } else { 1 });
+            let magnitude = f64::MAX / 5.0;
+            reals[start..start + low].fill(if upper { magnitude } else { -magnitude });
+        }
+        for y in [0, level.vertical.0] {
+            let row = y * width..(y + 1) * width;
+            let mut integer = integers[row.clone()].to_vec();
+            transform::inverse_reversible_5_3_line(&mut integer, low, first, &mut vec![0; width])
+                .unwrap();
+            let mut real = reals[row].to_vec();
+            transform::inverse_irreversible_9_7_f64_line(
+                &mut real,
+                low,
+                first,
+                &mut vec![0.0; width],
+            )
+            .unwrap();
+            assert!(real.iter().all(|v| v.is_finite()));
+        }
+        assert_eq!(
+            shared(
+                4,
+                true,
+                &mut integers,
+                level,
+                transform::inverse_reversible_5_3_line,
+                None
+            ),
+            Some(Err(transform::TransformError::ArithmeticOverflow))
+        );
+        assert_eq!(
+            shared(
+                4,
+                true,
+                &mut reals,
+                level,
+                transform::inverse_irreversible_9_7_f64_line,
+                Some(<f64 as IrreversibleSample>::is_finite)
+            ),
+            Some(Err(transform::TransformError::NonFiniteSample { index: 0 }))
+        );
     }
 
     /// A shared level of 5-3 synthesis equals the plane form, and fails
@@ -877,7 +1042,7 @@ mod tests {
                         assert!(width < 2 || height < 2, "{context:?}");
                         continue;
                     };
-                    assert_eq!(actual.is_ok(), expected.is_ok(), "{context:?}");
+                    assert_eq!(actual, expected, "{context:?}");
                     if expected.is_ok() {
                         assert_eq!(lines, whole, "{context:?}");
                     } else {

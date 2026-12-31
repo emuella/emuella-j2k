@@ -465,9 +465,13 @@ changing its arithmetic or traversal. `conversion_level_shift_ns` includes
 coefficient allocation and input conversion; `forward_rct_ns` is the separate
 whole-plane RCT call (zero without RGB). The DWT detail records validation,
 vertical gather/lifting/store, horizontal lifting/copy, scratch resize and
-scratch destruction. Lifting includes writes of its coefficients into scratch;
-the explicit gather/store/copy intervals describe the subsequent or preceding
-transfers. Resize includes allocation and zero initialisation when needed.
+scratch destruction. The serial 5-3 transform separates whole rows in place
+through 32,768 rows. Vertical gather measures this permutation, using the
+existing line scratch and a 4 KiB stack bitset. Vertical lifting includes the
+in-place coefficient writes, so the separate vertical store interval is zero.
+Taller levels gather, lift and store one column at a time. Horizontal lifting
+writes coefficients into scratch before the copy back to the plane. Resize
+includes allocation and zero initialisation when needed.
 These intervals are nested within the existing combined conversion/RCT and
 forward-DWT stages, so they must not be added to those totals. Their remainder
 contains configuration, loops and diagnostic clock/accounting overhead. The

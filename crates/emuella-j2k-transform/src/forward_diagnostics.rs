@@ -18,8 +18,11 @@ pub struct ForwardTransformDiagnostic {
     pub participating_workers: Option<usize>,
     participants: Participants,
     pub validation_ns: u128,
+    /// Row permutation for in-place lifting, otherwise column gathering.
     pub vertical_gather_ns: u128,
+    /// Includes the coefficient writes when lifting in place.
     pub vertical_lifting_ns: u128,
+    /// Separate column writes, zero for in-place lifting.
     pub vertical_store_ns: u128,
     pub horizontal_lifting_ns: u128,
     pub horizontal_copy_ns: u128,
@@ -75,7 +78,16 @@ mod tests {
 
     #[test]
     fn observed_forward_matches_ordinary_and_checked_coefficients() {
-        for (width, height) in [(1, 1), (1, 9), (8, 1), (7, 9), (8, 10), (65, 64)] {
+        for (width, height) in [
+            (1, 1),
+            (1, 9),
+            (8, 1),
+            (7, 9),
+            (8, 10),
+            (65, 64),
+            (3, 32_768),
+            (3, 32_769),
+        ] {
             for (x_origin, y_origin) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 let config = Reversible53Config {
                     width,
@@ -100,6 +112,11 @@ mod tests {
                 result.unwrap();
                 assert_eq!(observed, plain);
                 assert_eq!(observed, checked);
+                if height >= 32_768 {
+                    assert!(detail.vertical_gather_ns > 0);
+                    assert!(detail.vertical_lifting_ns > 0);
+                    assert_eq!(detail.vertical_store_ns > 0, height > 32_768);
+                }
                 let sum = detail.validation_ns
                     + detail.vertical_gather_ns
                     + detail.vertical_lifting_ns

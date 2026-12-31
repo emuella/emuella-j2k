@@ -337,9 +337,9 @@ impl Reversible53Config {
     /// Scratch elements required by [`forward_reversible_5_3`] and
     /// [`inverse_reversible_5_3`].
     ///
-    /// The transform is allocation-free: callers provide a column line buffer,
-    /// a read buffer, and a coefficient buffer, each sized for the longer plane
-    /// axis.
+    /// Callers provide a temporary row or column, a read buffer and a
+    /// coefficient buffer, each sized for the longer plane axis. The
+    /// transform uses no heap storage beyond those buffers.
     pub const fn scratch_len(self) -> usize {
         3 * max_usize(self.width, self.height)
     }
@@ -473,16 +473,28 @@ pub fn forward_reversible_5_3(
     let max_axis = max_usize(config.width, config.height);
     let (line, rest) = scratch.split_at_mut(max_axis);
     let (read, coeffs) = rest.split_at_mut(max_axis);
-    for x in 0..config.width {
-        copy_strided_column_to_line(plane, config.stride, x, &mut line[..config.height]);
-        transform_line_forward(
-            &mut line[..config.height],
+    if config.height <= MAX_ROW_MAJOR_VERTICAL_HEIGHT {
+        vertical_forward_5_3_checked(
+            plane,
+            config.width,
+            config.height,
+            config.stride,
             config.edges.vertical_low_samples,
             config.edges.vertical_first,
-            &mut read[..config.height],
-            &mut coeffs[..config.height],
+            &mut line[..config.width],
         )?;
-        write_line_to_strided_column(plane, config.stride, x, &line[..config.height]);
+    } else {
+        for x in 0..config.width {
+            copy_strided_column_to_line(plane, config.stride, x, &mut line[..config.height]);
+            transform_line_forward(
+                &mut line[..config.height],
+                config.edges.vertical_low_samples,
+                config.edges.vertical_first,
+                &mut read[..config.height],
+                &mut coeffs[..config.height],
+            )?;
+            write_line_to_strided_column(plane, config.stride, x, &line[..config.height]);
+        }
     }
 
     for y in 0..config.height {
@@ -519,24 +531,36 @@ pub fn forward_reversible_5_3_bounded(
     validation.finish(|d| &mut d.validation_ns);
 
     let max_axis = max_usize(config.width, config.height);
-    let (_line, rest) = scratch.split_at_mut(max_axis);
+    let (line, rest) = scratch.split_at_mut(max_axis);
     let (read, coeffs) = rest.split_at_mut(max_axis);
-    for x in 0..config.width {
-        #[cfg(feature = "classic-execution-diagnostics")]
-        let gather = forward_diagnostics::Clock::start();
-        copy_strided_column_to_line(plane, config.stride, x, &mut read[..config.height]);
-        #[cfg(feature = "classic-execution-diagnostics")]
-        gather.finish(|d| &mut d.vertical_gather_ns);
-        transform_line_forward_from_read_to_strided_bounded(
+    if config.height <= MAX_ROW_MAJOR_VERTICAL_HEIGHT {
+        vertical_forward_5_3_bounded(
+            plane,
+            config.width,
             config.height,
+            config.stride,
             config.edges.vertical_low_samples,
             config.edges.vertical_first,
-            &read[..config.height],
-            &mut coeffs[..config.height],
-            plane,
-            config.stride,
-            x,
+            &mut line[..config.width],
         );
+    } else {
+        for x in 0..config.width {
+            #[cfg(feature = "classic-execution-diagnostics")]
+            let gather = forward_diagnostics::Clock::start();
+            copy_strided_column_to_line(plane, config.stride, x, &mut read[..config.height]);
+            #[cfg(feature = "classic-execution-diagnostics")]
+            gather.finish(|d| &mut d.vertical_gather_ns);
+            transform_line_forward_from_read_to_strided_bounded(
+                config.height,
+                config.edges.vertical_low_samples,
+                config.edges.vertical_first,
+                &read[..config.height],
+                &mut coeffs[..config.height],
+                plane,
+                config.stride,
+                x,
+            );
+        }
     }
 
     for y in 0..config.height {
@@ -577,15 +601,27 @@ pub fn inverse_reversible_5_3(
         )?;
     }
 
-    for x in 0..config.width {
-        copy_strided_column_to_line(plane, config.stride, x, &mut line[..config.height]);
-        transform_line_inverse(
-            &mut line[..config.height],
+    if config.height <= MAX_ROW_MAJOR_VERTICAL_HEIGHT {
+        vertical_inverse_5_3_checked(
+            plane,
+            config.width,
+            config.height,
+            config.stride,
             config.edges.vertical_low_samples,
             config.edges.vertical_first,
-            &mut read[..config.height],
+            &mut line[..config.width],
         )?;
-        write_line_to_strided_column(plane, config.stride, x, &line[..config.height]);
+    } else {
+        for x in 0..config.width {
+            copy_strided_column_to_line(plane, config.stride, x, &mut line[..config.height]);
+            transform_line_inverse(
+                &mut line[..config.height],
+                config.edges.vertical_low_samples,
+                config.edges.vertical_first,
+                &mut read[..config.height],
+            )?;
+            write_line_to_strided_column(plane, config.stride, x, &line[..config.height]);
+        }
     }
 
     validate_samples_in_range(plane, config)?;
@@ -645,16 +681,28 @@ pub fn inverse_reversible_5_3_bounded_with_stage_timings(
 
     #[cfg(feature = "std")]
     let vertical_started = collect_stage_timings.then(std::time::Instant::now);
-    for x in 0..config.width {
-        copy_strided_column_to_line(plane, config.stride, x, &mut read[..config.height]);
-        transform_line_inverse_from_read_bounded(
+    if config.height <= MAX_ROW_MAJOR_VERTICAL_HEIGHT {
+        vertical_inverse_5_3_bounded(
+            plane,
+            config.width,
             config.height,
+            config.stride,
             config.edges.vertical_low_samples,
             config.edges.vertical_first,
-            &read[..config.height],
-            &mut line[..config.height],
+            &mut line[..config.width],
         );
-        write_line_to_strided_column(plane, config.stride, x, &line[..config.height]);
+    } else {
+        for x in 0..config.width {
+            copy_strided_column_to_line(plane, config.stride, x, &mut read[..config.height]);
+            transform_line_inverse_from_read_bounded(
+                config.height,
+                config.edges.vertical_low_samples,
+                config.edges.vertical_first,
+                &read[..config.height],
+                &mut line[..config.height],
+            );
+            write_line_to_strided_column(plane, config.stride, x, &line[..config.height]);
+        }
     }
     #[cfg(feature = "std")]
     if let Some(vertical_started) = vertical_started {
@@ -803,15 +851,27 @@ fn forward_irreversible_9_7_generic<T: IrreversibleSample>(
     let max_axis = max_usize(config.width, config.height);
     let (line, work) = scratch.split_at_mut(max_axis);
 
-    for x in 0..config.width {
-        copy_strided_f32_column_to_line(plane, config.stride, x, &mut line[..config.height]);
-        forward_irreversible_9_7_line(
-            &mut line[..config.height],
+    if config.height <= MAX_ROW_MAJOR_VERTICAL_HEIGHT {
+        vertical_forward_9_7(
+            plane,
+            config.width,
+            config.height,
+            config.stride,
             config.edges.vertical_low_samples,
             config.edges.vertical_first,
-            &mut work[..config.height],
+            &mut line[..config.width],
         );
-        write_f32_line_to_strided_column(plane, config.stride, x, &line[..config.height]);
+    } else {
+        for x in 0..config.width {
+            copy_strided_f32_column_to_line(plane, config.stride, x, &mut line[..config.height]);
+            forward_irreversible_9_7_line(
+                &mut line[..config.height],
+                config.edges.vertical_low_samples,
+                config.edges.vertical_first,
+                &mut work[..config.height],
+            );
+            write_f32_line_to_strided_column(plane, config.stride, x, &line[..config.height]);
+        }
     }
 
     for y in 0..config.height {
@@ -881,15 +941,27 @@ pub fn inverse_irreversible_9_7_with_stage_timings(
 
     #[cfg(feature = "std")]
     let vertical_started = collect_stage_timings.then(std::time::Instant::now);
-    for x in 0..config.width {
-        copy_strided_f32_column_to_line(plane, config.stride, x, &mut line[..config.height]);
-        inverse_irreversible_9_7_line(
-            &mut line[..config.height],
+    if config.height <= MAX_ROW_MAJOR_VERTICAL_HEIGHT {
+        vertical_inverse_9_7(
+            plane,
+            config.width,
+            config.height,
+            config.stride,
             config.edges.vertical_low_samples,
             config.edges.vertical_first,
-            &mut work[..config.height],
+            &mut line[..config.width],
         );
-        write_f32_line_to_strided_column(plane, config.stride, x, &line[..config.height]);
+    } else {
+        for x in 0..config.width {
+            copy_strided_f32_column_to_line(plane, config.stride, x, &mut line[..config.height]);
+            inverse_irreversible_9_7_line(
+                &mut line[..config.height],
+                config.edges.vertical_low_samples,
+                config.edges.vertical_first,
+                &mut work[..config.height],
+            );
+            write_f32_line_to_strided_column(plane, config.stride, x, &line[..config.height]);
+        }
     }
     #[cfg(feature = "std")]
     if let Some(vertical_started) = vertical_started {
@@ -936,15 +1008,27 @@ pub fn inverse_irreversible_9_7_f64(
             &mut work[..config.width],
         );
     }
-    for x in 0..config.width {
-        copy_strided_f32_column_to_line(plane, config.stride, x, &mut line[..config.height]);
-        inverse_irreversible_9_7_line(
-            &mut line[..config.height],
+    if config.height <= MAX_ROW_MAJOR_VERTICAL_HEIGHT {
+        vertical_inverse_9_7(
+            plane,
+            config.width,
+            config.height,
+            config.stride,
             config.edges.vertical_low_samples,
             config.edges.vertical_first,
-            &mut work[..config.height],
+            &mut line[..config.width],
         );
-        write_f32_line_to_strided_column(plane, config.stride, x, &line[..config.height]);
+    } else {
+        for x in 0..config.width {
+            copy_strided_f32_column_to_line(plane, config.stride, x, &mut line[..config.height]);
+            inverse_irreversible_9_7_line(
+                &mut line[..config.height],
+                config.edges.vertical_low_samples,
+                config.edges.vertical_first,
+                &mut work[..config.height],
+            );
+            write_f32_line_to_strided_column(plane, config.stride, x, &line[..config.height]);
+        }
     }
     validate_finite_irreversible_samples(plane, config)
 }
@@ -997,9 +1081,9 @@ pub fn forward_irreversible_9_7_f64_line(
 /// `line` holds one row or column of a level in the layout that function
 /// reads, its `low_samples` low-pass coefficients first, and its first
 /// sample lies in band `first`; `read` is scratch of at least `line.len()`
-/// samples. That function applies exactly this to every row, with its
-/// horizontal edges, and then to every column, with its vertical edges, and
-/// each line's result depends on that line alone. Doing the same in any
+/// samples. The plane form applies the same arithmetic across rows with
+/// its horizontal edges, then down columns with its vertical edges.
+/// Each line's result depends on that line alone. Doing the same in any
 /// order of rows, and then of columns, therefore gives the same samples and
 /// fails exactly where it fails, so callers may share one level's lines
 /// among threads. The arithmetic is checked: a line whose synthesis leaves
@@ -1352,6 +1436,497 @@ fn update_irreversible_high<T: IrreversibleSample>(
         };
         high[index] += factor * (left + right);
     }
+}
+
+/// Maximum plane height handled by the zero-allocation row-major vertical
+/// DWT path using a 4 KiB stack visited bitset.
+const MAX_ROW_MAJOR_VERTICAL_HEIGHT: usize = 512 * 64;
+
+#[inline]
+const fn low_neighbor_rows(low: usize, high_h: usize, first: TransformBand) -> (usize, usize) {
+    let last_high = high_h - 1;
+    match first {
+        TransformBand::Low => (
+            low.saturating_sub(1),
+            if low < last_high { low } else { last_high },
+        ),
+        TransformBand::High => (
+            if low < last_high { low } else { last_high },
+            if low + 1 < last_high {
+                low + 1
+            } else {
+                last_high
+            },
+        ),
+    }
+}
+
+#[inline]
+const fn high_neighbor_rows(high: usize, low_h: usize, first: TransformBand) -> (usize, usize) {
+    let last_low = low_h - 1;
+    match first {
+        TransformBand::Low => (
+            if high < last_low { high } else { last_low },
+            if high + 1 < last_low {
+                high + 1
+            } else {
+                last_low
+            },
+        ),
+        TransformBand::High => (
+            high.saturating_sub(1),
+            if high < last_low { high } else { last_low },
+        ),
+    }
+}
+
+#[inline]
+const fn interleaved_source_row(dst: usize, low_h: usize, first: TransformBand) -> usize {
+    match first {
+        TransformBand::Low => {
+            if dst & 1 == 0 {
+                dst >> 1
+            } else {
+                low_h + (dst >> 1)
+            }
+        }
+        TransformBand::High => {
+            if dst & 1 == 0 {
+                low_h + (dst >> 1)
+            } else {
+                dst >> 1
+            }
+        }
+    }
+}
+
+#[inline]
+const fn separated_source_row(dst: usize, low_h: usize, first: TransformBand) -> usize {
+    if dst < low_h {
+        match first {
+            TransformBand::Low => 2 * dst,
+            TransformBand::High => 2 * dst + 1,
+        }
+    } else {
+        let high = dst - low_h;
+        match first {
+            TransformBand::Low => 2 * high + 1,
+            TransformBand::High => 2 * high,
+        }
+    }
+}
+
+#[inline]
+fn copy_row_within_plane<T: Copy>(
+    plane: &mut [T],
+    stride: usize,
+    width: usize,
+    src_row: usize,
+    dst_row: usize,
+) {
+    debug_assert_ne!(src_row, dst_row);
+    if src_row < dst_row {
+        let (before, after) = plane.split_at_mut(dst_row * stride);
+        let src = &before[src_row * stride..src_row * stride + width];
+        after[..width].copy_from_slice(src);
+    } else {
+        let (before, after) = plane.split_at_mut(src_row * stride);
+        let src = &after[..width];
+        before[dst_row * stride..dst_row * stride + width].copy_from_slice(src);
+    }
+}
+
+/// Permute rows `0..height` of `plane` in place using cycle-following over
+/// whole contiguous rows, avoiding column-strided cache-set aliasing.
+/// For every destination row `dst`, the row moved into `dst` is `src_of(dst)`.
+fn permute_rows_in_place<T: Copy>(
+    plane: &mut [T],
+    width: usize,
+    height: usize,
+    stride: usize,
+    temp_row: &mut [T],
+    src_of: impl Fn(usize) -> usize,
+) {
+    debug_assert!(height <= MAX_ROW_MAJOR_VERTICAL_HEIGHT);
+    if height <= 1 {
+        return;
+    }
+    let mut visited = [0_u64; 512];
+    for start in 0..height {
+        if (visited[start >> 6] & (1_u64 << (start & 63))) != 0 {
+            continue;
+        }
+        visited[start >> 6] |= 1_u64 << (start & 63);
+        let first_src = src_of(start);
+        if first_src == start {
+            continue;
+        }
+        temp_row[..width].copy_from_slice(&plane[start * stride..start * stride + width]);
+        let mut dst = start;
+        let mut src = first_src;
+        while src != start {
+            visited[src >> 6] |= 1_u64 << (src & 63);
+            copy_row_within_plane(plane, stride, width, src, dst);
+            dst = src;
+            src = src_of(dst);
+        }
+        plane[dst * stride..dst * stride + width].copy_from_slice(&temp_row[..width]);
+    }
+}
+
+fn vertical_forward_5_3_checked(
+    plane: &mut [i32],
+    width: usize,
+    height: usize,
+    stride: usize,
+    low_h: usize,
+    first: TransformBand,
+    temp_row: &mut [i32],
+) -> Result<(), TransformError> {
+    if height <= 1 {
+        return Ok(());
+    }
+    let high_h = height - low_h;
+    permute_rows_in_place(plane, width, height, stride, temp_row, |dst| {
+        separated_source_row(dst, low_h, first)
+    });
+    let (low_region, high_region) = plane.split_at_mut(low_h * stride);
+    for high in 0..high_h {
+        let (left_idx, right_idx) = high_neighbor_rows(high, low_h, first);
+        let left_row = &low_region[left_idx * stride..left_idx * stride + width];
+        let right_row = &low_region[right_idx * stride..right_idx * stride + width];
+        let high_row = &mut high_region[high * stride..high * stride + width];
+        for ((dst, &left), &right) in high_row.iter_mut().zip(left_row).zip(right_row) {
+            *dst = dst
+                .checked_sub(floor_div2_sum(left, right)?)
+                .ok_or(TransformError::ArithmeticOverflow)?;
+        }
+    }
+    for low in 0..low_h {
+        let (left_idx, right_idx) = low_neighbor_rows(low, high_h, first);
+        let left_row = &high_region[left_idx * stride..left_idx * stride + width];
+        let right_row = &high_region[right_idx * stride..right_idx * stride + width];
+        let low_row = &mut low_region[low * stride..low * stride + width];
+        for ((dst, &left), &right) in low_row.iter_mut().zip(left_row).zip(right_row) {
+            *dst = dst
+                .checked_add(floor_div4_sum_plus_two(left, right)?)
+                .ok_or(TransformError::ArithmeticOverflow)?;
+        }
+    }
+    Ok(())
+}
+
+fn vertical_forward_5_3_bounded(
+    plane: &mut [i32],
+    width: usize,
+    height: usize,
+    stride: usize,
+    low_h: usize,
+    first: TransformBand,
+    temp_row: &mut [i32],
+) {
+    if height <= 1 {
+        return;
+    }
+    let high_h = height - low_h;
+    #[cfg(feature = "classic-execution-diagnostics")]
+    let gather = forward_diagnostics::Clock::start();
+    permute_rows_in_place(plane, width, height, stride, temp_row, |dst| {
+        separated_source_row(dst, low_h, first)
+    });
+    #[cfg(feature = "classic-execution-diagnostics")]
+    gather.finish(|d| &mut d.vertical_gather_ns);
+
+    #[cfg(feature = "classic-execution-diagnostics")]
+    let lifting = forward_diagnostics::Clock::start();
+    let (low_region, high_region) = plane.split_at_mut(low_h * stride);
+    for high in 0..high_h {
+        let (left_idx, right_idx) = high_neighbor_rows(high, low_h, first);
+        let left_row = &low_region[left_idx * stride..left_idx * stride + width];
+        let right_row = &low_region[right_idx * stride..right_idx * stride + width];
+        let high_row = &mut high_region[high * stride..high * stride + width];
+        for ((dst, &left), &right) in high_row.iter_mut().zip(left_row).zip(right_row) {
+            *dst = dst.wrapping_sub(floor_div2_sum_bounded(left, right));
+        }
+    }
+    for low in 0..low_h {
+        let (left_idx, right_idx) = low_neighbor_rows(low, high_h, first);
+        let left_row = &high_region[left_idx * stride..left_idx * stride + width];
+        let right_row = &high_region[right_idx * stride..right_idx * stride + width];
+        let low_row = &mut low_region[low * stride..low * stride + width];
+        for ((dst, &left), &right) in low_row.iter_mut().zip(left_row).zip(right_row) {
+            *dst = dst.wrapping_add(floor_div4_sum_plus_two_bounded(left, right));
+        }
+    }
+    #[cfg(feature = "classic-execution-diagnostics")]
+    lifting.finish(|d| &mut d.vertical_lifting_ns);
+}
+
+fn vertical_inverse_5_3_checked(
+    plane: &mut [i32],
+    width: usize,
+    height: usize,
+    stride: usize,
+    low_h: usize,
+    first: TransformBand,
+    temp_row: &mut [i32],
+) -> Result<(), TransformError> {
+    if height <= 1 {
+        return Ok(());
+    }
+    let high_h = height - low_h;
+    let (low_region, high_region) = plane.split_at_mut(low_h * stride);
+    for low in 0..low_h {
+        let (left_idx, right_idx) = low_neighbor_rows(low, high_h, first);
+        let left_row = &high_region[left_idx * stride..left_idx * stride + width];
+        let right_row = &high_region[right_idx * stride..right_idx * stride + width];
+        let low_row = &mut low_region[low * stride..low * stride + width];
+        for ((dst, &left), &right) in low_row.iter_mut().zip(left_row).zip(right_row) {
+            *dst = dst
+                .checked_sub(floor_div4_sum_plus_two(left, right)?)
+                .ok_or(TransformError::ArithmeticOverflow)?;
+        }
+    }
+    for high in 0..high_h {
+        let (left_idx, right_idx) = high_neighbor_rows(high, low_h, first);
+        let left_row = &low_region[left_idx * stride..left_idx * stride + width];
+        let right_row = &low_region[right_idx * stride..right_idx * stride + width];
+        let high_row = &mut high_region[high * stride..high * stride + width];
+        for ((dst, &left), &right) in high_row.iter_mut().zip(left_row).zip(right_row) {
+            *dst = dst
+                .checked_add(floor_div2_sum(left, right)?)
+                .ok_or(TransformError::ArithmeticOverflow)?;
+        }
+    }
+    permute_rows_in_place(plane, width, height, stride, temp_row, |dst| {
+        interleaved_source_row(dst, low_h, first)
+    });
+    Ok(())
+}
+
+fn vertical_inverse_5_3_bounded(
+    plane: &mut [i32],
+    width: usize,
+    height: usize,
+    stride: usize,
+    low_h: usize,
+    first: TransformBand,
+    temp_row: &mut [i32],
+) {
+    if height <= 1 {
+        return;
+    }
+    let high_h = height - low_h;
+    let (low_region, high_region) = plane.split_at_mut(low_h * stride);
+    for low in 0..low_h {
+        let (left_idx, right_idx) = low_neighbor_rows(low, high_h, first);
+        let left_row = &high_region[left_idx * stride..left_idx * stride + width];
+        let right_row = &high_region[right_idx * stride..right_idx * stride + width];
+        let low_row = &mut low_region[low * stride..low * stride + width];
+        for ((dst, &left), &right) in low_row.iter_mut().zip(left_row).zip(right_row) {
+            *dst = dst.wrapping_sub(floor_div4_sum_plus_two_bounded(left, right));
+        }
+    }
+    for high in 0..high_h {
+        let (left_idx, right_idx) = high_neighbor_rows(high, low_h, first);
+        let left_row = &low_region[left_idx * stride..left_idx * stride + width];
+        let right_row = &low_region[right_idx * stride..right_idx * stride + width];
+        let high_row = &mut high_region[high * stride..high * stride + width];
+        for ((dst, &left), &right) in high_row.iter_mut().zip(left_row).zip(right_row) {
+            *dst = dst.wrapping_add(floor_div2_sum_bounded(left, right));
+        }
+    }
+    permute_rows_in_place(plane, width, height, stride, temp_row, |dst| {
+        interleaved_source_row(dst, low_h, first)
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn vertical_update_irreversible_low<T: IrreversibleSample>(
+    low_region: &mut [T],
+    high_region: &[T],
+    width: usize,
+    stride: usize,
+    low_h: usize,
+    high_h: usize,
+    first: TransformBand,
+    factor: T,
+) {
+    if high_h == 0 {
+        return;
+    }
+    for low in 0..low_h {
+        let (left_idx, right_idx) = low_neighbor_rows(low, high_h, first);
+        let left_row = &high_region[left_idx * stride..left_idx * stride + width];
+        let right_row = &high_region[right_idx * stride..right_idx * stride + width];
+        let low_row = &mut low_region[low * stride..low * stride + width];
+        for ((dst, &left), &right) in low_row.iter_mut().zip(left_row).zip(right_row) {
+            *dst += factor * (left + right);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn vertical_update_irreversible_high<T: IrreversibleSample>(
+    low_region: &[T],
+    high_region: &mut [T],
+    width: usize,
+    stride: usize,
+    low_h: usize,
+    high_h: usize,
+    first: TransformBand,
+    factor: T,
+) {
+    if low_h == 0 {
+        return;
+    }
+    for high in 0..high_h {
+        let (left_idx, right_idx) = high_neighbor_rows(high, low_h, first);
+        let left_row = &low_region[left_idx * stride..left_idx * stride + width];
+        let right_row = &low_region[right_idx * stride..right_idx * stride + width];
+        let high_row = &mut high_region[high * stride..high * stride + width];
+        for ((dst, &left), &right) in high_row.iter_mut().zip(left_row).zip(right_row) {
+            *dst += factor * (left + right);
+        }
+    }
+}
+
+fn vertical_forward_9_7<T: IrreversibleSample>(
+    plane: &mut [T],
+    width: usize,
+    height: usize,
+    stride: usize,
+    low_h: usize,
+    first: TransformBand,
+    temp_row: &mut [T],
+) {
+    if height <= 1 {
+        return;
+    }
+    let high_h = height - low_h;
+    permute_rows_in_place(plane, width, height, stride, temp_row, |dst| {
+        separated_source_row(dst, low_h, first)
+    });
+    let (low_region, high_region) = plane.split_at_mut(low_h * stride);
+    vertical_update_irreversible_high(
+        low_region,
+        high_region,
+        width,
+        stride,
+        low_h,
+        high_h,
+        first,
+        T::ALPHA,
+    );
+    vertical_update_irreversible_low(
+        low_region,
+        high_region,
+        width,
+        stride,
+        low_h,
+        high_h,
+        first,
+        T::BETA,
+    );
+    vertical_update_irreversible_high(
+        low_region,
+        high_region,
+        width,
+        stride,
+        low_h,
+        high_h,
+        first,
+        T::GAMMA,
+    );
+    vertical_update_irreversible_low(
+        low_region,
+        high_region,
+        width,
+        stride,
+        low_h,
+        high_h,
+        first,
+        T::DELTA,
+    );
+    for low in 0..low_h {
+        for value in &mut low_region[low * stride..low * stride + width] {
+            *value *= T::INV_K;
+        }
+    }
+    for high in 0..high_h {
+        for value in &mut high_region[high * stride..high * stride + width] {
+            *value *= T::K;
+        }
+    }
+}
+
+fn vertical_inverse_9_7<T: IrreversibleSample>(
+    plane: &mut [T],
+    width: usize,
+    height: usize,
+    stride: usize,
+    low_h: usize,
+    first: TransformBand,
+    temp_row: &mut [T],
+) {
+    if height <= 1 {
+        return;
+    }
+    let high_h = height - low_h;
+    let (low_region, high_region) = plane.split_at_mut(low_h * stride);
+    for low in 0..low_h {
+        for value in &mut low_region[low * stride..low * stride + width] {
+            *value *= T::K;
+        }
+    }
+    for high in 0..high_h {
+        for value in &mut high_region[high * stride..high * stride + width] {
+            *value *= T::INV_K;
+        }
+    }
+    vertical_update_irreversible_low(
+        low_region,
+        high_region,
+        width,
+        stride,
+        low_h,
+        high_h,
+        first,
+        -T::DELTA,
+    );
+    vertical_update_irreversible_high(
+        low_region,
+        high_region,
+        width,
+        stride,
+        low_h,
+        high_h,
+        first,
+        -T::GAMMA,
+    );
+    vertical_update_irreversible_low(
+        low_region,
+        high_region,
+        width,
+        stride,
+        low_h,
+        high_h,
+        first,
+        -T::BETA,
+    );
+    vertical_update_irreversible_high(
+        low_region,
+        high_region,
+        width,
+        stride,
+        low_h,
+        high_h,
+        first,
+        -T::ALPHA,
+    );
+    permute_rows_in_place(plane, width, height, stride, temp_row, |dst| {
+        interleaved_source_row(dst, low_h, first)
+    });
 }
 
 fn copy_strided_f32_column_to_line<T: Copy>(plane: &[T], stride: usize, x: usize, line: &mut [T]) {
@@ -2472,6 +3047,274 @@ mod irreversible_encode_tests {
             },
         ] {
             assert!(!other.is_allocation_failure(), "{other:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod vertical_tests {
+    use super::*;
+
+    // Include the last two heights covered by the visited bitset and the
+    // first height that falls back to column gathering.
+    const SHAPES: &[(usize, usize, usize)] = &[
+        (1, 1, 1),
+        (1, 2, 1),
+        (2, 1, 2),
+        (3, 4, 5),
+        (3, 5, 8),
+        (4, 5, 8),
+        (6, 7, 11),
+        (7, 9, 16),
+        (16, 16, 16),
+        (17, 19, 32),
+        (19, 23, 32),
+        (64, 64, 64),
+        (33, 65, 128),
+        (2, 32_767, 3),
+        (3, 32_768, 5),
+        (2, 32_769, 3),
+    ];
+
+    #[test]
+    fn row_major_vertical_5_3_matches_line_reference_bit_for_bit() {
+        for &(width, height, stride) in SHAPES {
+            for h_first in [TransformBand::Low, TransformBand::High] {
+                for v_first in [TransformBand::Low, TransformBand::High] {
+                    let edges = Reversible53Edges {
+                        horizontal_low_samples: low_sample_count(width, h_first),
+                        horizontal_first: h_first,
+                        vertical_low_samples: low_sample_count(height, v_first),
+                        vertical_first: v_first,
+                    };
+                    let config = Reversible53Config {
+                        width,
+                        height,
+                        stride,
+                        sample_range: ComponentSampleRange::signed(16),
+                        edges,
+                    };
+                    let mut source = vec![0x7fff_i32; (height - 1) * stride + width];
+                    for y in 0..height {
+                        for x in 0..width {
+                            let v = ((y * 131 + x * 37 + 17) % 1021) as i32 - 510;
+                            source[y * stride + x] = v;
+                        }
+                    }
+
+                    // Apply the original line transform to columns, then rows.
+                    let mut ref_fwd = source.clone();
+                    let max_axis = max_usize(width, height);
+                    let mut line = vec![0_i32; max_axis];
+                    let mut read = vec![0_i32; max_axis];
+                    let mut coeffs = vec![0_i32; max_axis];
+                    for x in 0..width {
+                        copy_strided_column_to_line(&ref_fwd, stride, x, &mut line[..height]);
+                        transform_line_forward(
+                            &mut line[..height],
+                            edges.vertical_low_samples,
+                            edges.vertical_first,
+                            &mut read[..height],
+                            &mut coeffs[..height],
+                        )
+                        .unwrap();
+                        write_line_to_strided_column(&mut ref_fwd, stride, x, &line[..height]);
+                    }
+                    for y in 0..height {
+                        let start = y * stride;
+                        transform_line_forward(
+                            &mut ref_fwd[start..start + width],
+                            edges.horizontal_low_samples,
+                            edges.horizontal_first,
+                            &mut read[..width],
+                            &mut coeffs[..width],
+                        )
+                        .unwrap();
+                    }
+
+                    let mut scratch = vec![0_i32; config.scratch_len()];
+                    let mut fwd_checked = source.clone();
+                    forward_reversible_5_3(&mut fwd_checked, config, &mut scratch).unwrap();
+                    assert_eq!(fwd_checked, ref_fwd);
+
+                    let mut fwd_bounded = source.clone();
+                    forward_reversible_5_3_bounded(&mut fwd_bounded, config, &mut scratch).unwrap();
+                    assert_eq!(fwd_bounded, ref_fwd);
+
+                    let mut inv_checked = ref_fwd.clone();
+                    inverse_reversible_5_3(&mut inv_checked, config, &mut scratch).unwrap();
+                    assert_eq!(inv_checked, source);
+
+                    let mut inv_bounded = ref_fwd.clone();
+                    inverse_reversible_5_3_bounded(&mut inv_bounded, config, &mut scratch).unwrap();
+                    assert_eq!(inv_bounded, source);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn row_major_vertical_9_7_matches_line_reference_bit_for_bit() {
+        for &(width, height, stride) in SHAPES {
+            for h_first in [TransformBand::Low, TransformBand::High] {
+                for v_first in [TransformBand::Low, TransformBand::High] {
+                    let edges = Irreversible97Edges {
+                        horizontal_low_samples: low_sample_count(width, h_first),
+                        horizontal_first: h_first,
+                        vertical_low_samples: low_sample_count(height, v_first),
+                        vertical_first: v_first,
+                    };
+                    let config = Irreversible97Config {
+                        width,
+                        height,
+                        stride,
+                        edges,
+                    };
+                    let len = (height - 1) * stride + width;
+                    let mut src_f32 = vec![999.25_f32; len];
+                    let mut src_f64 = vec![999.25_f64; len];
+                    for y in 0..height {
+                        for x in 0..width {
+                            let v = ((y * 97 + x * 41 + 13) % 509) as f64 - 254.25;
+                            src_f32[y * stride + x] = v as f32;
+                            src_f64[y * stride + x] = v;
+                        }
+                    }
+
+                    check_irreversible(
+                        config,
+                        src_f32,
+                        forward_irreversible_9_7,
+                        inverse_irreversible_9_7,
+                        f32::to_bits,
+                    );
+                    check_irreversible(
+                        config,
+                        src_f64,
+                        forward_irreversible_9_7_f64,
+                        inverse_irreversible_9_7_f64,
+                        f64::to_bits,
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_irreversible<T: IrreversibleSample + Default, Bits: Eq + fmt::Debug>(
+        config: Irreversible97Config,
+        mut plane: Vec<T>,
+        forward: impl Fn(&mut [T], Irreversible97Config, &mut [T]) -> Result<(), TransformError>,
+        inverse: impl Fn(&mut [T], Irreversible97Config, &mut [T]) -> Result<(), TransformError>,
+        bits: impl Fn(T) -> Bits,
+    ) {
+        let Irreversible97Config {
+            width,
+            height,
+            stride,
+            edges,
+        } = config;
+        let mut expected = plane.clone();
+        let mut line = vec![T::default(); height];
+        let mut work = vec![T::default(); width.max(height)];
+        let mut scratch = vec![T::default(); config.scratch_len()];
+        let compare = |actual: &[T], expected: &[T]| {
+            for (i, (&a, &b)) in actual.iter().zip(expected).enumerate() {
+                assert_eq!(bits(a), bits(b), "{config:?}, sample {i}");
+            }
+        };
+        for x in 0..width {
+            copy_strided_f32_column_to_line(&expected, stride, x, &mut line);
+            forward_irreversible_9_7_line(
+                &mut line,
+                edges.vertical_low_samples,
+                edges.vertical_first,
+                &mut work,
+            );
+            write_f32_line_to_strided_column(&mut expected, stride, x, &line);
+        }
+        for row in expected.chunks_mut(stride) {
+            forward_irreversible_9_7_line(
+                &mut row[..width],
+                edges.horizontal_low_samples,
+                edges.horizontal_first,
+                &mut work,
+            );
+        }
+        forward(&mut plane, config, &mut scratch).unwrap();
+        compare(&plane, &expected);
+
+        for row in expected.chunks_mut(stride) {
+            inverse_irreversible_9_7_line(
+                &mut row[..width],
+                edges.horizontal_low_samples,
+                edges.horizontal_first,
+                &mut work,
+            );
+        }
+        for x in 0..width {
+            copy_strided_f32_column_to_line(&expected, stride, x, &mut line);
+            inverse_irreversible_9_7_line(
+                &mut line,
+                edges.vertical_low_samples,
+                edges.vertical_first,
+                &mut work,
+            );
+            write_f32_line_to_strided_column(&mut expected, stride, x, &line);
+        }
+        inverse(&mut plane, config, &mut scratch).unwrap();
+        compare(&plane, &expected);
+    }
+
+    #[test]
+    fn vertical_arithmetic_preserves_wide_sums_and_refuses_overflow() {
+        // A single column isolates the vertical pass. The middle element
+        // is padding, so even a non-finite value there must be ignored.
+        for y0 in [0, 1] {
+            let config = Reversible53Config {
+                width: 1,
+                height: 2,
+                stride: 2,
+                edges: Reversible53Edges::from_tile_origin(0, y0, 1, 2),
+                sample_range: ComponentSampleRange::signed(32),
+            };
+            for value in [i32::MIN, i32::MAX] {
+                let mut plane = [value, 42, value];
+                forward_reversible_5_3(&mut plane, config, &mut [0; 6]).unwrap();
+                assert_eq!(plane, [value, 42, 0]);
+                inverse_reversible_5_3(&mut plane, config, &mut [0; 6]).unwrap();
+                assert_eq!(plane, [value, 42, value]);
+            }
+            for transform in [forward_reversible_5_3, inverse_reversible_5_3] {
+                let mut plane = [i32::MAX, 42, i32::MIN];
+                assert_eq!(
+                    transform(&mut plane, config, &mut [0; 6]),
+                    Err(TransformError::ArithmeticOverflow)
+                );
+                assert_eq!(plane[1], 42);
+            }
+
+            let config = Irreversible97Config {
+                width: 1,
+                height: 2,
+                stride: 2,
+                edges: Irreversible97Edges::from_tile_origin(0, y0, 1, 2),
+            };
+            for transform in [forward_irreversible_9_7, inverse_irreversible_9_7] {
+                let mut plane = [f32::MAX, f32::NAN, f32::MAX];
+                assert_eq!(
+                    transform(&mut plane, config, &mut [0.0; 4]),
+                    Err(TransformError::NonFiniteSample { index: 0 })
+                );
+                assert!(plane[1].is_nan());
+            }
+            for transform in [forward_irreversible_9_7_f64, inverse_irreversible_9_7_f64] {
+                let mut plane = [f64::MAX, f64::NAN, f64::MAX];
+                assert_eq!(
+                    transform(&mut plane, config, &mut [0.0; 4]),
+                    Err(TransformError::NonFiniteSample { index: 0 })
+                );
+                assert!(plane[1].is_nan());
+            }
         }
     }
 }
