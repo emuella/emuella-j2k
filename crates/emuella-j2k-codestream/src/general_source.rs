@@ -490,6 +490,55 @@ mod tests {
     }
 
     #[test]
+    fn four_parts_per_tile_keep_their_spans_and_sequence_checks() {
+        let mut spec = spec(64, 32);
+        spec.tile_parts = 4;
+        let limits = Part1SourceIndexLimits::default().with_tile_parts(32);
+        for order in [
+            SyntheticTilePartOrder::TileMajor,
+            SyntheticTilePartOrder::Interleaved,
+        ] {
+            spec.tile_part_order = order;
+            for tlm in [false, true] {
+                spec.tlm = tlm;
+                let mut bytes = codestream_bytes(&spec, 1);
+                let parsed = parse(&bytes).unwrap();
+                let source = source::SliceSource::new(&bytes);
+                let opened = GeneralPart1Source::open(&source, limits).unwrap();
+                assert_eq!(opened.tile_part_count(), 32);
+                for tile in 0..8 {
+                    let spans = opened.payload_spans().get(&tile).unwrap();
+                    let ranges = spans
+                        .iter()
+                        .map(|span| span.source_offset..span.source_offset + span.len as u64);
+                    assert!(ranges.eq(payload_ranges(&parsed, tile)));
+                }
+                assert_eq!(
+                    GeneralPart1Source::open(&source, limits.with_tile_parts(31)).err(),
+                    Some(source_index_limit_error())
+                );
+
+                // Repeat TPsot in an earlier tile's final part. Opening must
+                // still check it before the caller chooses a region.
+                let sot = opened.payload_spans().get(&2).unwrap()[3].tile_part_offset;
+                bytes[sot as usize + 10] = 2;
+                let error = parse(&bytes).unwrap_err();
+                assert!(matches!(
+                    error,
+                    CodestreamError::InvalidMarker {
+                        marker: Some(Marker::Sot),
+                        ..
+                    }
+                ));
+                assert_eq!(
+                    GeneralPart1Source::open(source::SliceSource::new(&bytes), limits).err(),
+                    Some(error)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn repeated_requests_read_only_the_payloads_of_their_tiles() {
         let (spec, count) = specs().swap_remove(2);
         let bytes = codestream_bytes(&spec, count);

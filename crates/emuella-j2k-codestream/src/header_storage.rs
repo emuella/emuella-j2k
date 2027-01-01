@@ -47,13 +47,14 @@ pub(super) trait HeaderItems: Iterator + Sized {
 
 impl<I: Iterator> HeaderItems for I {}
 
-/// An insert-only AVL tree. One vector owns every node, so growth can be
-/// refused before changing a link. Sorted, reversed and arbitrary input all
-/// take logarithmic work per insertion and lookup. A tile with one override
-/// needs storage for just that override, irrespective of its component number.
+/// An insert-only index. In increasing key order the vector itself is the
+/// index. The first out-of-order insertion links the sorted prefix as an AVL
+/// tree in linear time, once. Lookups and subsequent insertions take at most
+/// logarithmic work. Storage grows only with the number of distinct keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HeaderMap<K, V> {
     nodes: Vec<Node<K, V>>,
+    /// EMPTY while the nodes are sorted, otherwise the root of the AVL tree.
     root: usize,
 }
 
@@ -95,6 +96,17 @@ impl<K: Ord, V> HeaderMap<K, V> {
     }
 
     fn find(&self, key: &K) -> Option<usize> {
+        if self.root == EMPTY {
+            // Consecutive tile-parts usually name the same tile or the next.
+            let (last, rest) = self.nodes.split_last()?;
+            return match last.key.cmp(key) {
+                core::cmp::Ordering::Equal => Some(rest.len()),
+                core::cmp::Ordering::Less => None,
+                core::cmp::Ordering::Greater => {
+                    rest.binary_search_by(|node| node.key.cmp(key)).ok()
+                }
+            };
+        }
         let mut at = self.root;
         while at != EMPTY {
             let node = &self.nodes[at];
@@ -151,8 +163,28 @@ impl<K: Ord, V> HeaderMap<K, V> {
             children: [EMPTY; 2],
             height: 1,
         })?;
+        if self.root == EMPTY {
+            if at == 0 || self.nodes[at - 1].key < self.nodes[at].key {
+                return Ok(at);
+            }
+            // Growth succeeded. Link the prefix in place so iteration keeps
+            // the original marker order.
+            self.root = self.link_sorted(0, at);
+        }
         self.root = self.link(self.root, at);
         Ok(at)
+    }
+
+    fn link_sorted(&mut self, start: usize, end: usize) -> usize {
+        if start == end {
+            return EMPTY;
+        }
+        let middle = start + (end - start) / 2;
+        let left = self.link_sorted(start, middle);
+        let right = self.link_sorted(middle + 1, end);
+        self.nodes[middle].children = [left, right];
+        self.update(middle);
+        middle
     }
 
     fn height(&self, at: usize) -> u8 {
@@ -201,6 +233,35 @@ mod tests {
     use super::*;
     use alloc::collections::BTreeMap;
 
+    #[test]
+    fn only_a_new_out_of_order_key_needs_the_tree() {
+        let mut map = HeaderMap::<u16, usize>::default();
+        for key in (0..2048).step_by(2) {
+            *map.get_or_default(key).unwrap() = usize::from(key);
+        }
+        assert!(!map.insert_once(42, 0).unwrap());
+        map.set(44, 99).unwrap();
+        assert_eq!(map.get(&43), None);
+        assert_eq!(map.root, EMPTY);
+
+        // Link the prefix, then keep inserting between its keys. Existing
+        // values and the order in which the keys first appeared must survive.
+        for key in (1..2048).step_by(2) {
+            assert!(map.insert_once(key, usize::from(key)).unwrap());
+            if key == 1 {
+                assert_ne!(map.root, EMPTY);
+                height(&map, map.root);
+            }
+        }
+        height(&map, map.root);
+        let order = (0..2048).step_by(2).chain((1..2048).step_by(2));
+        assert!(map.entries().map(|(&key, _)| key).eq(order));
+        for key in 0..2048 {
+            let expected = if key == 44 { 99 } else { usize::from(key) };
+            assert_eq!(map.get(&key), Some(&expected));
+        }
+    }
+
     // Check the actual heights, including each subtree's balance, independently
     // of the cached values used for insertion.
     fn height(map: &HeaderMap<u16, usize>, root: usize) -> u8 {
@@ -232,7 +293,11 @@ mod tests {
                 *map.get_or_default(key).unwrap() += 1;
                 *expected.get_mut(&key).unwrap() += 1;
                 if map.len().is_power_of_two() {
-                    assert!(u32::from(height(&map, map.root)) <= 2 * map.len().ilog2() + 1);
+                    if map.root == EMPTY {
+                        assert!(map.entries().map(|(key, _)| key).is_sorted());
+                    } else {
+                        assert!(u32::from(height(&map, map.root)) <= 2 * map.len().ilog2() + 1);
+                    }
                 }
             }
             assert_eq!(map.len(), expected.len());
