@@ -276,9 +276,10 @@ fn facade() {
         .with_mode(DecodeMode::Components)
         .with_target_layout(ComponentLayout::Interleaved);
     let storage = |e| matches!(e, J2kError::AllocationFailed { .. });
-    // The packed neighbourhood and sign contexts each use eight bytes
-    // per padded sample. HT magnitudes take four bytes per rounded sample.
-    for (encode, dec_size, split) in [(classic, PADDED * 8, true), (ht, HT_PADDED * 4, false)] {
+    // Dense classic decoding combines neighbour counts and sign sums in
+    // one i16 per padded sample. HT magnitudes use a rounded sample grid.
+    let dense = PADDED * size_of::<i16>();
+    for (encode, dec_size, split) in [(classic, dense, true), (ht, HT_PADDED * 4, false)] {
         let markers = GeneralEncodeMarkers::default()
             .with_quality_layers(GeneralEncodeLayers::Passes(&[7, 255]));
         let codestream = encode_general_with(&image, &encode, &markers, &control).unwrap();
