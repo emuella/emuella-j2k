@@ -1361,7 +1361,6 @@ fn inverse_irreversible_9_7_line_from_read<T: IrreversibleSample>(
         }
         return;
     }
-    let high_samples = line.len() - low_samples;
     let (low, high) = read[..line.len()].split_at_mut(low_samples);
     for value in low.iter_mut() {
         *value *= T::K;
@@ -1369,28 +1368,46 @@ fn inverse_irreversible_9_7_line_from_read<T: IrreversibleSample>(
     for value in high.iter_mut() {
         *value *= T::INV_K;
     }
-    update_irreversible_low(low, high, first, -T::DELTA);
-    update_irreversible_high(low, high, first, -T::GAMMA);
-    update_irreversible_low(low, high, first, -T::BETA);
-    update_irreversible_high(low, high, first, -T::ALPHA);
+    let low_first = first == TransformBand::Low;
+    inverse_lift_9_7(low, high, low_first, -T::DELTA);
+    inverse_lift_9_7(high, low, !low_first, -T::GAMMA);
+    inverse_lift_9_7(low, high, low_first, -T::BETA);
+    inverse_lift_9_7(high, low, !low_first, -T::ALPHA);
 
-    match first {
-        TransformBand::Low => {
-            for index in 0..low_samples {
-                line[2 * index] = low[index];
-                if index < high_samples {
-                    line[2 * index + 1] = high[index];
-                }
-            }
-        }
-        TransformBand::High => {
-            for index in 0..high_samples {
-                line[2 * index] = high[index];
-                if index < low_samples {
-                    line[2 * index + 1] = low[index];
-                }
-            }
-        }
+    let (leading, following) = if low_first { (low, high) } else { (high, low) };
+    let (pairs, tail) = line.as_chunks_mut::<2>();
+    for ((pair, &left), &right) in pairs.iter_mut().zip(leading.iter()).zip(following.iter()) {
+        *pair = [left, right];
+    }
+    if leading.len() > following.len() {
+        tail.copy_from_slice(&leading[following.len()..]);
+    }
+}
+
+// Only the band at the start of the line needs its first neighbour repeated.
+// After that, each adjacent pair in the other band brackets one interior
+// sample. Keeping both reflected edges out of this loop lets it vectorise.
+fn inverse_lift_9_7<T: IrreversibleSample>(
+    samples: &mut [T],
+    neighbours: &[T],
+    starts_line: bool,
+    factor: T,
+) {
+    if samples.is_empty() || neighbours.is_empty() {
+        return;
+    }
+    let samples = if starts_line {
+        samples[0] += factor * (neighbours[0] + neighbours[0]);
+        &mut samples[1..]
+    } else {
+        samples
+    };
+    for (dst, &[left, right]) in samples.iter_mut().zip(neighbours.array_windows()) {
+        *dst += factor * (left + right);
+    }
+    let last = neighbours.len() - 1;
+    if let Some(dst) = samples.get_mut(last) {
+        *dst += factor * (neighbours[last] + neighbours[last]);
     }
 }
 
@@ -3150,6 +3167,39 @@ mod vertical_tests {
                     assert_eq!(inv_bounded, source);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn inverse_9_7_lines_match_single_columns_bit_for_bit() {
+        // The vertical pass selects neighbours by row and permutes whole rows.
+        // Compare it directly with the line loop, including both reflected
+        // ends and every short tail of the vectorised interior.
+        fn check<T: IrreversibleSample + Default, Bits: Eq + fmt::Debug>(
+            input: &[T],
+            bits: fn(T) -> Bits,
+        ) {
+            let len = input.len();
+            for first in [TransformBand::Low, TransformBand::High] {
+                let low = low_sample_count(len, first);
+                let mut column = input.to_vec();
+                let mut line = input.to_vec();
+                let mut scratch = vec![T::default(); len];
+                vertical_inverse_9_7(&mut column, 1, len, 1, low, first, &mut scratch[..1]);
+                inverse_irreversible_9_7_line(&mut line, low, first, &mut scratch);
+                for (i, (&actual, &expected)) in line.iter().zip(&column).enumerate() {
+                    assert_eq!(bits(actual), bits(expected), "{len}, {first:?}, sample {i}");
+                }
+            }
+        }
+
+        for len in (1..=65).chain([4095, 4096, 4097]) {
+            let wide: Vec<_> = (0..len)
+                .map(|i| (f64::from((i * 97 + 29) % 251) - 125.0) / 7.0)
+                .collect();
+            let narrow: Vec<_> = wide.iter().map(|&v| v as f32).collect();
+            check(&narrow, f32::to_bits);
+            check(&wide, f64::to_bits);
         }
     }
 
