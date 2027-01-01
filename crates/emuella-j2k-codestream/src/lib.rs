@@ -29414,17 +29414,42 @@ fn irreversible_component_samples_to_bytes(
         .try_reserve_exact(output_len)
         .map_err(|_| CodestreamError::allocation_failed())?;
     output.resize(output_len, 0_u8);
+    let non_finite = || {
+        invalid(
+            None,
+            None,
+            "irreversible reconstruction produced a non-finite sample",
+        )
+    };
+    if precision == 8 && !component.signed {
+        // From 2^23 to 2^23 + 255, adjacent f32 values are one apart and
+        // the low byte of the significand is the output sample. One f32
+        // addition rounds to nearest, ties to even. The even bias preserves
+        // tie parity, and adding the level shift separately could round a
+        // neighbour of a half-integer onto the tie.
+        const BIAS: f32 = ((1 << 23) + 128) as f32;
+        // The output is private and the error has no sample index. Check
+        // bounded runs so the compiler can vectorise the conversion.
+        const RUN: usize = 1024;
+        for (source, bytes) in samples.chunks(RUN).zip(output.chunks_mut(RUN)) {
+            let mut finite = true;
+            for (&sample, byte) in source.iter().zip(bytes) {
+                finite &= sample.is_finite();
+                *byte = (sample.clamp(-128.0, 127.0) + BIAS).to_bits() as u8;
+            }
+            if !finite {
+                return Err(non_finite());
+            }
+        }
+        return Ok(output);
+    }
     for (sample, destination) in samples
         .iter()
         .copied()
         .zip(output.chunks_exact_mut(bytes_per_sample))
     {
         if !sample.is_finite() {
-            return Err(invalid(
-                None,
-                None,
-                "irreversible reconstruction produced a non-finite sample",
-            ));
+            return Err(non_finite());
         }
         let rounded = round_ties_even_f32_to_i32(sample);
         let value = rounded.saturating_add(level_shift).clamp(minimum, maximum);
@@ -33144,11 +33169,95 @@ mod htj2k_reduced_component_tests {
             .unwrap(),
             [0, 0, 0, 2, 254, 255, 255, 255]
         );
+        for (bits_per_sample, signed, expected) in [
+            (7, false, &[62, 66][..]),
+            (8, true, &[254, 2]),
+            (9, false, &[254, 0, 2, 1]),
+        ] {
+            let neighbour = ComponentParameters {
+                bits_per_sample,
+                signed,
+                ..component
+            };
+            assert_eq!(
+                irreversible_component_samples_to_bytes(&neighbour, &[-1.5, 1.5]).unwrap(),
+                expected
+            );
+        }
         for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert!(matches!(
                 irreversible_component_samples_to_bytes(&component, &[sample]),
                 Err(CodestreamError::InvalidMarker { .. })
             ));
+        }
+    }
+
+    #[test]
+    fn irreversible_u8_packing_matches_scalar_rounding_at_every_transition() {
+        let component = ComponentParameters {
+            bits_per_sample: 8,
+            signed: false,
+            horizontal_separation: 1,
+            vertical_separation: 1,
+        };
+        let mut samples = alloc::vec![
+            f32::MIN,
+            i32::MIN as f32,
+            -f32::from_bits(1),
+            -0.0,
+            0.0,
+            f32::from_bits(1),
+            i32::MAX as f32,
+            f32::MAX,
+        ];
+        for integer in -129..=128 {
+            let tie = integer as f32 + 0.5;
+            samples.extend([integer as f32, tie.next_down(), tie, tie.next_up()]);
+        }
+        let expected: Vec<_> = samples
+            .iter()
+            .map(|&sample| {
+                round_ties_even_f32_to_i32(sample)
+                    .saturating_add(128)
+                    .clamp(0, 255) as u8
+            })
+            .collect();
+        for len in (0..=17).chain(1023..=samples.len()) {
+            assert_eq!(
+                irreversible_component_samples_to_bytes(&component, &samples[..len]).unwrap(),
+                expected[..len],
+                "length {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn irreversible_u8_packing_rejects_non_finite_samples_in_runs_and_tails() {
+        let component = ComponentParameters {
+            bits_per_sample: 8,
+            signed: false,
+            horizontal_separation: 1,
+            vertical_separation: 1,
+        };
+        let mut samples = [0.0; 1041];
+        for invalid in [
+            f32::NAN,
+            f32::from_bits(0xff80_0001),
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            for index in [0, 1, 511, 1023, 1024, 1040] {
+                samples[index] = invalid;
+                assert_eq!(
+                    irreversible_component_samples_to_bytes(&component, &samples),
+                    Err(CodestreamError::InvalidMarker {
+                        offset: None,
+                        marker: None,
+                        message: "irreversible reconstruction produced a non-finite sample",
+                    })
+                );
+                samples[index] = 0.0;
+            }
         }
     }
 
