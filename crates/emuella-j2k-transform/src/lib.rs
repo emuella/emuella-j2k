@@ -1290,11 +1290,15 @@ fn validate_finite_irreversible_samples<T: IrreversibleSample>(
     config: Irreversible97Config,
 ) -> Result<(), TransformError> {
     for y in 0..config.height {
-        for x in 0..config.width {
-            let index = y * config.stride + x;
-            if !plane[index].finite() {
-                return Err(TransformError::NonFiniteSample { index });
-            }
+        let start = y * config.stride;
+        let row = &plane[start..start + config.width];
+        // Avoid short-circuiting so the compiler can vectorise the reduction.
+        // Only a failing row needs an ordered search for the first bad sample.
+        if row.iter().fold(true, |valid, v| valid & v.finite()) {
+            continue;
+        }
+        if let Some(x) = row.iter().position(|v| !v.finite()) {
+            return Err(TransformError::NonFiniteSample { index: start + x });
         }
     }
     Ok(())
@@ -2848,6 +2852,46 @@ mod forward_line_tests {
 #[cfg(test)]
 mod irreversible_encode_tests {
     use super::*;
+
+    #[test]
+    fn finite_check_skips_padding_and_reports_the_first_invalid_plane_index() {
+        fn check<T: IrreversibleSample>(max: T, tiny: T, infinity: T, nan: T) {
+            const WIDTH: usize = 33;
+            const STRIDE: usize = WIDTH + 2;
+            let config = Irreversible97Config {
+                width: WIDTH,
+                height: 3,
+                stride: STRIDE,
+                edges: Irreversible97Edges::from_tile_origin(0, 0, WIDTH, 3),
+            };
+            let mut plane = [max; 2 * STRIDE + WIDTH];
+            plane[..3].copy_from_slice(&[-max, tiny, -tiny]);
+            plane[WIDTH] = nan;
+            plane[STRIDE + WIDTH] = infinity;
+            assert_eq!(validate_finite_irreversible_samples(&plane, config), Ok(()));
+
+            // Exercise every position in the middle row, including its tail.
+            plane[2 * STRIDE] = nan;
+            for value in [nan, -nan, infinity, -infinity] {
+                for index in STRIDE..STRIDE + WIDTH {
+                    let mut bad = plane;
+                    bad[index] = value;
+                    assert_eq!(
+                        validate_finite_irreversible_samples(&bad, config),
+                        Err(TransformError::NonFiniteSample { index })
+                    );
+                }
+            }
+            plane[STRIDE + 1] = -infinity;
+            plane[STRIDE + WIDTH - 1] = nan;
+            assert_eq!(
+                validate_finite_irreversible_samples(&plane, config),
+                Err(TransformError::NonFiniteSample { index: STRIDE + 1 })
+            );
+        }
+        check(f32::MAX, f32::from_bits(1), f32::INFINITY, f32::NAN);
+        check(f64::MAX, f64::from_bits(1), f64::INFINITY, f64::NAN);
+    }
 
     #[test]
     fn forward_and_inverse_irreversible_9_7_round_trip_odd_plane() {

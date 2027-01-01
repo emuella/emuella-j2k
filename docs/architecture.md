@@ -590,12 +590,15 @@ pages 62–63). The
 [reader comparison](general-encode.md#the-older-ht-encoder-without-a-rate-target)
 records where FFmpeg has trouble with this profile.
 
-The project-authored direct scalar cleanup materialiser holds per-quad MagSgn
-values and masks in `u32`. A 17-bit transformed magnitude can use up to 18
-explicit bits once the interleaved sign representation is included. Potential
-16- or 17-bit subbands bypass the full-octet 16-bit MagSgn materialiser; lower
-depths retain the prepared full-octet and acceleration routes. This fallback is
-lossless but may be slower for high-dynamic-range blocks. The full-octet VLC
+The native kernel traverses complete 4 × 2 octets at every depth. With
+15 or more skipped bitplanes it reconstructs each quad in turn. When all
+four slots are significant and their bound is at most 14 bits, one read
+of at most 56 bits supplies the quad. Its bound and exponent reductions
+select the four bit offsets and masks. Sparse or wider quads use the
+checked `u32` materialiser, which can read all 18 explicit MagSgn bits
+of a 17-bit transformed magnitude including its sign. Shallower blocks
+retain the prepared octet and acceleration routes. Blocks with partial
+octets use the general quad traversal throughout. The full-octet VLC
 caller also retains the general initial-nibble reader until a physical VLC
 nibble has been loaded, then resumes the existing steady reader. Empty high
 subbands in very small one-level images are represented without included code
