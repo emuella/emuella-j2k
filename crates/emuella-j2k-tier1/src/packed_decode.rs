@@ -4,9 +4,44 @@ use super::{
     Tier1Error, coding_pass_for_index, decode_segmentation_symbol, is_raw_coding_pass,
     maximum_coding_passes, mq_segment_requires_predictable_termination, reset_arithmetic_contexts,
     sign_context, sign_contribution, validate_bitplane_pass_count, zero_coding_context,
+    zero_context_count_index,
 };
 use alloc::vec::Vec;
 use core::mem::size_of;
+
+/// Each neighbour contributes once, when it becomes significant. The low byte
+/// accumulates the zero-coding count index (at most 44). The signed high byte
+/// holds the horizontal sign sum plus five times the vertical sum. Both sums
+/// are in -2..=2, so their combined value is in -12..=12. Neither byte can
+/// overflow, even when neighbours become significant in different passes.
+#[derive(Debug, Clone, Copy, Default)]
+struct DenseNeighborhood(i16);
+
+impl DenseNeighborhood {
+    const SIGN_CONTEXTS: [(u8, u8); 25] = {
+        let mut contexts = [(0, 0); 25];
+        let mut index = 0;
+        while index < contexts.len() {
+            let horizontal = (index % 5) as i8 - 2;
+            let vertical = (index / 5) as i8 - 2;
+            contexts[index] = sign_context(horizontal.signum(), vertical.signum());
+            index += 1;
+        }
+        contexts
+    };
+
+    fn zero_context(self, subband: super::Subband) -> u8 {
+        super::ZERO_CODING_CONTEXTS[subband as usize][usize::from(self.0 as u8)]
+    }
+
+    fn sign_context(self) -> (u8, u8) {
+        Self::SIGN_CONTEXTS[((self.0 >> 8) + 12) as usize]
+    }
+
+    fn any(self) -> bool {
+        self.0 != 0
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct CardinalSigns {
@@ -85,9 +120,8 @@ pub(super) struct PackedDecodeScratch {
     // Used only by the sparse backend. Each plane marks one JPEG 2000
     // zero-coding neighbor direction for every packed coefficient.
     stripe_directional_neighbors: [Vec<u64>; 8],
-    // Used only by the dense backend. Named directions mirror Figure D.2.
-    dense_neighborhoods: Vec<Neighborhood>,
-    dense_cardinal_signs: Vec<CardinalSigns>,
+    // Used only by the dense backend. Includes a one-cell border.
+    dense_neighborhoods: Vec<DenseNeighborhood>,
     // Matches each 4x16 bitboard word so refinement candidates index directly.
     coefficients: Vec<PackedCoefficient>,
 }
@@ -124,11 +158,7 @@ impl PackedDecodeScratch {
             ))
             .saturating_add(capacity_bytes(
                 self.dense_neighborhoods.capacity(),
-                size_of::<Neighborhood>(),
-            ))
-            .saturating_add(capacity_bytes(
-                self.dense_cardinal_signs.capacity(),
-                size_of::<CardinalSigns>(),
+                size_of::<DenseNeighborhood>(),
             ))
             .saturating_add(capacity_bytes(
                 self.coefficients.capacity(),
@@ -146,7 +176,6 @@ impl PackedDecodeScratch {
             direction.clear();
         }
         self.dense_neighborhoods.clear();
-        self.dense_cardinal_signs.clear();
         self.coefficients.clear();
     }
 
@@ -169,7 +198,6 @@ impl PackedDecodeScratch {
                 super::resize(direction, stripe_word_count, 0)?;
             }
             self.dense_neighborhoods.clear();
-            self.dense_cardinal_signs.clear();
         } else {
             self.stripe_negative.clear();
             for direction in &mut self.stripe_directional_neighbors {
@@ -178,12 +206,7 @@ impl PackedDecodeScratch {
             super::resize(
                 &mut self.dense_neighborhoods,
                 context_stride * (height + 2),
-                Neighborhood::default(),
-            )?;
-            super::resize(
-                &mut self.dense_cardinal_signs,
-                context_stride * (height + 2),
-                CardinalSigns::default(),
+                DenseNeighborhood::default(),
             )?;
         }
         super::resize(
@@ -201,8 +224,7 @@ impl PackedDecodeScratch {
                 direction.fill(0);
             }
         }
-        self.dense_neighborhoods.fill(Neighborhood::default());
-        self.dense_cardinal_signs.fill(CardinalSigns::default());
+        self.dense_neighborhoods.fill(DenseNeighborhood::default());
         self.coefficients.fill(PackedCoefficient::default());
         let mut context = PackedDecodeContext {
             stripe_significant: &mut self.stripe_significant,
@@ -212,7 +234,6 @@ impl PackedDecodeScratch {
             stripe_negative: &mut self.stripe_negative,
             stripe_directional_neighbors: &mut self.stripe_directional_neighbors,
             dense_neighborhoods: &mut self.dense_neighborhoods,
-            dense_cardinal_signs: &mut self.dense_cardinal_signs,
             coefficients: &mut self.coefficients,
             width,
             height,
@@ -429,8 +450,7 @@ struct PackedDecodeContext<'a, const SPARSE: bool, const VERTICAL_CAUSAL: bool> 
     stripe_refined: &'a mut [u64],
     stripe_negative: &'a mut [u64],
     stripe_directional_neighbors: &'a mut [Vec<u64>; 8],
-    dense_neighborhoods: &'a mut [Neighborhood],
-    dense_cardinal_signs: &'a mut [CardinalSigns],
+    dense_neighborhoods: &'a mut [DenseNeighborhood],
     coefficients: &'a mut [PackedCoefficient],
     width: usize,
     height: usize,
@@ -489,6 +509,7 @@ impl<const SPARSE: bool, const VERTICAL_CAUSAL: bool>
     #[inline(always)]
     fn set_significant(&mut self, x: usize, y: usize, sign: u8) {
         let (word, stripe_mask) = self.stripe_position(x, y);
+        debug_assert_eq!(self.stripe_significant[word] & stripe_mask, 0);
         self.stripe_significant[word] |= stripe_mask;
         if SPARSE && sign & 1 != 0 {
             self.stripe_negative[word] |= stripe_mask;
@@ -574,23 +595,24 @@ impl<const SPARSE: bool, const VERTICAL_CAUSAL: bool>
 
     #[inline(always)]
     fn mark_dense_neighbors(&mut self, x: usize, y: usize, sign: u8) {
+        let contribution = if sign == 0 { 1 << 8 } else { -(1 << 8) };
+        let horizontal = zero_context_count_index(1, 0, 0) as i16 + contribution;
+        let vertical = zero_context_count_index(0, 1, 0) as i16 + 5 * contribution;
+        let diagonal = zero_context_count_index(0, 0, 1) as i16;
         let index = self.row_major_index(x, y);
+        let cells = &mut self.dense_neighborhoods;
         if !VERTICAL_CAUSAL || !y.is_multiple_of(4) {
             let above = index - self.context_stride;
-            self.dense_neighborhoods[above - 1].bottom_right = true;
-            self.dense_neighborhoods[above].bottom = true;
-            self.dense_cardinal_signs[above].bottom = Some(sign);
-            self.dense_neighborhoods[above + 1].bottom_left = true;
+            cells[above - 1].0 += diagonal;
+            cells[above].0 += vertical;
+            cells[above + 1].0 += diagonal;
         }
-        self.dense_neighborhoods[index - 1].right = true;
-        self.dense_cardinal_signs[index - 1].right = Some(sign);
-        self.dense_neighborhoods[index + 1].left = true;
-        self.dense_cardinal_signs[index + 1].left = Some(sign);
+        cells[index - 1].0 += horizontal;
+        cells[index + 1].0 += horizontal;
         let below = index + self.context_stride;
-        self.dense_neighborhoods[below - 1].top_right = true;
-        self.dense_neighborhoods[below].top = true;
-        self.dense_cardinal_signs[below].top = Some(sign);
-        self.dense_neighborhoods[below + 1].top_left = true;
+        cells[below - 1].0 += diagonal;
+        cells[below].0 += vertical;
+        cells[below + 1].0 += diagonal;
     }
 
     #[inline(always)]
@@ -625,10 +647,7 @@ impl<const SPARSE: bool, const VERTICAL_CAUSAL: bool>
     }
 
     #[inline(always)]
-    fn neighbors(&self, x: usize, y: usize) -> Neighborhood {
-        if !SPARSE {
-            return self.dense_neighborhoods[self.row_major_index(x, y)];
-        }
+    fn sparse_neighbors(&self, x: usize, y: usize) -> Neighborhood {
         let mut neighbors = 0_u8;
         let (word, mask) = self.stripe_position(x, y);
         for (direction, direction_words) in self.stripe_directional_neighbors.iter().enumerate() {
@@ -639,11 +658,29 @@ impl<const SPARSE: bool, const VERTICAL_CAUSAL: bool>
         Neighborhood::from_mask(neighbors)
     }
 
+    #[inline(always)]
+    fn zero_context(&self, x: usize, y: usize) -> u8 {
+        if SPARSE {
+            zero_coding_context(self.subband, self.sparse_neighbors(x, y))
+        } else {
+            self.dense_neighborhoods[self.row_major_index(x, y)].zero_context(self.subband)
+        }
+    }
+
+    #[inline(always)]
+    fn has_neighbors(&self, x: usize, y: usize) -> bool {
+        if SPARSE {
+            self.sparse_neighbors(x, y).any()
+        } else {
+            self.dense_neighborhoods[self.row_major_index(x, y)].any()
+        }
+    }
+
     fn decode_sign(&mut self, x: usize, y: usize, decoder: &mut ArithmeticDecoder<'_>) -> u8 {
         let (label, xor_bit) = if SPARSE {
             self.lazy_sign_context(x, y)
         } else {
-            self.dense_cardinal_signs[self.row_major_index(x, y)].context()
+            self.dense_neighborhoods[self.row_major_index(x, y)].sign_context()
         };
         (decoder.read_packed_bit(&mut self.contexts[usize::from(label)]) as u8) ^ xor_bit
     }
@@ -875,7 +912,7 @@ fn cleanup_available_position<const SPARSE: bool, const VERTICAL_CAUSAL: bool>(
     x: usize,
     y: usize,
 ) {
-    let label = zero_coding_context(context.subband, context.neighbors(x, y));
+    let label = context.zero_context(x, y);
     if decoder.read_packed_bit(&mut context.contexts[usize::from(label)]) != 0 {
         let sign = context.decode_sign(x, y, decoder);
         context.set_significant(x, y, sign);
@@ -923,7 +960,7 @@ fn significance_propagation_pass_impl<
                 if !FULL_WORDS && (x >= context.width || y >= context.height) {
                     continue;
                 }
-                let label = zero_coding_context(context.subband, context.neighbors(x, y));
+                let label = context.zero_context(x, y);
                 let mask = 1_u64 << bit_index;
                 context.stripe_visited[word] |= mask;
                 if decoder.read_packed_bit(&mut context.contexts[usize::from(label)]) != 0 {
@@ -1130,7 +1167,7 @@ fn magnitude_refinement_pass_impl<
                     let (value, next_context) = decoder.read_packed_bit_value(repeat_context);
                     repeat_context = next_context;
                     value
-                } else if context.neighbors(x, y).any() {
+                } else if context.has_neighbors(x, y) {
                     let (value, next_context) =
                         decoder.read_packed_bit_value(first_neighbor_context);
                     first_neighbor_context = next_context;
@@ -1193,6 +1230,88 @@ fn magnitude_refinement_pass_raw_impl<
                 refined |= mask;
             }
             context.stripe_refined[word] = refined;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        CodeBlockDecodeScratch, CodeBlockDimensions, CodeBlockStyle, Subband,
+        context_label_magnitude_refinement_at, context_label_sign_coding_at,
+        context_label_zero_coding_at,
+    };
+
+    #[test]
+    fn dense_contexts_match_checked_for_every_neighbourhood_at_a_stripe_boundary() {
+        assert_eq!(size_of::<DenseNeighborhood>(), 2);
+        compare_neighbourhoods::<false>();
+        compare_neighbourhoods::<true>();
+    }
+
+    fn compare_neighbourhoods<const VERTICAL_CAUSAL: bool>() {
+        let spec = CodeBlockDecodeSpec {
+            dimensions: CodeBlockDimensions::new(3, 5).unwrap(),
+            available_bitplanes: 1,
+            missing_most_significant_bitplanes: 0,
+            coding_passes: 1,
+            style: CodeBlockStyle::NONE,
+            subband: Subband::LowLow,
+        };
+        let mut checked_scratch = CodeBlockDecodeScratch::new();
+        let mut packed_scratch = PackedDecodeScratch::default();
+        // At (1, 3), each cardinal neighbour can be absent, positive or
+        // negative. Only significance matters for the four diagonals.
+        for pattern in 0..3_u16.pow(4) * 2_u16.pow(4) {
+            let mut remaining = pattern;
+            let mut checked = checked_scratch.prepare(3, 5, spec.subband).unwrap();
+            let mut packed = packed_scratch
+                .prepare::<false, VERTICAL_CAUSAL>(spec)
+                .unwrap();
+            for y in 2..=4 {
+                for x in 0..3 {
+                    if (x, y) == (1, 3) {
+                        continue;
+                    }
+                    let radix = if x == 1 || y == 3 { 3 } else { 2 };
+                    let state = remaining % radix;
+                    remaining /= radix;
+                    if state != 0 {
+                        let sign = (state - 1) as u8;
+                        let index = checked.coefficient_index(x, y);
+                        checked.set_significant_at::<VERTICAL_CAUSAL>(index);
+                        checked.set_new_significant_coefficient_at(index, sign);
+                        packed.set_significant(x, y, sign);
+                    }
+                }
+            }
+            let index = checked.coefficient_index(1, 3);
+            let cell = packed.dense_neighborhoods[packed.row_major_index(1, 3)];
+            assert_eq!(
+                cell.sign_context(),
+                context_label_sign_coding_at::<VERTICAL_CAUSAL>(index, &checked),
+                "sign, pattern {pattern}, VSC {VERTICAL_CAUSAL}"
+            );
+            assert_eq!(
+                14 + u8::from(packed.has_neighbors(1, 3)),
+                context_label_magnitude_refinement_at::<VERTICAL_CAUSAL>(index, &checked),
+                "refinement, pattern {pattern}, VSC {VERTICAL_CAUSAL}"
+            );
+            for subband in [
+                Subband::LowLow,
+                Subband::LowHigh,
+                Subband::HighLow,
+                Subband::HighHigh,
+            ] {
+                checked.subband = subband;
+                packed.subband = subband;
+                assert_eq!(
+                    packed.zero_context(1, 3),
+                    context_label_zero_coding_at::<VERTICAL_CAUSAL>(index, &checked),
+                    "{subband:?}, pattern {pattern}, VSC {VERTICAL_CAUSAL}"
+                );
+            }
         }
     }
 }
