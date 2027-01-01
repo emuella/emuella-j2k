@@ -416,21 +416,22 @@ impl<'a> FastMagSgnReader<'a> {
                 remaining_bits: self.remaining_bits(),
             });
         }
+        Ok(self.take_word(count) as u32)
+    }
+
+    // The caller has selected on-demand reads. Leaving room for at least
+    // one whole byte guarantees that every necessary refill makes progress.
+    #[inline(always)]
+    fn take_word(&mut self, count: u32) -> u64 {
+        debug_assert!(count <= 56);
         while self.available < count {
             self.refill();
         }
-        let mask = if count == 32 {
-            u64::from(u32::MAX)
-        } else if count == 0 {
-            0
-        } else {
-            (1_u64 << count) - 1
-        };
-        let value = (self.reservoir & mask) as u32;
+        let value = self.reservoir & ((1_u64 << count) - 1);
         self.reservoir >>= count;
         self.available -= count;
-        self.physical_available -= count.min(self.physical_available);
-        Ok(value)
+        self.commit_physical_consumption(count);
+        value
     }
 
     #[cfg(feature = "std")]
@@ -533,6 +534,29 @@ impl<'a> FastMagSgnReader<'a> {
 
     #[inline(always)]
     fn refill(&mut self) {
+        debug_assert!(self.available <= 56);
+        if !self.previous_was_ff
+            && let Some(bytes) = self.bytes[self.next..].first_chunk::<8>()
+        {
+            // Append exactly the whole bytes that fit. Adding one in each
+            // byte clears a set high bit only at 0xff (or after a carry
+            // from an earlier 0xff), so a clear test rules out stuffing.
+            let count = (64 - self.available) & !7;
+            let mask = u64::MAX >> (64 - count);
+            let word = u64::from_le_bytes(*bytes) & mask;
+            if word & !word.wrapping_add(0x0101_0101_0101_0101) & 0x8080_8080_8080_8080 == 0 {
+                self.reservoir |= word << self.available;
+                self.next += (count / 8) as usize;
+                self.available += count;
+                self.physical_available += count;
+                return;
+            }
+        }
+        self.refill_stuffed_or_short();
+    }
+
+    #[inline(never)]
+    fn refill_stuffed_or_short(&mut self) {
         while self.available <= 56 && self.next < self.bytes.len() {
             let byte = self.bytes[self.next];
             self.next += 1;
@@ -1406,6 +1430,52 @@ pub(super) fn decode_full_octet(
         );
     }
 
+    let [
+        [first_0, first_1, first_2, first_3],
+        [second_0, second_1, second_2, second_3],
+    ] = if dense_quad_fits(first_codeword, first_u) && dense_quad_fits(second_codeword, second_u) {
+        [
+            decode_dense_quad(magnitude_sign, first_codeword, first_u, cleanup_shift),
+            decode_dense_quad(magnitude_sign, second_codeword, second_u, cleanup_shift),
+        ]
+    } else {
+        decode_individual_samples(
+            magnitude_sign,
+            first_codeword,
+            second_codeword,
+            first_u,
+            second_u,
+            cleanup_shift,
+        )?
+    };
+
+    *top_output = [
+        first_0.coefficient,
+        first_2.coefficient,
+        second_0.coefficient,
+        second_2.coefficient,
+    ];
+    *bottom_output = [
+        first_1.coefficient,
+        first_3.coefficient,
+        second_1.coefficient,
+        second_3.coefficient,
+    ];
+    predictors[0] |= first_1.predictor;
+    predictors[1] = first_3.predictor | second_1.predictor;
+    predictors[2] |= second_3.predictor;
+    Ok(())
+}
+
+#[inline(always)]
+fn decode_individual_samples(
+    magnitude_sign: &mut FastMagSgnReader<'_>,
+    first_codeword: HtVlcQuadCodeword,
+    second_codeword: HtVlcQuadCodeword,
+    first_u: u16,
+    second_u: u16,
+    cleanup_shift: u32,
+) -> Result<[[FastDecodedSample; 4]; 2], HtLayoutError> {
     let mut deferred_magnitude_sign = DeferredMagSgnOctetReader::new_on_demand(magnitude_sign);
     macro_rules! decode_sample {
         ($codeword:expr, $u_value:expr, $slot:expr) => {
@@ -1435,23 +1505,10 @@ pub(super) fn decode_full_octet(
     let second_3 = decode_sample!(second_codeword, second_u, 3);
     deferred_magnitude_sign.commit(magnitude_sign);
 
-    *top_output = [
-        first_0.coefficient,
-        first_2.coefficient,
-        second_0.coefficient,
-        second_2.coefficient,
-    ];
-    *bottom_output = [
-        first_1.coefficient,
-        first_3.coefficient,
-        second_1.coefficient,
-        second_3.coefficient,
-    ];
-
-    predictors[0] |= first_1.predictor;
-    predictors[1] = first_3.predictor | second_1.predictor;
-    predictors[2] |= second_3.predictor;
-    Ok(())
+    Ok([
+        [first_0, first_1, first_2, first_3],
+        [second_0, second_1, second_2, second_3],
+    ])
 }
 
 #[inline(always)]
@@ -1483,9 +1540,12 @@ fn decode_uniform_full_octet<const WIDTH: u16>(
     predictors: &mut [u32; 3],
 ) -> Result<(), HtLayoutError> {
     debug_assert!(matches!(WIDTH, 7 | 13));
-    let mut local = UniformMagSgnOctetReader::new_on_demand(magnitude_sign);
-    let octet = local.take_octet::<WIDTH>();
-    local.commit(magnitude_sign);
+    let (first_quad, second_quad) = if WIDTH == 7 {
+        let packed = magnitude_sign.take_word(56);
+        (packed, packed >> 28)
+    } else {
+        (magnitude_sign.take_word(52), magnitude_sign.take_word(52))
+    };
     let sample_mask = (1_u64 << u32::from(WIDTH)) - 1;
 
     macro_rules! decode_sample {
@@ -1508,14 +1568,14 @@ fn decode_uniform_full_octet<const WIDTH: u16>(
         }};
     }
 
-    let first_0 = decode_sample!(octet.first_quad, first, 0);
-    let first_1 = decode_sample!(octet.first_quad, first, 1);
-    let first_2 = decode_sample!(octet.first_quad, first, 2);
-    let first_3 = decode_sample!(octet.first_quad, first, 3);
-    let second_0 = decode_sample!(octet.second_quad, second, 0);
-    let second_1 = decode_sample!(octet.second_quad, second, 1);
-    let second_2 = decode_sample!(octet.second_quad, second, 2);
-    let second_3 = decode_sample!(octet.second_quad, second, 3);
+    let first_0 = decode_sample!(first_quad, first, 0);
+    let first_1 = decode_sample!(first_quad, first, 1);
+    let first_2 = decode_sample!(first_quad, first, 2);
+    let first_3 = decode_sample!(first_quad, first, 3);
+    let second_0 = decode_sample!(second_quad, second, 0);
+    let second_1 = decode_sample!(second_quad, second, 1);
+    let second_2 = decode_sample!(second_quad, second, 2);
+    let second_3 = decode_sample!(second_quad, second, 3);
 
     *top_output = [
         first_0.coefficient,
@@ -1645,9 +1705,9 @@ fn accelerated_octet_bit_length_error(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct FastDecodedSample {
-    coefficient: i32,
-    predictor: u32,
+pub(super) struct FastDecodedSample {
+    pub(super) coefficient: i32,
+    pub(super) predictor: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1655,109 +1715,6 @@ struct DeferredMagSgnOctetReader {
     reservoir: u64,
     available: u32,
     physical_consumed: u32,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct UniformMagSgnOctetReader<'a> {
-    bytes: &'a [u8],
-    next: usize,
-    reservoir: u64,
-    available: u32,
-    physical_available: u32,
-    previous_was_ff: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct UniformMagSgnOctet {
-    first_quad: u64,
-    second_quad: u64,
-}
-
-impl<'a> UniformMagSgnOctetReader<'a> {
-    #[cfg(test)]
-    #[inline(always)]
-    fn new(reader: &mut FastMagSgnReader<'a>) -> Self {
-        #[cfg(feature = "std")]
-        reader.synchronize_prepared_acceleration();
-        Self::new_on_demand(reader)
-    }
-
-    #[inline(always)]
-    fn new_on_demand(reader: &FastMagSgnReader<'a>) -> Self {
-        Self {
-            bytes: reader.bytes,
-            next: reader.next,
-            reservoir: reader.reservoir,
-            available: reader.available,
-            physical_available: reader.physical_available,
-            previous_was_ff: reader.previous_was_ff,
-        }
-    }
-
-    #[inline(always)]
-    fn take_octet<const WIDTH: u16>(&mut self) -> UniformMagSgnOctet {
-        const { assert!(matches!(WIDTH, 7 | 13)) };
-        if WIDTH == 7 {
-            let packed = self.take_word(56);
-            UniformMagSgnOctet {
-                first_quad: packed,
-                second_quad: packed >> 28,
-            }
-        } else {
-            UniformMagSgnOctet {
-                first_quad: self.take_word(52),
-                second_quad: self.take_word(52),
-            }
-        }
-    }
-
-    #[inline(always)]
-    fn take_word(&mut self, count: u32) -> u64 {
-        debug_assert!(count < 64);
-        while self.available < count {
-            self.refill();
-        }
-        let mask = (1_u64 << count) - 1;
-        let value = self.reservoir & mask;
-        self.reservoir >>= count;
-        self.available -= count;
-        self.physical_available -= count.min(self.physical_available);
-        value
-    }
-
-    #[inline(always)]
-    fn refill(&mut self) {
-        while self.available <= 56 && self.next < self.bytes.len() {
-            let byte = self.bytes[self.next];
-            self.next += 1;
-            let bit_count = if self.previous_was_ff { 7 } else { 8 };
-            let mask = (1_u16 << bit_count) - 1;
-            self.reservoir |= u64::from(u16::from(byte) & mask) << self.available;
-            self.available += bit_count;
-            self.physical_available += bit_count;
-            self.previous_was_ff = byte == 0xff;
-            if self.previous_was_ff {
-                return;
-            }
-        }
-
-        if self.available <= 56 {
-            let bit_count = if self.previous_was_ff { 7 } else { 8 };
-            let mask = (1_u16 << bit_count) - 1;
-            self.reservoir |= u64::from(0xff_u16 & mask) << self.available;
-            self.available += bit_count;
-            self.previous_was_ff = true;
-        }
-    }
-
-    #[inline(always)]
-    fn commit(self, reader: &mut FastMagSgnReader<'a>) {
-        reader.next = self.next;
-        reader.reservoir = self.reservoir;
-        reader.available = self.available;
-        reader.physical_available = self.physical_available;
-        reader.previous_was_ff = self.previous_was_ff;
-    }
 }
 
 impl DeferredMagSgnOctetReader {
@@ -1838,6 +1795,60 @@ fn decode_full_sample(
         });
     }
     let value = deferred.take_u16(magnitude_sign, magnitude_sign_bits);
+    Ok(reconstruct_sample(
+        value,
+        flags,
+        magnitude_sign_bits,
+        cleanup_shift,
+    ))
+}
+
+/// A quad of four significant samples needs at most four times U bits.
+/// Up to 56 bits fit with room for an unaligned byte in the reservoir.
+#[inline(always)]
+pub(super) fn dense_quad_fits(codeword: HtVlcQuadCodeword, u_value: u16) -> bool {
+    codeword.significance_bits() == 0x0f && (1..=14).contains(&u_value)
+}
+
+/// Read one whole quad, allowing each sample its own exponent reduction.
+/// Callers have already checked any restrictions on the scaled magnitude.
+#[inline(always)]
+pub(super) fn decode_dense_quad(
+    magnitude_sign: &mut FastMagSgnReader<'_>,
+    codeword: HtVlcQuadCodeword,
+    u_value: u16,
+    cleanup_shift: u32,
+) -> [FastDecodedSample; 4] {
+    debug_assert!(dense_quad_fits(codeword, u_value));
+    magnitude_sign.synchronize_prepared_acceleration();
+    let flags = codeword.raw();
+    let a = u_value - ((flags >> 12) & 1);
+    let b = u_value - ((flags >> 13) & 1);
+    let c = u_value - ((flags >> 14) & 1);
+    let d = u_value - (flags >> 15);
+    let packed = magnitude_sign.take_word(u32::from(a + b + c + d));
+
+    #[inline(always)]
+    fn sample(packed: u64, flags: u16, length: u16, cleanup_shift: u32) -> FastDecodedSample {
+        let value = (packed as u16) & ((1_u16 << length) - 1);
+        reconstruct_sample(value, flags, length, cleanup_shift)
+    }
+
+    [
+        sample(packed, flags, a, cleanup_shift),
+        sample(packed >> a, flags >> 1, b, cleanup_shift),
+        sample(packed >> (a + b), flags >> 2, c, cleanup_shift),
+        sample(packed >> (a + b + c), flags >> 3, d, cleanup_shift),
+    ]
+}
+
+#[inline(always)]
+fn reconstruct_sample(
+    value: u16,
+    flags: u16,
+    magnitude_sign_bits: u16,
+    cleanup_shift: u32,
+) -> FastDecodedSample {
     let mut magnitude_code = u32::from(value);
     magnitude_code |= u32::from((flags >> 8) & 1) << u32::from(magnitude_sign_bits);
     magnitude_code |= 1;
@@ -1849,10 +1860,10 @@ fn decode_full_sample(
     } else {
         magnitude
     };
-    Ok(FastDecodedSample {
+    FastDecodedSample {
         coefficient,
         predictor: magnitude_code,
-    })
+    }
 }
 
 pub(super) fn benchmark_reads(
@@ -2115,6 +2126,129 @@ pub(super) fn benchmark_mel_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn magsgn_word_refill_matches_byte_refill_at_each_boundary() {
+        for ff_index in 0..=8 {
+            let mut bytes = [0x7f, 0xfe, 0x80, 0x01, 0x00, 0xfe, 0x7f, 0xfe, 0x80];
+            bytes[ff_index] = 0xff;
+            for len in 0..=bytes.len() {
+                let mut reader = FastMagSgnReader::new(&bytes[..len]).unwrap();
+                reader.synchronize_prepared_acceleration();
+                for previous_was_ff in [false, true] {
+                    for available in 0..=56 {
+                        let mut actual = reader.clone();
+                        actual.previous_was_ff = previous_was_ff;
+                        actual.reservoir = (1_u64 << available) - 1;
+                        actual.available = available;
+                        actual.physical_available = available;
+                        let mut expected = actual.clone();
+                        expected.refill_stuffed_or_short();
+                        actual.refill();
+                        assert_eq!(actual.next, expected.next);
+                        assert_eq!(actual.reservoir, expected.reservoir);
+                        assert_eq!(actual.available, expected.available);
+                        assert_eq!(actual.physical_available, expected.physical_available);
+                        assert_eq!(actual.previous_was_ff, expected.previous_was_ff);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dense_quads_match_bitwise_reads_across_stuffing_and_fill() {
+        let bytes = [
+            0xab, 0xc5, 0x7f, 0x12, 0x89, 0xfd, 0x31, 0x45, 0xff, 0x03, 0xfe, 0xff, 0xff, 0x57,
+        ];
+        for offset in 0..8 {
+            for u_value in 1_u16..=14 {
+                let mut reader = FastMagSgnReader::new(&bytes).unwrap();
+                let mut cursor = crate::HtForwardBitCursor::new(&bytes);
+                reader.take(u32::from(offset)).unwrap();
+                cursor.read_magnitude_sign_lsb_bits(offset).unwrap();
+                for index in 0_u16..16 {
+                    let reductions = (index + 2 * u16::from(offset)) % 16;
+                    let embedded = reductions & 0b1011;
+                    let codeword = HtVlcQuadCodeword::from_table_word(
+                        0xf0 | (reductions << 12) | (embedded << 8),
+                    );
+                    let samples = decode_dense_quad(&mut reader, codeword, u_value, 13);
+                    for (slot, sample) in samples.into_iter().enumerate() {
+                        let width = (u_value - ((reductions >> slot) & 1)) as u8;
+                        let value = cursor.read_magnitude_sign_lsb_bits(width).unwrap();
+                        let predictor = value | (u32::from((embedded >> slot) & 1) << width) | 1;
+                        let magnitude = ((predictor + 2) << 13) as i32;
+                        assert_eq!(sample.predictor, predictor);
+                        assert_eq!(
+                            sample.coefficient,
+                            if value & 1 != 0 {
+                                -magnitude
+                            } else {
+                                magnitude
+                            }
+                        );
+                    }
+                    assert_eq!(reader.consumed_bits(), cursor.consumed_bits());
+                    assert_eq!(reader.remaining_bits(), cursor.remaining_bits());
+                    assert_eq!(
+                        reader.take(9).unwrap(),
+                        cursor.read_magnitude_sign_lsb_bits(9).unwrap()
+                    );
+                    assert_eq!(reader.consumed_bits(), cursor.consumed_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dense_quad_resumes_a_prepared_octet_at_the_same_physical_bit() {
+        let bytes = [
+            0xc5, 0xff, 0x51, 0x45, 0xfe, 0x9e, 0xb2, 0xff, 0x03, 0xd4, 0x41, 0xf1, 0xda, 0x1b,
+        ];
+        let dispatch =
+            emuella_j2k_accel::ht_cleanup_dispatch_for_backend(HtCleanupBackend::Scalar).unwrap();
+        let mut reader = FastMagSgnReader::new_with_coefficient_count_and_storage(
+            &bytes,
+            12,
+            PreparedMagSgnStorage::default(),
+            dispatch,
+        )
+        .unwrap();
+        let octet = reader
+            .decode_accelerated_codeword_octet(0xf0, 0xf0, 6, 6, 7)
+            .unwrap()
+            .unwrap();
+        assert_eq!(octet.consumed_bits, 48);
+        assert_eq!(reader.consumed_bits(), 49);
+        let mut cursor = crate::HtForwardBitCursor::new(&bytes);
+        cursor.read_magnitude_sign_lsb_bits(24).unwrap();
+        cursor.read_magnitude_sign_lsb_bits(24).unwrap();
+        let codeword = HtVlcQuadCodeword::from_table_word(0x51f0);
+        let samples = decode_dense_quad(&mut reader, codeword, 14, 7);
+        assert!(!reader.acceleration_enabled());
+        for (sample, width) in samples.into_iter().zip([13, 14, 13, 14]) {
+            let value = cursor.read_magnitude_sign_lsb_bits(width).unwrap();
+            let magnitude = ((sample.predictor + 2) << 7) as i32;
+            assert_eq!(sample.predictor & ((1 << width) - 1), value | 1);
+            assert_eq!(
+                sample.coefficient,
+                if value & 1 != 0 {
+                    -magnitude
+                } else {
+                    magnitude
+                }
+            );
+        }
+        assert_eq!(reader.consumed_bits(), cursor.consumed_bits());
+        assert_eq!(reader.remaining_bits(), cursor.remaining_bits());
+        assert_eq!(
+            reader.take(32).unwrap(),
+            cursor.read_magnitude_sign_lsb_bits(32).unwrap()
+        );
+        assert_eq!(reader.consumed_bits(), bytes.len() * 8);
+        assert_eq!(reader.remaining_bits(), 0);
+    }
 
     #[test]
     fn vlc_tail_lookup_uses_only_the_selected_codeword_bits() {

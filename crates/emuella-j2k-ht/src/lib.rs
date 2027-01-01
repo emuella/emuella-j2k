@@ -2082,6 +2082,28 @@ fn decode_vlc_cleanup_quad_direct_scalar(
         .checked_sub(1)
         .ok_or(HtLayoutError::SizeOverflow)?;
 
+    // Four significant slots in a complete quad can share a single read.
+    // Even with an embedded bit above U explicit bits, adding two and
+    // shifting then fits i32. Keep the individual checks for larger values.
+    if present_mask == 0x0f
+        && fast_cleanup::dense_quad_fits(codeword, u_value)
+        && u32::from(u_value) + u32::from(cleanup_shift) <= 29
+    {
+        let [a, b, c, d] = fast_cleanup::decode_dense_quad(
+            magnitude_sign,
+            codeword,
+            u_value,
+            u32::from(cleanup_shift),
+        );
+        output[top_left] = a.coefficient;
+        output[top_left + width] = b.coefficient;
+        output[top_left + 1] = c.coefficient;
+        output[top_left + width + 1] = d.coefficient;
+        next_south_predictors[quad_column] |= b.predictor;
+        next_south_predictors[quad_column + 1] |= d.predictor;
+        return Ok(Some(4));
+    }
+
     let significance_bits = codeword.significance_bits();
     let embedded_bits = codeword.embedded_magnitude_bits();
     let exponent_reduction_bits = codeword.magnitude_exponent_reduction_bits();

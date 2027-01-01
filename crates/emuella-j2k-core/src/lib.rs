@@ -8325,6 +8325,16 @@ fn inspect_with_general_part1(
     input: &[u8],
     options: &InspectOptions,
 ) -> Result<(Metadata, GeneralPart1Inspection)> {
+    inspect_retaining_baseline(input, options, drop)
+}
+
+/// A baseline match leaves general admission to the request. A partial
+/// decode can keep the raw parse until then without changing admission order.
+fn inspect_retaining_baseline(
+    input: &[u8],
+    options: &InspectOptions,
+    keep_baseline: impl FnOnce(codestream::Codestream),
+) -> Result<(Metadata, GeneralPart1Inspection)> {
     #[cfg(all(test, feature = "std"))]
     INSPECTIONS.with(|count| count.set(count.get() + 1));
     if input.is_empty() {
@@ -8334,7 +8344,7 @@ fn inspect_with_general_part1(
         });
     }
     let maximum = options.limits.lowered_max_output_samples()?;
-    let (metadata, general) = inspect_metadata(input, options)?;
+    let (metadata, general) = inspect_metadata(input, options, keep_baseline)?;
     if let Some(maximum) = maximum
         && !part2_inspection::describes(&metadata)
     {
@@ -8350,10 +8360,19 @@ fn inspect_with_general_part1(
 fn inspect_metadata(
     input: &[u8],
     options: &InspectOptions,
+    keep_baseline: impl FnOnce(codestream::Codestream),
 ) -> Result<(Metadata, GeneralPart1Inspection)> {
     if input.starts_with(&[0xff, 0x4f]) {
-        let codestream = match codestream::parse(input) {
-            Ok(codestream) => codestream,
+        // Only classic Part 1 runs the baseline predicate. A stream with
+        // Part 15 signalling still reaches its packet check before any
+        // support classification.
+        let parsed = if options.classify_support {
+            codestream::parse_with_part1_baseline(input)
+        } else {
+            codestream::parse(input).map(|parsed| (parsed, false))
+        };
+        let (codestream, matched) = match parsed {
+            Ok(parsed) => parsed,
             Err(
                 refusal @ codestream::CodestreamError::Unsupported {
                     construct: codestream::UnsupportedConstruct::Part2Capabilities,
@@ -8368,7 +8387,7 @@ fn inspect_metadata(
         #[cfg(feature = "std")]
         codestream::validate_part15_packet_signalling(input, &codestream)
             .map_err(map_codestream_error)?;
-        return metadata_from_codestream(input, codestream, options);
+        return metadata_from_codestream(input, codestream, options, matched, keep_baseline);
     }
 
     let container = container::parse(input).map_err(map_container_error)?;
@@ -10787,10 +10806,8 @@ fn is_direct_selective_part1_component_profile(codestream_bytes: &[u8]) -> Resul
         Err(error) if error.is_allocation_failure() => return Err(map_codestream_error(error)),
         Err(_) => return Ok(false),
     };
-    if codestream::is_supported_part1_native_subsampled_component_profile(&parsed) {
-        return Ok(parsed
-            .uniform_effective_coding_style()
-            .is_some_and(|style| style.transform == codestream::WaveletTransform::Reversible53));
+    if let Some(selective) = selective_subsampled_profile(&parsed) {
+        return Ok(selective);
     }
     Ok(
         codestream::try_is_algorithmic_baseline_profile(codestream_bytes)
@@ -10805,6 +10822,16 @@ fn is_direct_selective_part1_component_profile(codestream_bytes: &[u8]) -> Resul
                 &parsed,
             ),
     )
+}
+
+/// This check precedes the baseline match even for an input that inspection
+/// already classified. Only reversible subsampled components qualify.
+fn selective_subsampled_profile(parsed: &codestream::Codestream) -> Option<bool> {
+    codestream::is_supported_part1_native_subsampled_component_profile(parsed).then(|| {
+        parsed
+            .uniform_effective_coding_style()
+            .is_some_and(|style| style.transform == codestream::WaveletTransform::Reversible53)
+    })
 }
 
 fn is_native_multitile_partial_profile(
@@ -11828,7 +11855,15 @@ fn decode_partial_routed_with_stop(
     };
     #[cfg(not(feature = "std"))]
     let ht_refusal = None;
-    let (metadata, general) = inspect_with_general_part1(input, &InspectOptions::default())?;
+    let mut baseline = None;
+    let (metadata, general) =
+        inspect_retaining_baseline(input, &InspectOptions::default(), |parsed| {
+            // A region cannot delegate to the whole-image domain adapter.
+            // Keep its headers through the profile checks and into planning.
+            if options.region.is_some() {
+                baseline = Some(parsed);
+            }
+        })?;
     // Only requests that the domain adapter's admissions leave as
     // unsupported reach the general path in the image domain, so a request
     // keeps the route and output it had before. A raw HTJ2K request that an
@@ -11839,7 +11874,7 @@ fn decode_partial_routed_with_stop(
     let ht_refused = ht_refusal.is_some();
     let established = match ht_refusal {
         Some(refusal) => Err(refusal),
-        None => decode_partial_profile_scoped(input, &metadata, options, stop),
+        None => decode_partial_profile_scoped(input, &metadata, options, baseline.as_ref(), stop),
     };
     match established {
         Err(refusal) if general_part1_fallback(&refusal) => {
@@ -11847,7 +11882,7 @@ fn decode_partial_routed_with_stop(
                 return Err(refusal);
             }
             let general = general_part1_partial_after_refusal(input, &metadata, general)?;
-            decode_general_part1_partial(input, &metadata, options, general, stop)?
+            decode_general_part1_partial(input, &metadata, options, general, baseline, stop)?
                 .map(|image| (image, DecodeRoute::GeneralPart1))
                 .ok_or(refusal)
         }
@@ -11948,6 +11983,7 @@ fn decode_partial_profile_scoped(
     input: &[u8],
     metadata: &Metadata,
     options: &PartialDecodeOptions,
+    baseline: Option<&codestream::Codestream>,
     stop: Option<&AtomicBool>,
 ) -> Result<(Image, DecodeRoute)> {
     validate_partial_quality_layer_profile(input, metadata, options)?;
@@ -11963,7 +11999,7 @@ fn decode_partial_profile_scoped(
     if codestream_domain_reaches_component_transform(input, metadata, options)? {
         return Err(codestream_domain_refusal());
     }
-    refuse_profile_scoped_partial(input, metadata, options)
+    refuse_profile_scoped_partial(input, metadata, options, baseline)
 }
 
 /// Refuse a Part 1 partial request that the domain adapter does not serve.
@@ -11976,6 +12012,7 @@ fn refuse_profile_scoped_partial<T>(
     input: &[u8],
     metadata: &Metadata,
     options: &PartialDecodeOptions,
+    baseline: Option<&codestream::Codestream>,
 ) -> Result<T> {
     // A codestream of these profiles has its request checked even where
     // inspection reports the file around it as unsupported.
@@ -11984,8 +12021,11 @@ fn refuse_profile_scoped_partial<T>(
             options.resolution,
             ResolutionLevel::Full | ResolutionLevel::Reduced { discard_levels: 0 }
         )
-        && primary_part1_codestream_bytes(input, metadata)?
-            .map_or(Ok(false), is_direct_selective_part1_component_profile)?;
+        && match baseline {
+            Some(parsed) => selective_subsampled_profile(parsed).unwrap_or(true),
+            None => primary_part1_codestream_bytes(input, metadata)?
+                .map_or(Ok(false), is_direct_selective_part1_component_profile)?,
+        };
     if selective_component_profile {
         validate_partial_options_without_support(metadata, options)?;
         partial_component_indices(metadata, &options.components)?;
@@ -12189,13 +12229,34 @@ fn plan_general_part1_partial(
     options: &PartialDecodeOptions,
     general: GeneralPart1Inspection,
 ) -> Result<Option<GeneralPart1Partial<'static>>> {
+    plan_general_part1_partial_with_baseline(input, metadata, options, general, None)
+}
+
+/// A raw baseline match supplies the original parse only. The general
+/// admission still has to accept it after the profile checks above.
+fn plan_general_part1_partial_with_baseline(
+    input: &[u8],
+    metadata: &Metadata,
+    options: &PartialDecodeOptions,
+    general: GeneralPart1Inspection,
+    baseline: Option<codestream::Codestream>,
+) -> Result<Option<GeneralPart1Partial<'static>>> {
     if options.max_quality_layers == Some(0) {
         return Ok(None);
     }
     let Some(codestream_bytes) = general_part1_codestream(input, metadata, &general)? else {
         return Ok(None);
     };
-    let Some((parsed, admission)) = general.into_admitted(codestream_bytes)? else {
+    let admitted = match (general, baseline) {
+        (GeneralPart1Inspection::NotAttempted, Some(parsed))
+            if metadata.format == InputFormat::J2kCodestream =>
+        {
+            admit_general_part1_codestream(codestream_bytes, &parsed)?
+                .map(|admission| (parsed, admission))
+        }
+        (general, _) => general.into_admitted(codestream_bytes)?,
+    };
+    let Some((parsed, admission)) = admitted else {
         return Ok(None);
     };
     let Some(image) = general_part1_request_region(&parsed, options) else {
@@ -12372,9 +12433,12 @@ fn decode_general_part1_partial(
     metadata: &Metadata,
     options: &PartialDecodeOptions,
     general: GeneralPart1Inspection,
+    baseline: Option<codestream::Codestream>,
     stop: Option<&AtomicBool>,
 ) -> Result<Option<Image>> {
-    let Some(plan) = plan_general_part1_partial(input, metadata, options, general)? else {
+    let Some(plan) =
+        plan_general_part1_partial_with_baseline(input, metadata, options, general, baseline)?
+    else {
         return Ok(None);
     };
     decode_general_part1_plan(input, metadata, plan, options, stop).map(Some)
@@ -14202,7 +14266,7 @@ fn decode_partial_adapter(
         HtPartialRoute::Declined => {}
         HtPartialRoute::Refused(_) => return Ok(None),
     }
-    match decode_partial_profile_scoped(input, metadata, options, None) {
+    match decode_partial_profile_scoped(input, metadata, options, None, None) {
         Ok((image, _)) => Ok(Some(image)),
         Err(refusal) if general_part1_fallback(&refusal) => {
             if part1_reduced_mct_adapter_answers(input, metadata, options)? {
@@ -16918,6 +16982,8 @@ fn metadata_from_codestream(
     input: &[u8],
     codestream: codestream::Codestream,
     options: &InspectOptions,
+    baseline: bool,
+    keep_baseline: impl FnOnce(codestream::Codestream),
 ) -> Result<(Metadata, GeneralPart1Inspection)> {
     let format = match codestream.kind {
         codestream::CodestreamKind::J2k => InputFormat::J2kCodestream,
@@ -16925,7 +16991,9 @@ fn metadata_from_codestream(
     };
     let image = image_info_from_codestream(&codestream);
     let mut general = None;
-    let support = if options.classify_support {
+    let support = if baseline {
+        SupportStatus::Supported
+    } else if options.classify_support {
         support_from_codestream_with_general(&codestream, Some(input), true, &mut general)?
     } else {
         SupportStatus::Unknown {
@@ -16942,7 +17010,12 @@ fn metadata_from_codestream(
         records: Vec::new(),
     };
     let general = match general {
-        None => GeneralPart1Inspection::NotAttempted,
+        None => {
+            if baseline {
+                keep_baseline(codestream);
+            }
+            GeneralPart1Inspection::NotAttempted
+        }
         Some(None) => GeneralPart1Inspection::Refused,
         Some(Some(admission)) => {
             GeneralPart1Inspection::Admitted(Box::new((codestream, admission)))
@@ -17038,7 +17111,9 @@ fn support_from_codestream_with_general(
         );
     }
 
-    if codestream.kind == codestream::CodestreamKind::J2k
+    // Raw baseline matches were classified alongside the parse.
+    if !raw_codestream
+        && codestream.kind == codestream::CodestreamKind::J2k
         && bytes
             .map_or(Ok(false), codestream::try_is_algorithmic_baseline_profile)
             .map_err(map_codestream_error)?
@@ -17730,7 +17805,7 @@ fn profile_scoped_target_info(
     {
         return Ok(info);
     }
-    refuse_profile_scoped_partial(input, metadata, options)
+    refuse_profile_scoped_partial(input, metadata, options, None)
 }
 
 /// The output description of a request that the domain adapter serves for
@@ -23612,6 +23687,68 @@ mod general_part1_tests {
 
     #[cfg(feature = "std")]
     #[test]
+    fn regional_decode_parses_all_tile_parts_once() {
+        let samples: Vec<_> = (0..256 * 256).map(|i| (i % 251) as u8).collect();
+        let components = [GeneralEncodeComponent::new(8, false, &samples, 256).with_guard_bits(3)];
+        let image = GeneralEncodeImage::new(256, 256, &components);
+        let encoding = GeneralEncodeOptions::default()
+            .with_tile_size(128, 128)
+            .with_decomposition_levels(3)
+            .with_tile_parts(GeneralEncodeTileParts::ByResolution);
+        let options = PartialDecodeOptions::default()
+            .with_limits(DecodeLimits::default().with_max_threads(1))
+            .with_region(Some(Region {
+                x: 0,
+                y: 0,
+                width: 128,
+                height: 128,
+            }));
+        let crop: Vec<_> = samples
+            .as_chunks::<256>()
+            .0
+            .iter()
+            .take(128)
+            .flat_map(|row| &row[..128])
+            .copied()
+            .collect();
+        for tlm in [false, true] {
+            let mut bytes = encode_general_with(
+                &image,
+                &encoding,
+                &GeneralEncodeMarkers::default().with_tile_part_lengths(tlm),
+                &GeneralEncodeControl::default().with_max_threads(1),
+            )
+            .unwrap();
+            let parsed = codestream::parse(&bytes).unwrap();
+            assert_eq!(parsed.tiles.len(), 16);
+            assert_eq!(parsed.tile_part_lengths.is_some(), tlm);
+            let admissions = GENERAL_PART1_ADMISSIONS.with(core::cell::Cell::get);
+            let before = codestream::full_parse_count();
+            let decoded = decode_partial(&bytes, &options).unwrap();
+            assert_eq!(codestream::full_parse_count() - before, 1);
+            assert_eq!(
+                GENERAL_PART1_ADMISSIONS.with(core::cell::Cell::get) - admissions,
+                1
+            );
+            assert_eq!(decoded.data, ImageData::Planes(vec![crop.clone()]));
+            assert_eq!(decoded.info, decode_partial_info(&bytes, &options).unwrap());
+
+            // A request for tile zero still validates the last tile's headers.
+            let marker = if tlm {
+                codestream::Marker::Tlm
+            } else {
+                codestream::Marker::Sot
+            };
+            let last = parsed.markers.iter().rfind(|m| m.marker == marker).unwrap();
+            bytes[last.data_offset + last.data_len - 1] ^= 1;
+            let error = inspect(&bytes, &InspectOptions::default()).unwrap_err();
+            assert!(matches!(error, J2kError::InvalidInput { .. }));
+            assert_eq!(decode_partial(&bytes, &options).unwrap_err(), error);
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
     fn general_part1_requests_admit_a_codestream_once() {
         // Inspection, which every decode runs first, resolves the general
         // admission; decode and decode_shape reuse it, including under a
@@ -24431,7 +24568,7 @@ mod general_part1_tests {
             detail: "multi-tile region".into(),
         };
         for request in [options.clone(), options.with_max_quality_layers(Some(1))] {
-            let decoded = decode_partial_profile_scoped(&input, &metadata, &request, None)
+            let decoded = decode_partial_profile_scoped(&input, &metadata, &request, None, None)
                 .map(|(image, _)| image.info);
             let described = profile_scoped_target_info(&input, &metadata, &request);
             assert_eq!(

@@ -2913,7 +2913,21 @@ fn scan_selected_source_tile_part_header(
     }
 }
 
+#[cfg(all(feature = "std", feature = "test-fixtures"))]
+std::thread_local! {
+    static FULL_PARSES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// In-memory marker parses started on this thread, for cross-crate tests.
+#[cfg(all(feature = "std", feature = "test-fixtures"))]
+#[doc(hidden)]
+pub fn full_parse_count() -> usize {
+    FULL_PARSES.with(core::cell::Cell::get)
+}
+
 fn parse_with_work(input: &[u8]) -> Result<(Codestream, TilePartParseWork)> {
+    #[cfg(all(feature = "std", feature = "test-fixtures"))]
+    FULL_PARSES.with(|count| count.set(count.get() + 1));
     if input.is_empty() {
         return Err(CodestreamError::TruncatedInput {
             offset: 0,
@@ -16585,6 +16599,20 @@ pub fn try_is_algorithmic_baseline_profile(input: &[u8]) -> Result<bool> {
         Ok(codestream) => Ok(is_algorithmic_baseline_codestream(input, &codestream)),
         refused => admits(refused),
     }
+}
+
+/// Parse a raw input and classify its classic Part 1 baseline profiles.
+/// Keep the predicate here so it always reads the bytes its marker offsets
+/// refer to. HTJ2K has its own classification and returns a false flag.
+///
+/// # Errors
+/// All errors of [`parse`], including storage failures.
+#[doc(hidden)]
+pub fn parse_with_part1_baseline(input: &[u8]) -> Result<(Codestream, bool)> {
+    let parsed = parse(input)?;
+    let baseline =
+        parsed.kind == CodestreamKind::J2k && is_algorithmic_baseline_codestream(input, &parsed);
+    Ok((parsed, baseline))
 }
 
 /// Whether a profile's validation passed. Storage that could not be had
