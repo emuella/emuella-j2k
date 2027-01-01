@@ -3476,7 +3476,7 @@ pub(crate) fn sign_contribution(
     (first + second).signum()
 }
 
-pub(crate) fn sign_context(horizontal: i8, vertical: i8) -> (u8, u8) {
+pub(crate) const fn sign_context(horizontal: i8, vertical: i8) -> (u8, u8) {
     match (horizontal, vertical) {
         (1, 1) => (13, 0),
         (1, 0) => (12, 0),
@@ -3487,7 +3487,7 @@ pub(crate) fn sign_context(horizontal: i8, vertical: i8) -> (u8, u8) {
         (-1, 1) => (11, 1),
         (-1, 0) => (12, 1),
         (-1, -1) => (13, 1),
-        _ => unreachable!("sign contributions are clamped to -1, 0, or 1"),
+        _ => panic!("sign contributions must be clamped to -1, 0, or 1"),
     }
 }
 
@@ -4548,7 +4548,8 @@ mod tests {
     fn continuous_mq_pass_prefixes_reproduce_declared_passes() {
         let mut checked_prefixes = 0;
         let mut stuffed_codewords = 0;
-        for (width, height) in [(3, 5), (8, 8), (17, 11), (32, 19)] {
+        let mut packed_scratch = CodeBlockDecodeScratch::new();
+        for (width, height) in [(3, 5), (8, 8), (16, 8), (17, 11), (32, 19)] {
             for subband in [
                 Subband::LowLow,
                 Subband::LowHigh,
@@ -4583,6 +4584,7 @@ mod tests {
                 let lengths = baseline_pass_prefix_lengths_test_fixture(&bytes, spec).unwrap();
                 assert_eq!(lengths.len(), usize::from(encoded.pass_count));
                 assert!(lengths.windows(2).all(|pair| pair[0] <= pair[1]));
+                let mut packed = alloc::vec![i32::MIN; coefficients.len()];
                 for (index, length) in lengths.into_iter().enumerate() {
                     if length >= bytes.len() {
                         continue;
@@ -4598,6 +4600,14 @@ mod tests {
                     decode_baseline_code_block(&bytes, prefix_spec, &mut full).unwrap();
                     decode_baseline_code_block(&bytes[..length], prefix_spec, &mut prefix).unwrap();
                     assert_eq!(prefix, full);
+                    decode_baseline_code_block_with_packed_scratch(
+                        &bytes[..length],
+                        prefix_spec,
+                        &mut packed,
+                        &mut packed_scratch,
+                    )
+                    .unwrap();
+                    assert_eq!(packed, full);
                     checked_prefixes += 1;
                 }
                 let mut full = alloc::vec![0; coefficients.len()];
