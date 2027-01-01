@@ -590,17 +590,28 @@ pages 62–63). The
 [reader comparison](general-encode.md#the-older-ht-encoder-without-a-rate-target)
 records where FFmpeg has trouble with this profile.
 
-The project-authored direct scalar cleanup materialiser holds per-quad MagSgn
-values and masks in `u32`. A 17-bit transformed magnitude can use up to 18
-explicit bits once the interleaved sign representation is included. Potential
-16- or 17-bit subbands bypass the full-octet 16-bit MagSgn materialiser; lower
-depths retain the prepared full-octet and acceleration routes. This fallback is
-lossless but may be slower for high-dynamic-range blocks. The full-octet VLC
-caller also retains the general initial-nibble reader until a physical VLC
-nibble has been loaded, then resumes the existing steady reader. Empty high
-subbands in very small one-level images are represented without included code
-blocks. Byte-aligned cleanup termination treats an empty partial MEL byte
-explicitly rather than shifting an eight-bit value by eight.
+The native kernel traverses complete 4 × 2 octets at every depth. With
+15 or more skipped bitplanes it reconstructs each quad in turn. When all
+four slots are significant and their bound is at most 14 bits, one read
+of at most 56 bits supplies the quad. Its bound and exponent reductions
+select the four bit offsets and masks. Sparse or wider quads use the
+checked `u32` materialiser, which can read all 18 explicit MagSgn bits
+of a 17-bit transformed magnitude including its sign. Shallower blocks
+retain the prepared octet and acceleration routes. Blocks with partial
+octets use the general quad traversal throughout.
+
+For non-initial pairs where both VLC lookups are certain to proceed,
+the native reader can decode two codewords and their UVLC values from
+one four-byte window and its buffered bits. It retires only the bytes
+the individual lookups would load, including their seven-bit lookahead.
+The general reader handles short tails, possible stuffing and MEL
+events, including runs that leave the initial nibble unread. An empty
+octet can write zeros without reading magnitude or sign bits.
+
+Very small one-level images represent empty high subbands without
+included code blocks. Byte-aligned cleanup termination handles an
+empty partial MEL byte explicitly, avoiding a shift by eight on an
+eight-bit value.
 
 The marker and transform route follows ISO/IEC 15444-15:2019, clauses
 6.1–6.3 and normative Annex A, A.1 and A.4, PDF pages 10–11 and 35–38, and

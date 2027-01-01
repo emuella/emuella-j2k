@@ -1,0 +1,280 @@
+diff --git a/crates/emuella-j2k-ht/src/code_block.rs b/crates/emuella-j2k-ht/src/code_block.rs
+index 060ddbc7e1820164aba30fade247f1d0a0902c39..482f484b38dd5ab3426cc00a518d0da7176ab505 100644
+--- a/crates/emuella-j2k-ht/src/code_block.rs
++++ b/crates/emuella-j2k-ht/src/code_block.rs
+@@ -2559,6 +2559,32 @@ mod tests {
+             differential(0x6a09_e667_f3bc_c908, 400);
+         }
+
++        #[test]
++        fn wide_magsgn_between_narrow_octets_stays_native() {
++            let mut scratch = HtSetScratch::new();
++            for skipped in [15, 16] {
++                // The sparse left neighbour gives the next quad a slot
++                // without exponent reduction, reading 17 then 18 bits.
++                let mut samples = [3; 24];
++                samples[4] = 0;
++                samples[5] = 0;
++                samples[16] = 0;
++                samples[6] = 1 - (1 << (skipped + 1));
++                let encoded = encode_ht_cleanup_block(&samples, 12, 2, 12, skipped + 1)
++                    .unwrap()
++                    .unwrap();
++                let request = cleanup_request(&encoded.segment, 12, 2, skipped);
++                assert_eq!(
++                    trace_ht_cleanup(12, 2, request.cleanup, skipped, &mut scratch, |_| {})
++                        .unwrap(),
++                    HtCleanupTraceEnd::WideMagnitudeSign,
++                    "S_blk {skipped}",
++                );
++                let tally = assert_identical(&request, &mut scratch);
++                assert_eq!(tally.native, tally.decodes);
++            }
++        }
++
+         /// The full-octet kernels wrap a magnitude that overflows `i32`; the
+         /// set is refused as the project-authored pass refuses it.
+         #[test]
+diff --git a/crates/emuella-j2k-ht/src/lib.rs b/crates/emuella-j2k-ht/src/lib.rs
+index 89e519544886541ef1a1df903c94b95526850608..ffe09e046dd7a8eb2e13bebf26af15105ed46b6e 100644
+--- a/crates/emuella-j2k-ht/src/lib.rs
++++ b/crates/emuella-j2k-ht/src/lib.rs
+@@ -1550,12 +1550,7 @@ impl HtBlockLayout {
+         let mut next_south_predictors = &mut next_south_predictor_storage;
+         let width = usize::from(self.dimensions().width());
+         let height = usize::from(self.dimensions().height());
+-        // The prepared full-octet materialiser is limited to 16 explicit
+-        // MagSgn bits per coefficient. Subband depths of 16 and 17 can require
+-        // a 17- or 18-bit explicit value, so they remain on the project-authored
+-        // per-quad scalar path below.
+-        let full_octets =
+-            width % 4 == 0 && height % 2 == 0 && missing_most_significant_bitplanes < 15;
++        let full_octets = width % 4 == 0 && height % 2 == 0;
+         let mut summary = HtVlcBlockCleanupDecode {
+             line_pair_count: 0,
+             step_count: 0,
+@@ -1767,20 +1762,6 @@ impl HtBlockLayout {
+ /// its coefficient `(2 mu + 1) << cleanup_shift` exceeds `i32` only at that
+ /// largest magnitude.
+ #[cfg(feature = "std")]
+-#[inline(always)]
+-fn full_octet_magnitudes_fit(
+-    codewords: [HtVlcQuadCodeword; 2],
+-    u_values: [u16; 2],
+-    cleanup_shift: u32,
+-) -> bool {
+-    // A slot's magnitude takes at most `u + 1` bits, so a quad pair whose
+-    // larger `u` leaves room for that fits without a look at each slot.
+-    u32::from(u_values[0].max(u_values[1])) + cleanup_shift <= 30
+-        || slot_magnitudes_fit(codewords, u_values, cleanup_shift)
+-}
+-
+-/// [`full_octet_magnitudes_fit`], slot by slot.
+-#[cfg(feature = "std")]
+ #[cold]
+ #[inline(never)]
+ fn slot_magnitudes_fit(
+@@ -1804,6 +1785,43 @@ fn slot_magnitudes_fit(
+         })
+ }
+
++/// Decode both quads in order. A failing quad consumes up to the failing
++/// sample but publishes neither coefficients nor predictors for that quad.
++#[cfg(feature = "std")]
++#[inline(never)]
++fn decode_wide_octet(
++    magnitude_sign: &mut fast_cleanup::FastMagSgnReader<'_>,
++    codewords: [HtVlcQuadCodeword; 2],
++    u_values: [u16; 2],
++    cleanup_bitplane: u8,
++    top: &mut [i32; 4],
++    bottom: &mut [i32; 4],
++    predictors: &mut [u32; 3],
++) -> Result<(), HtLayoutError> {
++    for column in 0..2 {
++        let mut quad = [0_i32; 4];
++        let Some(4) = decode_vlc_cleanup_quad_direct_scalar(
++            magnitude_sign,
++            codewords[column],
++            u_values[column],
++            2,
++            2,
++            0,
++            0,
++            cleanup_bitplane,
++            &mut quad,
++            &mut predictors[column..column + 2],
++        )?
++        else {
++            // A complete 2 × 2 quad has no padding slots.
++            return Err(HtLayoutError::SizeOverflow);
++        };
++        top[2 * column..2 * column + 2].copy_from_slice(&quad[..2]);
++        bottom[2 * column..2 * column + 2].copy_from_slice(&quad[2..]);
++    }
++    Ok(())
++}
++
+ #[allow(clippy::too_many_arguments)]
+ #[cfg(feature = "std")]
+ #[inline(always)]
+@@ -1815,6 +1833,10 @@ fn decode_vlc_cleanup_full_octet_line_pair<const INITIAL: bool, const CHECKED: b
+     previous_south: &[u32],
+     next_south_predictors: &mut [u32],
+ ) -> Result<(), HtLayoutError> {
++    let cleanup_shift = u32::from(cleanup_bitplane - 1);
++    // The octet reader takes up to 16 explicit bits. Allow one further
++    // embedded bit when checking headroom in the shifted coefficient.
++    let fast_u_limit = (30 - cleanup_shift).min(u16::BITS);
+     let previous_south = (!INITIAL).then_some(previous_south);
+     let mut progression = if INITIAL {
+         HtVlcContextProgression::initial()
+@@ -1920,29 +1942,41 @@ fn decode_vlc_cleanup_full_octet_line_pair<const INITIAL: bool, const CHECKED: b
+             .checked_add(u16::from(second_kappa - 1))
+             .ok_or(HtLayoutError::SizeOverflow)?;
+
+-        if CHECKED
+-            && !full_octet_magnitudes_fit(
+-                [first_codeword, second_codeword],
+-                [uvlc_pair.first, uvlc_pair.second],
+-                u32::from(cleanup_bitplane - 1),
+-            )
+-        {
+-            return Err(HtLayoutError::InvalidVlcCleanupOutput {
+-                reason: "cleanup magnitude may exceed the coefficient store",
+-            });
+-        }
+         let predictors: &mut [u32; 3] = next_south_predictors
+             .get_mut(quad_column..predictor_end)
+             .ok_or(HtLayoutError::SizeOverflow)?
+             .try_into()
+             .map_err(|_| HtLayoutError::SizeOverflow)?;
++        if u32::from(uvlc_pair.first.max(uvlc_pair.second)) > fast_u_limit {
++            let codewords = [first_codeword, second_codeword];
++            let u_values = [uvlc_pair.first, uvlc_pair.second];
++            if fast_u_limit == u16::BITS {
++                // At least 15 skipped bitplanes. Keep the checked u32
++                // materialiser for just the octets that can need it.
++                decode_wide_octet(
++                    &mut prepared.magnitude_sign,
++                    codewords,
++                    u_values,
++                    cleanup_bitplane,
++                    top_output,
++                    bottom_output,
++                    predictors,
++                )?;
++                continue;
++            }
++            if CHECKED && !slot_magnitudes_fit(codewords, u_values, cleanup_shift) {
++                return Err(HtLayoutError::InvalidVlcCleanupOutput {
++                    reason: "cleanup magnitude may exceed the coefficient store",
++                });
++            }
++        }
+         fast_cleanup::decode_full_octet(
+             &mut prepared.magnitude_sign,
+             first_codeword,
+             second_codeword,
+             uvlc_pair.first,
+             uvlc_pair.second,
+-            u32::from(cleanup_bitplane - 1),
++            cleanup_shift,
+             top_output,
+             bottom_output,
+             predictors,
+@@ -2193,6 +2227,67 @@ fn decode_vlc_cleanup_quad_direct_scalar(
+ mod direct_scalar_reconstruction_tests {
+     use super::*;
+
++    #[test]
++    fn wide_octets_match_quad_progress_and_partial_writes() {
++        use emuella_j2k_accel::{HtCleanupBackend, ht_cleanup_dispatch_for_backend};
++
++        // A zero last column lets the same segment drive both the complete
++        // octets and a cropped layout that always uses individual quads.
++        let rows = [
++            [3, -5, 7, -11, 4, 6, -131_070, 1, 12, -33, 7, 0],
++            [-12, 8, 11, 71, -9, -1, 3, 65_535, 4, 1, -8, 0],
++            [29, -1, 2, 3, 65_534, -1, 8, 1, -8, 7, 1, 0],
++            [8, -15, 3, 9, -2, 3, 1, -8, -3, 5, 2, 0],
++        ];
++        let samples = rows.as_flattened();
++        let encoded = encode_ht_cleanup_block(samples, 12, 4, 12, 17)
++            .unwrap()
++            .unwrap();
++        let segment = &encoded.segment;
++        let views = HtCleanupPassSegmentLayout::from_cleanup_pass_bytes(segment)
++            .unwrap()
++            .split_segment(segment)
++            .unwrap();
++        for skipped in [15, 16, 29] {
++            let mut full = fast_cleanup::PreparedHtCleanupBlock::new_for_block_with_magsgn_storage(
++                views,
++                samples.len(),
++                fast_cleanup::PreparedMagSgnStorage::default(),
++                ht_cleanup_dispatch_for_backend(HtCleanupBackend::Scalar).unwrap(),
++            )
++            .unwrap();
++            let mut cropped = full.clone();
++            let mut actual = [[i32::MIN; 12]; 4];
++            let mut expected = [[i32::MIN; 11]; 4];
++            let reference = HtBlockLayout::new(HtCodeBlockDimensions::new(11, 4).unwrap())
++                .try_decode_vlc_cleanup_segment_groups_direct_scalar_checked(
++                    &mut cropped,
++                    skipped,
++                    expected.as_flattened_mut(),
++                );
++            let result = decode_vlc_cleanup_full_octets_direct_scalar::<true>(
++                HtBlockLayout::new(HtCodeBlockDimensions::new(12, 4).unwrap()),
++                &mut full,
++                cleanup_bitplane_from_missing_msbs(skipped).unwrap(),
++                7,
++                actual.as_flattened_mut(),
++                &mut [0; 7],
++                &mut [0; 7],
++            );
++            if skipped == 15 {
++                assert_eq!(reference, Err(HtLayoutError::SizeOverflow));
++                assert_eq!(result, Err(HtLayoutError::SizeOverflow));
++            } else {
++                assert!(reference.unwrap().is_some());
++                assert_eq!(result.unwrap().symbol_count, 48);
++            }
++            for (row, cropped_row) in actual.iter().zip(&expected) {
++                assert_eq!(&row[..11], cropped_row);
++            }
++            assert_eq!(full.consumed_bits(), cropped.consumed_bits());
++        }
++    }
++
+     #[test]
+     fn oversized_high_uvlc_magnitude_fails_without_materialising_the_quad() {
+         let mut prepared = fast_cleanup::PreparedHtCleanupBlock::new(HtCleanupPassSegmentViews {
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 1687fbd5c04ebd0023064b3becadf54c1481b456..c631d13ae3351e8b874f93ae56344fe022e5c9da 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -590,14 +590,14 @@ pages 62–63). The
+ [reader comparison](general-encode.md#the-older-ht-encoder-without-a-rate-target)
+ records where FFmpeg has trouble with this profile.
+
+-The project-authored direct scalar cleanup materialiser holds per-quad MagSgn
+-values and masks in `u32`. A 17-bit transformed magnitude can use up to 18
+-explicit bits once the interleaved sign representation is included. Potential
+-16- or 17-bit subbands bypass the full-octet 16-bit MagSgn materialiser; lower
+-depths retain the prepared full-octet and acceleration routes. This fallback is
+-lossless but may be slower for high-dynamic-range blocks. The full-octet VLC
+-caller also retains the general initial-nibble reader until a physical VLC
+-nibble has been loaded, then resumes the existing steady reader. Empty high
++The native kernel traverses complete 4 × 2 octets at every depth. A 17-bit
++transformed magnitude can use up to 18 explicit MagSgn bits including the
++sign. With 15 or more skipped bitplanes, octets whose quad bounds exceed
++the reader's 16 bits use the checked `u32` materialiser one quad at a time.
++The next octet starts at the next unread MagSgn bit. Blocks with partial
++octets use individual quads throughout. The full-octet VLC caller retains
++the general initial-nibble reader until a physical VLC nibble has been
++loaded, then resumes the steady reader. Empty high
+ subbands in very small one-level images are represented without included code
+ blocks. Byte-aligned cleanup termination treats an empty partial MEL byte
+ explicitly rather than shifting an eight-bit value by eight.

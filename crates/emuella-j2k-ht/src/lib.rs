@@ -1367,69 +1367,96 @@ pub struct HtVlcCleanupOutputMaterializationProgress {
 }
 
 #[cfg(feature = "std")]
-fn ht_cleanup_quad_context(
-    progression: HtVlcContextProgression,
-    quad_column: usize,
-    south_predictors: Option<&[u32]>,
-) -> Result<HtVlcContext, HtLayoutError> {
-    let west = progression.next_context().get();
-    let Some(south_predictors) = south_predictors else {
-        return Ok(HtVlcContext(west));
-    };
-    let south_west = *south_predictors
-        .get(quad_column)
-        .ok_or(HtLayoutError::SizeOverflow)?;
-    let south_east = *south_predictors
-        .get(quad_column + 1)
-        .ok_or(HtLayoutError::SizeOverflow)?;
-    let context = west | u8::from(south_west != 0) | (u8::from(south_east != 0) << 2);
-    HtVlcContext::new(context).ok_or(HtLayoutError::SizeOverflow)
-}
-
-#[cfg(feature = "std")]
-fn ht_cleanup_quad_kappa(
-    codeword: HtVlcQuadCodeword,
-    quad_column: usize,
-    south_predictors: Option<&[u32]>,
-) -> Result<u8, HtLayoutError> {
-    let Some(south_predictors) = south_predictors else {
-        return Ok(1);
-    };
-    if codeword.significance_bits().count_ones() <= 1 {
-        return Ok(1);
-    }
-    let south_west = *south_predictors
-        .get(quad_column)
-        .ok_or(HtLayoutError::SizeOverflow)?;
-    let south_east = *south_predictors
-        .get(quad_column + 1)
-        .ok_or(HtLayoutError::SizeOverflow)?;
-    let predictor = south_west | south_east | 2;
-    Ok((u32::BITS - 1 - predictor.leading_zeros()).max(1) as u8)
+#[inline(always)]
+fn ht_cleanup_south_context(south_west: u32, south_east: u32) -> u8 {
+    u8::from(south_west != 0) | (u8::from(south_east != 0) << 2)
 }
 
 #[cfg(feature = "std")]
 #[inline(always)]
-fn ht_cleanup_full_quad_context(
-    progression: HtVlcContextProgression,
-    south_west: u32,
-    south_east: u32,
-) -> HtVlcContext {
-    let context = progression.next_context().get()
-        | u8::from(south_west != 0)
-        | (u8::from(south_east != 0) << 2);
-    debug_assert!(context <= HtVlcContext::MAX);
-    HtVlcContext(context)
-}
-
-#[cfg(feature = "std")]
-#[inline(always)]
-fn ht_cleanup_full_quad_kappa(codeword: HtVlcQuadCodeword, south_west: u32, south_east: u32) -> u8 {
+fn ht_cleanup_quad_kappa(codeword: HtVlcQuadCodeword, south_west: u32, south_east: u32) -> u8 {
     if codeword.significance_bits().count_ones() <= 1 {
         return 1;
     }
     let predictor = south_west | south_east | 2;
     (u32::BITS - 1 - predictor.leading_zeros()).max(1) as u8
+}
+
+#[cfg(feature = "std")]
+#[inline(always)]
+fn decode_vlc_cleanup_pair(
+    prepared: &mut fast_cleanup::PreparedHtCleanupBlock<'_>,
+    progression: &mut HtVlcContextProgression,
+    south: [u32; 3],
+) -> Result<(HtVlcQuadCodeword, HtVlcQuadCodeword, HtVlcUvlcPair), HtLayoutError> {
+    let first_context = HtVlcContext::new(
+        progression.next_context().get() | ht_cleanup_south_context(south[0], south[1]),
+    )
+    .ok_or(HtLayoutError::SizeOverflow)?;
+    let second_south = ht_cleanup_south_context(south[1], south[2]);
+    let (first, second, mut pair) = if progression.mode() == HtVlcContextProgressionMode::NonInitial
+        && let Some(decoded) = prepared
+            .vlc
+            .try_decode_noninitial_pair(first_context, second_south)
+    {
+        decoded
+    } else {
+        decode_vlc_cleanup_pair_separately(prepared, *progression, first_context, second_south)?
+    };
+    progression.advance_with_codeword(second);
+    let first_kappa = ht_cleanup_quad_kappa(first, south[0], south[1]);
+    let second_kappa = ht_cleanup_quad_kappa(second, south[1], south[2]);
+    pair.first = pair
+        .first
+        .checked_add(u16::from(first_kappa - 1))
+        .ok_or(HtLayoutError::SizeOverflow)?;
+    pair.second = pair
+        .second
+        .checked_add(u16::from(second_kappa - 1))
+        .ok_or(HtLayoutError::SizeOverflow)?;
+    Ok((first, second, pair))
+}
+
+// Keep the initial line, potential MEL events, stuffing and short tails in
+// stream order. A run of suppressed codewords may leave the initial nibble
+// unread even on later lines. Keep the MEL gates in the loop so sparse
+// pairs without offsets need no call to the UVLC reader.
+#[cfg(feature = "std")]
+#[inline(always)]
+fn decode_vlc_cleanup_pair_separately(
+    prepared: &mut fast_cleanup::PreparedHtCleanupBlock<'_>,
+    mut progression: HtVlcContextProgression,
+    first_context: HtVlcContext,
+    second_south: u8,
+) -> Result<(HtVlcQuadCodeword, HtVlcQuadCodeword, HtVlcUvlcPair), HtLayoutError> {
+    let table = progression.standard_lookup_table();
+    let first_event = fast_cleanup::decode_zero_context_event(&mut prepared.mel, first_context)?;
+    let first = prepared
+        .vlc
+        .decode_codeword(table, first_context, first_event)?;
+    progression.advance_with_codeword(first);
+    let second_context = HtVlcContext::new(progression.next_context().get() | second_south)
+        .ok_or(HtLayoutError::SizeOverflow)?;
+    let second_event = fast_cleanup::decode_zero_context_event(&mut prepared.mel, second_context)?;
+    let second = prepared
+        .vlc
+        .decode_codeword(table, second_context, second_event)?;
+    let pair = if first.u_offset() || second.u_offset() {
+        fast_cleanup::decode_uvlc_pair(
+            &mut prepared.vlc,
+            progression.mode(),
+            &mut prepared.mel,
+            first,
+            second,
+        )?
+    } else {
+        HtVlcUvlcPair {
+            first: 1,
+            second: 1,
+            consumed_bits: 0,
+        }
+    };
+    Ok((first, second, pair))
 }
 
 #[cfg(feature = "std")]
@@ -1550,12 +1577,7 @@ impl HtBlockLayout {
         let mut next_south_predictors = &mut next_south_predictor_storage;
         let width = usize::from(self.dimensions().width());
         let height = usize::from(self.dimensions().height());
-        // The prepared full-octet materialiser is limited to 16 explicit
-        // MagSgn bits per coefficient. Subband depths of 16 and 17 can require
-        // a 17- or 18-bit explicit value, so they remain on the project-authored
-        // per-quad scalar path below.
-        let full_octets =
-            width % 4 == 0 && height % 2 == 0 && missing_most_significant_bitplanes < 15;
+        let full_octets = width % 4 == 0 && height % 2 == 0;
         let mut summary = HtVlcBlockCleanupDecode {
             line_pair_count: 0,
             step_count: 0,
@@ -1563,7 +1585,14 @@ impl HtBlockLayout {
         };
 
         if full_octets {
-            summary = decode_vlc_cleanup_full_octets_direct_scalar::<CHECKED>(
+            // Deeper blocks can exceed the 16-bit octet reader. Select
+            // their checked quad materialiser once for the entire block.
+            let decode = if missing_most_significant_bitplanes >= 15 {
+                decode_vlc_cleanup_full_octets_direct_scalar::<CHECKED, true>
+            } else {
+                decode_vlc_cleanup_full_octets_direct_scalar::<CHECKED, false>
+            };
+            summary = decode(
                 self,
                 prepared,
                 cleanup_bitplane,
@@ -1610,50 +1639,19 @@ impl HtBlockLayout {
             } else {
                 HtVlcContextProgression::non_initial(HtVlcContext(0))
             };
-            let table = progression.standard_lookup_table();
             let mut quad_column = 0;
             while quad_column < self.quad_columns() {
-                let first_context =
-                    ht_cleanup_quad_context(progression, quad_column, previous_south)?;
-                let first_mel_event =
-                    fast_cleanup::decode_zero_context_event(&mut prepared.mel, first_context)?;
-                let first_codeword =
-                    prepared
-                        .vlc
-                        .decode_codeword(table, first_context, first_mel_event)?;
-                progression.advance_with_codeword(first_codeword);
-                let first_kappa =
-                    ht_cleanup_quad_kappa(first_codeword, quad_column, previous_south)?;
-
                 if quad_column + 1 < self.quad_columns() {
                     let second_quad_column = quad_column + 1;
-                    let second_context =
-                        ht_cleanup_quad_context(progression, second_quad_column, previous_south)?;
-                    let second_mel_event =
-                        fast_cleanup::decode_zero_context_event(&mut prepared.mel, second_context)?;
-                    let second_codeword =
-                        prepared
-                            .vlc
-                            .decode_codeword(table, second_context, second_mel_event)?;
-                    progression.advance_with_codeword(second_codeword);
-                    let second_kappa =
-                        ht_cleanup_quad_kappa(second_codeword, second_quad_column, previous_south)?;
-
-                    let mut uvlc_pair = fast_cleanup::decode_uvlc_pair(
-                        &mut prepared.vlc,
-                        progression.mode(),
-                        &mut prepared.mel,
-                        first_codeword,
-                        second_codeword,
-                    )?;
-                    uvlc_pair.first = uvlc_pair
-                        .first
-                        .checked_add(u16::from(first_kappa - 1))
-                        .ok_or(HtLayoutError::SizeOverflow)?;
-                    uvlc_pair.second = uvlc_pair
-                        .second
-                        .checked_add(u16::from(second_kappa - 1))
-                        .ok_or(HtLayoutError::SizeOverflow)?;
+                    let south = match previous_south {
+                        Some(predictors) => *predictors
+                            .get(quad_column..)
+                            .and_then(|tail| tail.first_chunk::<3>())
+                            .ok_or(HtLayoutError::SizeOverflow)?,
+                        None => [0; 3],
+                    };
+                    let (first_codeword, second_codeword, uvlc_pair) =
+                        decode_vlc_cleanup_pair(prepared, &mut progression, south)?;
 
                     let Some(first_count) = decode_vlc_cleanup_quad_direct_scalar(
                         &mut prepared.magnitude_sign,
@@ -1691,6 +1689,25 @@ impl HtBlockLayout {
                         .ok_or(HtLayoutError::SizeOverflow)?;
                     quad_column += 2;
                 } else {
+                    let [west, east] = match previous_south {
+                        Some(predictors) => *predictors
+                            .get(quad_column..)
+                            .and_then(|tail| tail.first_chunk::<2>())
+                            .ok_or(HtLayoutError::SizeOverflow)?,
+                        None => [0; 2],
+                    };
+                    let context = HtVlcContext::new(
+                        progression.next_context().get() | ht_cleanup_south_context(west, east),
+                    )
+                    .ok_or(HtLayoutError::SizeOverflow)?;
+                    let event =
+                        fast_cleanup::decode_zero_context_event(&mut prepared.mel, context)?;
+                    let first_codeword = prepared.vlc.decode_codeword(
+                        progression.standard_lookup_table(),
+                        context,
+                        event,
+                    )?;
+                    let first_kappa = ht_cleanup_quad_kappa(first_codeword, west, east);
                     let u_value = prepared
                         .vlc
                         .decode_single_uvlc(first_codeword)?
@@ -1807,7 +1824,11 @@ fn slot_magnitudes_fit(
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "std")]
 #[inline(always)]
-fn decode_vlc_cleanup_full_octet_line_pair<const INITIAL: bool, const CHECKED: bool>(
+fn decode_vlc_cleanup_full_octet_line_pair<
+    const INITIAL: bool,
+    const CHECKED: bool,
+    const WIDE: bool,
+>(
     prepared: &mut fast_cleanup::PreparedHtCleanupBlock<'_>,
     cleanup_bitplane: u8,
     top_row: &mut [i32],
@@ -1821,7 +1842,6 @@ fn decode_vlc_cleanup_full_octet_line_pair<const INITIAL: bool, const CHECKED: b
     } else {
         HtVlcContextProgression::non_initial(HtVlcContext(0))
     };
-    let table = progression.standard_lookup_table();
 
     for (octet_index, (top_output, bottom_output)) in top_row
         .as_chunks_mut::<4>()
@@ -1842,85 +1862,11 @@ fn decode_vlc_cleanup_full_octet_line_pair<const INITIAL: bool, const CHECKED: b
                 .try_into()
                 .map_err(|_| HtLayoutError::SizeOverflow)?
         };
-        let first_context = if INITIAL {
-            progression.next_context()
-        } else {
-            ht_cleanup_full_quad_context(progression, south[0], south[1])
-        };
-        let first_mel_event =
-            fast_cleanup::decode_zero_context_event(&mut prepared.mel, first_context)?;
-        let first_codeword = if INITIAL || prepared.consumed_bits().vlc == 0 {
-            prepared
-                .vlc
-                .decode_codeword(table, first_context, first_mel_event)?
-        } else {
-            prepared
-                .vlc
-                .decode_codeword_steady(table, first_context, first_mel_event)?
-        };
-        progression.advance_with_codeword(first_codeword);
-        let first_kappa = if INITIAL {
-            1
-        } else {
-            ht_cleanup_full_quad_kappa(first_codeword, south[0], south[1])
-        };
+        let (first_codeword, second_codeword, uvlc_pair) =
+            decode_vlc_cleanup_pair(prepared, &mut progression, south)?;
 
-        let second_context = if INITIAL {
-            progression.next_context()
-        } else {
-            ht_cleanup_full_quad_context(progression, south[1], south[2])
-        };
-        let second_mel_event =
-            fast_cleanup::decode_zero_context_event(&mut prepared.mel, second_context)?;
-        let second_codeword = if INITIAL || prepared.consumed_bits().vlc == 0 {
-            prepared
-                .vlc
-                .decode_codeword(table, second_context, second_mel_event)?
-        } else {
-            prepared
-                .vlc
-                .decode_codeword_steady(table, second_context, second_mel_event)?
-        };
-        progression.advance_with_codeword(second_codeword);
-        let second_kappa = if INITIAL {
-            1
-        } else {
-            ht_cleanup_full_quad_kappa(second_codeword, south[1], south[2])
-        };
-
-        let mut uvlc_pair = if INITIAL {
-            fast_cleanup::decode_uvlc_pair(
-                &mut prepared.vlc,
-                progression.mode(),
-                &mut prepared.mel,
-                first_codeword,
-                second_codeword,
-            )?
-        } else if prepared.consumed_bits().vlc == 0 {
-            prepared
-                .vlc
-                .decode_noninitial_uvlc_pair(HtVlcNonInitialUvlcMode::from_u_offsets(
-                    first_codeword.u_offset(),
-                    second_codeword.u_offset(),
-                ))?
-        } else {
-            prepared.vlc.decode_noninitial_uvlc_pair_steady(
-                HtVlcNonInitialUvlcMode::from_u_offsets(
-                    first_codeword.u_offset(),
-                    second_codeword.u_offset(),
-                ),
-            )?
-        };
-        uvlc_pair.first = uvlc_pair
-            .first
-            .checked_add(u16::from(first_kappa - 1))
-            .ok_or(HtLayoutError::SizeOverflow)?;
-        uvlc_pair.second = uvlc_pair
-            .second
-            .checked_add(u16::from(second_kappa - 1))
-            .ok_or(HtLayoutError::SizeOverflow)?;
-
-        if CHECKED
+        if !WIDE
+            && CHECKED
             && !full_octet_magnitudes_fit(
                 [first_codeword, second_codeword],
                 [uvlc_pair.first, uvlc_pair.second],
@@ -1936,6 +1882,27 @@ fn decode_vlc_cleanup_full_octet_line_pair<const INITIAL: bool, const CHECKED: b
             .ok_or(HtLayoutError::SizeOverflow)?
             .try_into()
             .map_err(|_| HtLayoutError::SizeOverflow)?;
+        if WIDE {
+            let first = decode_wide_quad(
+                &mut prepared.magnitude_sign,
+                first_codeword,
+                uvlc_pair.first,
+                cleanup_bitplane,
+                &mut predictors[..2],
+            )?;
+            top_output[..2].copy_from_slice(&first[..2]);
+            bottom_output[..2].copy_from_slice(&first[2..]);
+            let second = decode_wide_quad(
+                &mut prepared.magnitude_sign,
+                second_codeword,
+                uvlc_pair.second,
+                cleanup_bitplane,
+                &mut predictors[1..],
+            )?;
+            top_output[2..].copy_from_slice(&second[..2]);
+            bottom_output[2..].copy_from_slice(&second[2..]);
+            continue;
+        }
         fast_cleanup::decode_full_octet(
             &mut prepared.magnitude_sign,
             first_codeword,
@@ -1954,14 +1921,14 @@ fn decode_vlc_cleanup_full_octet_line_pair<const INITIAL: bool, const CHECKED: b
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "std")]
 #[inline(never)]
-fn decode_vlc_cleanup_initial_full_octet_line_pair<const CHECKED: bool>(
+fn decode_vlc_cleanup_initial_full_octet_line_pair<const CHECKED: bool, const WIDE: bool>(
     prepared: &mut fast_cleanup::PreparedHtCleanupBlock<'_>,
     cleanup_bitplane: u8,
     top_row: &mut [i32],
     bottom_row: &mut [i32],
     next_south_predictors: &mut [u32],
 ) -> Result<(), HtLayoutError> {
-    decode_vlc_cleanup_full_octet_line_pair::<true, CHECKED>(
+    decode_vlc_cleanup_full_octet_line_pair::<true, CHECKED, WIDE>(
         prepared,
         cleanup_bitplane,
         top_row,
@@ -1974,7 +1941,7 @@ fn decode_vlc_cleanup_initial_full_octet_line_pair<const CHECKED: bool>(
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "std")]
 #[inline(never)]
-fn decode_vlc_cleanup_full_octets_direct_scalar<'a, const CHECKED: bool>(
+fn decode_vlc_cleanup_full_octets_direct_scalar<'a, const CHECKED: bool, const WIDE: bool>(
     block: HtBlockLayout,
     prepared: &mut fast_cleanup::PreparedHtCleanupBlock<'_>,
     cleanup_bitplane: u8,
@@ -1994,7 +1961,7 @@ fn decode_vlc_cleanup_full_octets_direct_scalar<'a, const CHECKED: bool>(
             .get_mut(..2 * width)
             .ok_or(HtLayoutError::SizeOverflow)?;
         let (top_row, bottom_row) = rows.split_at_mut(width);
-        decode_vlc_cleanup_initial_full_octet_line_pair::<CHECKED>(
+        decode_vlc_cleanup_initial_full_octet_line_pair::<CHECKED, WIDE>(
             prepared,
             cleanup_bitplane,
             top_row,
@@ -2012,7 +1979,7 @@ fn decode_vlc_cleanup_full_octets_direct_scalar<'a, const CHECKED: bool>(
             .get_mut(row_start..row_end)
             .ok_or(HtLayoutError::SizeOverflow)?;
         let (top_row, bottom_row) = rows.split_at_mut(width);
-        decode_vlc_cleanup_full_octet_line_pair::<false, CHECKED>(
+        decode_vlc_cleanup_full_octet_line_pair::<false, CHECKED, WIDE>(
             prepared,
             cleanup_bitplane,
             top_row,
@@ -2029,6 +1996,120 @@ fn decode_vlc_cleanup_full_octets_direct_scalar<'a, const CHECKED: bool>(
         step_count: block.octet_count(),
         symbol_count: block.dimensions().coefficient_count(),
     })
+}
+
+/// End offsets and explicit-bit masks in the single word for a dense quad.
+/// Each of the four exponent reductions removes one bit from its slot.
+#[cfg(feature = "std")]
+#[derive(Clone, Copy)]
+struct DenseQuadLayout {
+    ends: [u8; 4],
+    masks: [u16; 4],
+}
+
+#[cfg(feature = "std")]
+static DENSE_QUAD_LAYOUTS: [[DenseQuadLayout; 16]; 14] = {
+    let mut layouts = [[DenseQuadLayout {
+        ends: [0; 4],
+        masks: [0; 4],
+    }; 16]; 14];
+    let mut u = 1;
+    while u <= 14 {
+        let mut reductions = 0;
+        while reductions < 16 {
+            let layout = &mut layouts[u - 1][reductions];
+            let mut slot = 0;
+            let mut end = 0;
+            while slot < 4 {
+                let length = u - ((reductions >> slot) & 1);
+                end += length;
+                layout.ends[slot] = end as u8;
+                layout.masks[slot] = (1 << length) - 1;
+                slot += 1;
+            }
+            reductions += 1;
+        }
+        u += 1;
+    }
+    layouts
+};
+
+/// Return a complete quad in row order. Blocks on this path have at least 15
+/// skipped bitplanes, so the cleanup shift is at most 14. With at most 14
+/// explicit bits even an embedded bit and the centring increment fit the
+/// signed store after scaling.
+#[cfg(feature = "std")]
+#[inline(always)]
+fn decode_wide_quad(
+    magnitude_sign: &mut fast_cleanup::FastMagSgnReader<'_>,
+    codeword: HtVlcQuadCodeword,
+    u_value: u16,
+    cleanup_bitplane: u8,
+    predictors: &mut [u32],
+) -> Result<[i32; 4], HtLayoutError> {
+    debug_assert!((1..=15).contains(&cleanup_bitplane));
+    if !fast_cleanup::dense_quad_fits(codeword, u_value) {
+        return decode_wide_quad_checked(
+            magnitude_sign,
+            codeword,
+            u_value,
+            cleanup_bitplane,
+            predictors,
+        );
+    }
+    let layout = &DENSE_QUAD_LAYOUTS[usize::from(u_value - 1)]
+        [usize::from(codeword.magnitude_exponent_reduction_bits())];
+    let word = magnitude_sign.take_dense_quad_word(u32::from(layout.ends[3]));
+    let sample = |slot: usize, bits: u64| {
+        let mask = u32::from(layout.masks[slot]);
+        let raw = bits as u32 & mask;
+        let embedded = if codeword.embedded_magnitude_bits() & (1 << slot) != 0 {
+            mask + 1
+        } else {
+            0
+        };
+        let predictor = raw | embedded | 1;
+        let magnitude = ((predictor + 2) << (cleanup_bitplane - 1)) as i32;
+        let coefficient = if raw & 1 == 0 { magnitude } else { -magnitude };
+        (coefficient, predictor)
+    };
+    let (a, _) = sample(0, word);
+    let (b, left) = sample(1, word >> layout.ends[0]);
+    let (c, _) = sample(2, word >> layout.ends[1]);
+    let (d, right) = sample(3, word >> layout.ends[2]);
+    predictors[0] |= left;
+    predictors[1] |= right;
+    Ok([a, c, b, d])
+}
+
+/// Sparse or wider quad. Keep the original per-sample checks and commit
+/// neither output nor predictors if a sample fails.
+#[cfg(feature = "std")]
+#[inline(never)]
+fn decode_wide_quad_checked(
+    magnitude_sign: &mut fast_cleanup::FastMagSgnReader<'_>,
+    codeword: HtVlcQuadCodeword,
+    u_value: u16,
+    cleanup_bitplane: u8,
+    predictors: &mut [u32],
+) -> Result<[i32; 4], HtLayoutError> {
+    let mut quad = [0_i32; 4];
+    let Some(4) = decode_vlc_cleanup_quad_direct_scalar(
+        magnitude_sign,
+        codeword,
+        u_value,
+        2,
+        2,
+        0,
+        0,
+        cleanup_bitplane,
+        &mut quad,
+        predictors,
+    )?
+    else {
+        return Err(HtLayoutError::SizeOverflow);
+    };
+    Ok(quad)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2192,6 +2273,117 @@ fn decode_vlc_cleanup_quad_direct_scalar(
 #[cfg(all(test, feature = "std"))]
 mod direct_scalar_reconstruction_tests {
     use super::*;
+
+    #[test]
+    fn every_dense_layout_matches_scalar_quads_in_deeper_blocks() {
+        let prepared = fast_cleanup::PreparedHtCleanupBlock::new(HtCleanupPassSegmentViews {
+            magnitude_sign: &[0x95, 0xff, 0x53, 0x27, 0x90, 0xbd, 0x18, 0x4a],
+            mel_vlc: &[0, 0],
+        })
+        .unwrap();
+        for offset in 0..8 {
+            let mut start = prepared.clone();
+            start.magnitude_sign.take(offset).unwrap();
+            for u in 1..=14 {
+                for reductions in 0..16 {
+                    // At U = 1 reduced slots consume no explicit bits.
+                    for (plane, embedded) in [(1, 0), (15, reductions)] {
+                        let codeword = HtVlcQuadCodeword::from_table_word(
+                            (reductions << 12) | (embedded << 8) | 0xf0,
+                        );
+                        let mut grouped = start.clone();
+                        let mut scalar = start.clone();
+                        let mut actual = [0x50, 0xa0];
+                        let mut expected = actual;
+                        let row = decode_wide_quad(
+                            &mut grouped.magnitude_sign,
+                            codeword,
+                            u,
+                            plane,
+                            &mut actual,
+                        )
+                        .unwrap();
+                        let reference = decode_wide_quad_checked(
+                            &mut scalar.magnitude_sign,
+                            codeword,
+                            u,
+                            plane,
+                            &mut expected,
+                        )
+                        .unwrap();
+                        assert_eq!(row, reference);
+                        assert_eq!(actual, expected);
+                        assert_eq!(grouped.consumed_bits(), scalar.consumed_bits());
+                        assert_eq!(
+                            grouped.magnitude_sign.take(12),
+                            scalar.magnitude_sign.take(12)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wide_octets_match_quad_progress_and_partial_writes() {
+        use emuella_j2k_accel::{HtCleanupBackend, ht_cleanup_dispatch_for_backend};
+
+        // A zero last column lets the same segment drive both the complete
+        // octets and a cropped layout that always uses individual quads.
+        let rows = [
+            [3, -5, 7, -11, 4, 6, -131_070, 1, 12, -33, 7, 0],
+            [-12, 8, 11, 71, -9, -1, 3, 65_535, 4, 1, -8, 0],
+            [29, -1, 2, 3, 65_534, -1, 8, 1, -8, 7, 1, 0],
+            [8, -15, 3, 9, -2, 3, 1, -8, -3, 5, 2, 0],
+        ];
+        let samples = rows.as_flattened();
+        let encoded = encode_ht_cleanup_block(samples, 12, 4, 12, 17)
+            .unwrap()
+            .unwrap();
+        let segment = &encoded.segment;
+        let views = HtCleanupPassSegmentLayout::from_cleanup_pass_bytes(segment)
+            .unwrap()
+            .split_segment(segment)
+            .unwrap();
+        for skipped in [15, 16, 29] {
+            let mut full = fast_cleanup::PreparedHtCleanupBlock::new_for_block_with_magsgn_storage(
+                views,
+                samples.len(),
+                fast_cleanup::PreparedMagSgnStorage::default(),
+                ht_cleanup_dispatch_for_backend(HtCleanupBackend::Scalar).unwrap(),
+            )
+            .unwrap();
+            let mut cropped = full.clone();
+            let mut actual = [[i32::MIN; 12]; 4];
+            let mut expected = [[i32::MIN; 11]; 4];
+            let reference = HtBlockLayout::new(HtCodeBlockDimensions::new(11, 4).unwrap())
+                .try_decode_vlc_cleanup_segment_groups_direct_scalar_checked(
+                    &mut cropped,
+                    skipped,
+                    expected.as_flattened_mut(),
+                );
+            let result = decode_vlc_cleanup_full_octets_direct_scalar::<true, true>(
+                HtBlockLayout::new(HtCodeBlockDimensions::new(12, 4).unwrap()),
+                &mut full,
+                cleanup_bitplane_from_missing_msbs(skipped).unwrap(),
+                7,
+                actual.as_flattened_mut(),
+                &mut [0; 7],
+                &mut [0; 7],
+            );
+            if skipped == 15 {
+                assert_eq!(reference, Err(HtLayoutError::SizeOverflow));
+                assert_eq!(result, Err(HtLayoutError::SizeOverflow));
+            } else {
+                assert!(reference.unwrap().is_some());
+                assert_eq!(result.unwrap().symbol_count, 48);
+            }
+            for (row, cropped_row) in actual.iter().zip(&expected) {
+                assert_eq!(&row[..11], cropped_row);
+            }
+            assert_eq!(full.consumed_bits(), cropped.consumed_bits());
+        }
+    }
 
     #[test]
     fn oversized_high_uvlc_magnitude_fails_without_materialising_the_quad() {

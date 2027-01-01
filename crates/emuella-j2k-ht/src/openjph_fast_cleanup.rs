@@ -407,6 +407,13 @@ impl<'a> FastMagSgnReader<'a> {
         self.take_on_demand(count)
     }
 
+    /// A complete dense quad with at most 14 bits per slot fits in one read.
+    #[inline(always)]
+    pub(super) fn take_dense_quad_word(&mut self, count: u32) -> u64 {
+        self.synchronize_prepared_acceleration();
+        self.take_word(count)
+    }
+
     #[inline(always)]
     fn take_on_demand(&mut self, count: u32) -> Result<u32, HtLayoutError> {
         if count > 32 {
@@ -812,6 +819,7 @@ impl<'a> FastMelReader<'a> {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub(super) struct FastVlcReader<'a> {
     bytes: &'a [u8],
     next: usize,
@@ -916,35 +924,51 @@ impl<'a> FastVlcReader<'a> {
         Ok(codeword)
     }
 
+    // Decode two non-initial, non-zero contexts from one window. Neither
+    // lookup can need MEL and both must look ahead by seven bits.
     #[inline(always)]
-    pub(super) fn decode_codeword_steady(
+    pub(super) fn try_decode_noninitial_pair(
         &mut self,
-        table: HtVlcLookupTable<'_>,
-        context: HtVlcContext,
-        zero_context_mel_event: Option<bool>,
-    ) -> Result<HtVlcQuadCodeword, HtLayoutError> {
-        debug_assert!(!self.initial_nibble);
-        if context.get() == 0 && zero_context_mel_event == Some(false) {
-            return Ok(HtVlcQuadCodeword::ZERO);
+        first_context: HtVlcContext,
+        second_south: u8,
+    ) -> Option<(HtVlcQuadCodeword, HtVlcQuadCodeword, HtVlcUvlcPair)> {
+        if self.initial_nibble || first_context.get() == 0 || second_south == 0 {
+            return None;
         }
-        while self.available < 7 && self.next != 0 {
-            self.refill_steady()?;
+        // At most two seven-bit codewords and two eight-bit UVLC values.
+        // Decline the whole window on any possible stuffed or invalid byte
+        // so the ordinary reader validates it only when it is actually read.
+        let bytes = u32::from_be_bytes(*self.bytes.get(..self.next)?.last_chunk::<4>()?);
+        if ((bytes & 0x7f7f_7f7f) + 0x0101_0101) & 0x8080_8080 != 0 {
+            return None;
         }
-        // Match the checked tail behaviour above on steady-state line pairs.
-        let prefix = (self.reservoir & 0x7f) as u8;
-        let mut codeword = table.lookup(context, prefix);
-        if context.get() == 0
-            && let Some(mel_event) = zero_context_mel_event
-        {
-            codeword = codeword.gated_by_zero_context_mel_event(mel_event);
-        }
-        let consumed_bits = u32::from(codeword.consumed_bits());
-        debug_assert!(consumed_bits <= 7);
-        if consumed_bits > self.available {
-            return Err(self.unavailable(consumed_bits as usize));
-        }
-        self.consume_codeword(consumed_bits);
-        Ok(codeword)
+
+        let table = crate::ht_vlc_noninitial_lookup_table();
+        let window = self.reservoir | (u64::from(bytes) << self.available);
+        let first = table.lookup(first_context, window as u8);
+        let after_first = window >> first.consumed_bits();
+        let second_context =
+            HtVlcContext::new(second_south | first.next_noninitial_west_context())?;
+        let second = table.lookup(second_context, after_first as u8);
+        let after_second = after_first >> second.consumed_bits();
+        let pair = FastUvlcPair::decode(after_second as u32, first.u_offset(), second.u_offset());
+
+        // A seven-bit lookup can load a byte that the decoded bits alone
+        // would leave untouched. Reproduce that physical cursor, including
+        // its last byte for the next stuffing check, and discard every bit
+        // beyond it. UVLC prefixes and suffixes load only what they consume.
+        let used = first.consumed_bits() + second.consumed_bits() + pair.consumed_bits;
+        let required = used.max(first.consumed_bits() + 7);
+        let added = u32::from(required)
+            .saturating_sub(self.available)
+            .next_multiple_of(8);
+        let history = (u64::from(bytes) << 8) | u64::from(self.previous_byte);
+        self.previous_byte = (history >> added) as u8;
+        self.next -= (added / 8) as usize;
+        self.raw_consumed += added as usize;
+        self.available = self.available + added - u32::from(used);
+        self.reservoir = (window >> used) & ((1_u64 << self.available) - 1);
+        Some((first, second, pair))
     }
 
     pub(super) fn decode_single_uvlc(
@@ -1029,41 +1053,6 @@ impl<'a> FastVlcReader<'a> {
     }
 
     #[inline(always)]
-    pub(super) fn decode_noninitial_uvlc_pair_steady(
-        &mut self,
-        mode: HtVlcNonInitialUvlcMode,
-    ) -> Result<HtVlcUvlcPair, HtLayoutError> {
-        debug_assert!(!self.initial_nibble);
-        match mode {
-            HtVlcNonInitialUvlcMode::BothZero => Ok(HtVlcUvlcPair {
-                first: 1,
-                second: 1,
-                consumed_bits: 0,
-            }),
-            HtVlcNonInitialUvlcMode::FirstUsesUvlc => {
-                let prefix = self.decode_uvlc_prefix_steady()?;
-                let consumed_bits = prefix.consumed_bits();
-                let first = self.finish_uvlc_value_steady(prefix)? + 1;
-                Ok(Self::pair(first, 1, consumed_bits))
-            }
-            HtVlcNonInitialUvlcMode::SecondUsesUvlc => {
-                let prefix = self.decode_uvlc_prefix_steady()?;
-                let consumed_bits = prefix.consumed_bits();
-                let second = self.finish_uvlc_value_steady(prefix)? + 1;
-                Ok(Self::pair(1, second, consumed_bits))
-            }
-            HtVlcNonInitialUvlcMode::BothUseUvlc => {
-                let first_prefix = self.decode_uvlc_prefix_steady()?;
-                let second_prefix = self.decode_uvlc_prefix_steady()?;
-                let consumed_bits = first_prefix.consumed_bits() + second_prefix.consumed_bits();
-                let first = self.finish_uvlc_value_steady(first_prefix)? + 1;
-                let second = self.finish_uvlc_value_steady(second_prefix)? + 1;
-                Ok(Self::pair(first, second, consumed_bits))
-            }
-        }
-    }
-
-    #[inline(always)]
     fn decode_initial_both_zero_mel_uvlc_pair(&mut self) -> Result<HtVlcUvlcPair, HtLayoutError> {
         let first_prefix = self.decode_uvlc_prefix()?;
         let first_consumed_bits = first_prefix.consumed_bits();
@@ -1097,16 +1086,6 @@ impl<'a> FastVlcReader<'a> {
         self.decode_uvlc_prefix_tail()
     }
 
-    #[inline(always)]
-    fn decode_uvlc_prefix_steady(&mut self) -> Result<FastUvlcPrefix, HtLayoutError> {
-        if self.available >= 3 {
-            let prefix = FAST_UVLC_PREFIXES[(self.reservoir & 0x7) as usize];
-            self.consume_available(u32::from(prefix.prefix_bits));
-            return Ok(prefix);
-        }
-        self.decode_uvlc_prefix_tail_steady()
-    }
-
     // Reservoir-boundary prefixes are frequent on full blocks, but inlining
     // this path duplicates refill and error handling in the octet loop.
     #[inline(never)]
@@ -1130,47 +1109,12 @@ impl<'a> FastVlcReader<'a> {
         Ok(FastUvlcPrefix::new(5, 3, 5))
     }
 
-    #[inline(never)]
-    fn decode_uvlc_prefix_tail_steady(&mut self) -> Result<FastUvlcPrefix, HtLayoutError> {
-        self.ensure_steady(1)?;
-        if self.reservoir & 1 != 0 {
-            self.consume_available(1);
-            return Ok(FastUvlcPrefix::new(1, 1, 0));
-        }
-        self.ensure_steady(2)?;
-        if self.reservoir & 2 != 0 {
-            self.consume_available(2);
-            return Ok(FastUvlcPrefix::new(2, 2, 0));
-        }
-        self.ensure_steady(3)?;
-        let third_bit = self.reservoir & 4 != 0;
-        self.consume_available(3);
-        if third_bit {
-            return Ok(FastUvlcPrefix::new(3, 3, 1));
-        }
-        Ok(FastUvlcPrefix::new(5, 3, 5))
-    }
-
     #[inline(always)]
     fn finish_uvlc_value(&mut self, prefix: FastUvlcPrefix) -> Result<u16, HtLayoutError> {
         if prefix.suffix_bits == 0 {
             Ok(prefix.prefix_value)
         } else {
             Ok(prefix.prefix_value + self.take(u32::from(prefix.suffix_bits))? as u16)
-        }
-    }
-
-    #[inline(always)]
-    fn finish_uvlc_value_steady(&mut self, prefix: FastUvlcPrefix) -> Result<u16, HtLayoutError> {
-        if prefix.suffix_bits == 0 {
-            Ok(prefix.prefix_value)
-        } else {
-            self.ensure_steady(u32::from(prefix.suffix_bits))?;
-            let count = u32::from(prefix.suffix_bits);
-            let mask = (1_u64 << count) - 1;
-            let suffix = (self.reservoir & mask) as u16;
-            self.consume_available(count);
-            Ok(prefix.prefix_value + suffix)
         }
     }
 
@@ -1204,18 +1148,6 @@ impl<'a> FastVlcReader<'a> {
         }
         while self.available < count {
             self.refill()?;
-        }
-        Ok(())
-    }
-
-    #[inline(always)]
-    fn ensure_steady(&mut self, count: u32) -> Result<(), HtLayoutError> {
-        debug_assert!(!self.initial_nibble);
-        if count > 32 {
-            return Err(self.unavailable(count as usize));
-        }
-        while self.available < count {
-            self.refill_steady()?;
         }
         Ok(())
     }
@@ -1261,38 +1193,6 @@ impl<'a> FastVlcReader<'a> {
         Ok(())
     }
 
-    #[inline(always)]
-    fn refill_steady(&mut self) -> Result<(), HtLayoutError> {
-        debug_assert!(!self.initial_nibble);
-        let consumed_before = self.raw_consumed;
-        if self.next == 0 {
-            return Err(self.unavailable(8));
-        }
-        self.next -= 1;
-        let byte = self.bytes[self.next];
-        let bit_count = if self.previous_byte > 0x8f {
-            match byte {
-                0x7f => 7,
-                0xff => {
-                    return Err(HtLayoutError::StreamStuffedByteInvalid {
-                        stream: HtCleanupStreamKind::Vlc,
-                        byte,
-                        consumed_bits: consumed_before,
-                    });
-                }
-                _ => 8,
-            }
-        } else {
-            8
-        };
-        self.previous_byte = byte;
-        self.raw_consumed += 8;
-        let data_mask = ((1_u16 << bit_count) - 1) as u8;
-        self.reservoir |= u64::from(byte & data_mask) << self.available;
-        self.available += bit_count;
-        Ok(())
-    }
-
     fn unavailable(&self, requested_bits: usize) -> HtLayoutError {
         HtLayoutError::StreamBitReadUnavailable {
             stream: HtCleanupStreamKind::Vlc,
@@ -1334,6 +1234,69 @@ const FAST_UVLC_PREFIXES: [FastUvlcPrefix; 8] = [
     FastUvlcPrefix::new(1, 1, 0),
 ];
 
+// A non-initial pair places both prefixes before either suffix. The two
+// offset flags and six low bits determine both suffix locations and lengths.
+#[derive(Clone, Copy)]
+struct FastUvlcPair {
+    first_base: u8,
+    second_base: u8,
+    first_shift: u8,
+    second_shift: u8,
+    first_mask: u8,
+    second_mask: u8,
+    consumed_bits: u8,
+}
+
+impl FastUvlcPair {
+    const fn entry(index: usize) -> Self {
+        let absent = FastUvlcPrefix::new(0, 0, 0);
+        let first = if index & 64 != 0 {
+            FAST_UVLC_PREFIXES[index & 7]
+        } else {
+            absent
+        };
+        let second = if index & 128 != 0 {
+            FAST_UVLC_PREFIXES[(index >> first.prefix_bits) & 7]
+        } else {
+            absent
+        };
+        let first_shift = first.prefix_bits + second.prefix_bits;
+        Self {
+            first_base: first.prefix_value as u8 + 1,
+            second_base: second.prefix_value as u8 + 1,
+            first_shift,
+            second_shift: first_shift + first.suffix_bits,
+            first_mask: (1 << first.suffix_bits) - 1,
+            second_mask: (1 << second.suffix_bits) - 1,
+            consumed_bits: first.consumed_bits() + second.consumed_bits(),
+        }
+    }
+
+    #[inline(always)]
+    fn decode(bits: u32, first: bool, second: bool) -> HtVlcUvlcPair {
+        const PAIRS: [FastUvlcPair; 256] = {
+            let mut entries = [FastUvlcPair::entry(0); 256];
+            let mut i = 1;
+            while i < entries.len() {
+                entries[i] = FastUvlcPair::entry(i);
+                i += 1;
+            }
+            entries
+        };
+        let index = (bits as usize & 63) | (usize::from(first) << 6) | (usize::from(second) << 7);
+        let pair = PAIRS[index];
+        HtVlcUvlcPair {
+            first: u16::from(
+                pair.first_base + ((bits >> pair.first_shift) as u8 & pair.first_mask),
+            ),
+            second: u16::from(
+                pair.second_base + ((bits >> pair.second_shift) as u8 & pair.second_mask),
+            ),
+            consumed_bits: pair.consumed_bits,
+        }
+    }
+}
+
 #[inline(always)]
 pub(super) fn decode_zero_context_event(
     mel: &mut FastMelReader<'_>,
@@ -1346,7 +1309,7 @@ pub(super) fn decode_zero_context_event(
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 pub(super) fn decode_uvlc_pair(
     reader: &mut FastVlcReader<'_>,
     mode: HtVlcContextProgressionMode,
@@ -1390,6 +1353,17 @@ pub(super) fn decode_full_octet(
     bottom_output: &mut [i32; 4],
     predictors: &mut [u32; 3],
 ) -> Result<(), HtLayoutError> {
+    // A pair of empty quads has only the VLC lengths left in its words.
+    // Neither consumes MagSgn bits. Preserve the two shared predictors
+    // and replace the one between the quads. Check the entire words above
+    // the lengths so malformed side flags still reach normal validation.
+    if (first_codeword.raw() | second_codeword.raw()) <= 7 {
+        *top_output = [0; 4];
+        *bottom_output = [0; 4];
+        predictors[1] = 0;
+        return Ok(());
+    }
+
     #[cfg(feature = "std")]
     if magnitude_sign.acceleration_enabled()
         && decode_full_octet_accelerated_into(
@@ -1820,13 +1794,12 @@ pub(super) fn decode_dense_quad(
     cleanup_shift: u32,
 ) -> [FastDecodedSample; 4] {
     debug_assert!(dense_quad_fits(codeword, u_value));
-    magnitude_sign.synchronize_prepared_acceleration();
     let flags = codeword.raw();
     let a = u_value - ((flags >> 12) & 1);
     let b = u_value - ((flags >> 13) & 1);
     let c = u_value - ((flags >> 14) & 1);
     let d = u_value - (flags >> 15);
-    let packed = magnitude_sign.take_word(u32::from(a + b + c + d));
+    let packed = magnitude_sign.take_dense_quad_word(u32::from(a + b + c + d));
 
     #[inline(always)]
     fn sample(packed: u64, flags: u16, length: u16, cleanup_shift: u32) -> FastDecodedSample {
@@ -2126,6 +2099,218 @@ pub(super) fn benchmark_mel_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_uvlc_lookup_matches_separate_prefixes_and_suffixes() {
+        let mut reader = FastVlcReader::new(&[0, 0]).unwrap();
+        for first in [false, true] {
+            for second in [false, true] {
+                let mode = HtVlcNonInitialUvlcMode::from_u_offsets(first, second);
+                for bits in 0..=u16::MAX {
+                    reader.reservoir = u64::from(bits);
+                    reader.available = 16;
+                    let expected = reader.decode_noninitial_uvlc_pair(mode).unwrap();
+                    assert_eq!(
+                        FastUvlcPair::decode(u32::from(bits), first, second),
+                        expected
+                    );
+                    assert_eq!(reader.available, 16 - u32::from(expected.consumed_bits));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn paired_vlc_window_preserves_the_physical_cursor_and_following_reads() {
+        let table = crate::ht_vlc_noninitial_lookup_table();
+        let mut loaded = [false; 5];
+        for i in 0..512_u32 {
+            let window = i.wrapping_mul(0x9e37_79b9).to_be_bytes();
+            let mut segment = [0xff, 0xf0, 0x7f, 0xa0, 0, 0, 0, 0, 0, 0, 0x40, 0];
+            segment[4..8].copy_from_slice(&window);
+            segment[8..10].copy_from_slice(&(i as u16).wrapping_mul(0x89ab).to_be_bytes());
+            segment[8] &= 0xfe; // Keep the preparatory refills free of stuffing.
+            let mut reader = FastVlcReader::new(&segment).unwrap();
+            reader.take(4).unwrap();
+            reader.refill().unwrap();
+            reader.refill().unwrap();
+            for available in 0..=13 {
+                let mut start = reader.clone();
+                start.take(reader.available - available).unwrap();
+                for context in 1..=7 {
+                    let first_context = HtVlcContext(context);
+                    let second_south = [1, 4, 5][i as usize % 3];
+                    let mut actual = start.clone();
+                    let Some(decoded) =
+                        actual.try_decode_noninitial_pair(first_context, second_south)
+                    else {
+                        assert_eq!(actual, start);
+                        assert!(window.iter().any(|&byte| byte == 0x7f || byte == 0xff));
+                        continue;
+                    };
+                    let mut expected = start.clone();
+                    let first = expected
+                        .decode_codeword(table, first_context, None)
+                        .unwrap();
+                    let second_context =
+                        HtVlcContext(second_south | first.next_noninitial_west_context());
+                    let second = expected
+                        .decode_codeword(table, second_context, None)
+                        .unwrap();
+                    let mode = HtVlcNonInitialUvlcMode::from_u_offsets(
+                        first.u_offset(),
+                        second.u_offset(),
+                    );
+                    let pair = expected.decode_noninitial_uvlc_pair(mode).unwrap();
+                    assert_eq!(decoded, (first, second, pair));
+                    assert_eq!(actual, expected);
+                    loaded[start.next - actual.next] = true;
+                    for count in [1, 7, 17, 32] {
+                        let result = actual.take(count);
+                        assert_eq!(result, expected.take(count));
+                        assert_eq!(actual, expected);
+                        if result.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(loaded, [true; 5]);
+    }
+
+    #[test]
+    fn paired_vlc_window_declines_initial_mel_stuffing_and_short_inputs_without_reading() {
+        let mut segment = [0; 6];
+        let check = |bytes: &[u8], initial: bool, first, second| {
+            let mut reader = FastVlcReader::new(bytes).unwrap();
+            if !initial {
+                reader.take(4).unwrap();
+            }
+            let start = reader.clone();
+            assert_eq!(
+                reader.try_decode_noninitial_pair(HtVlcContext(first), second),
+                None
+            );
+            assert_eq!(reader, start);
+        };
+        check(&segment, true, 1, 1);
+        check(&segment, false, 0, 1);
+        check(&segment, false, 1, 0);
+        for len in 2..6 {
+            check(&segment[..len], false, 1, 1);
+        }
+        for position in 0..4 {
+            for byte in [0x7f, 0xff] {
+                segment[position] = byte;
+                check(&segment, false, 1, 1);
+            }
+            segment[position] = 0;
+        }
+    }
+
+    #[test]
+    fn suppressed_pairs_leave_the_initial_nibble_and_stuffing_error_for_a_later_line() {
+        let mut prepared = PreparedHtCleanupBlock::new(HtCleanupPassSegmentViews {
+            magnitude_sign: &[],
+            mel_vlc: &[0xe8, 0, 0, 0, 0xff, 0xf0, 0],
+        })
+        .unwrap();
+        let mut progression = crate::HtVlcContextProgression::initial();
+        for _ in 0..2 {
+            let (first, second, pair) =
+                crate::decode_vlc_cleanup_pair(&mut prepared, &mut progression, [0; 3]).unwrap();
+            assert_eq!([first, second], [HtVlcQuadCodeword::ZERO; 2]);
+            assert_eq!(pair.consumed_bits, 0);
+            assert_eq!(prepared.vlc.consumed_bits(), 0);
+            assert!(prepared.vlc.initial_nibble);
+            progression = crate::HtVlcContextProgression::non_initial(HtVlcContext(0));
+        }
+        assert!(prepared.mel.pending_one_event);
+        assert_eq!(
+            crate::decode_vlc_cleanup_pair(&mut prepared, &mut progression, [0; 3]),
+            Err(HtLayoutError::StreamStuffedByteInvalid {
+                stream: HtCleanupStreamKind::Vlc,
+                byte: 0xff,
+                consumed_bits: 4,
+            })
+        );
+        assert!(!prepared.mel.pending_one_event);
+        assert_eq!(prepared.vlc.consumed_bits(), 4);
+        assert_eq!(prepared.vlc.take(3), Ok(7));
+    }
+
+    #[test]
+    fn empty_octets_match_prepared_reconstruction_and_still_reject_invalid_flags() {
+        let bytes = [0xc5, 0xff, 0x51, 0x45, 0xfe, 0x9e, 0xb2, 0xff, 0x03, 0xd4];
+        for backend in [
+            HtCleanupBackend::Reference,
+            HtCleanupBackend::Scalar,
+            HtCleanupBackend::Avx2,
+            HtCleanupBackend::Avx2Bmi2,
+            HtCleanupBackend::Neon,
+        ] {
+            let Ok(dispatch) = emuella_j2k_accel::ht_cleanup_dispatch_for_backend(backend) else {
+                continue;
+            };
+            let mut reader = FastMagSgnReader::new_with_coefficient_count_and_storage(
+                &bytes,
+                16,
+                PreparedMagSgnStorage::default(),
+                dispatch,
+            )
+            .unwrap();
+            // Put both readers partway through a byte after a stuffed bit.
+            reader
+                .decode_accelerated_codeword_octet(0x30, 0xf0, 3, 4, 2)
+                .unwrap()
+                .unwrap();
+            assert_eq!(reader.consumed_bits(), 23);
+            for (first, second) in [(0, 0), (0, 6), (5, 0), (3, 7), (0x100, 0), (0, 0x1000)] {
+                let first = HtVlcQuadCodeword::from_table_word(first);
+                let second = HtVlcQuadCodeword::from_table_word(second);
+                let mut actual = reader.clone();
+                let mut expected = reader.clone();
+                let mut output = ([1; 4], [2; 4], [3, 4, 5]);
+                let mut reference = output;
+                let result = decode_full_octet(
+                    &mut actual,
+                    first,
+                    second,
+                    1,
+                    1,
+                    2,
+                    &mut output.0,
+                    &mut output.1,
+                    &mut output.2,
+                );
+                let regular = decode_full_octet_accelerated_into(
+                    &mut expected,
+                    first,
+                    second,
+                    1,
+                    1,
+                    2,
+                    &mut reference.0,
+                    &mut reference.1,
+                    &mut reference.2,
+                );
+                assert_eq!(result.map(|()| true), regular);
+                assert_eq!(output, reference);
+                if first.raw() < 8 && second.raw() < 8 {
+                    assert_eq!(output, ([0; 4], [0; 4], [3, 0, 5]));
+                } else {
+                    assert!(matches!(
+                        regular,
+                        Err(HtLayoutError::InvalidVlcCleanupOutput { .. })
+                    ));
+                }
+                assert_eq!(actual.consumed_bits(), 23);
+                assert_eq!(actual.take(19), expected.take(19));
+                assert_eq!(actual.consumed_bits(), expected.consumed_bits());
+            }
+        }
+    }
 
     #[test]
     fn magsgn_word_refill_matches_byte_refill_at_each_boundary() {

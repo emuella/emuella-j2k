@@ -2559,6 +2559,32 @@ mod tests {
             differential(0x6a09_e667_f3bc_c908, 400);
         }
 
+        #[test]
+        fn wide_magsgn_between_narrow_octets_stays_native() {
+            let mut scratch = HtSetScratch::new();
+            for skipped in [15, 16] {
+                // The sparse left neighbour gives the next quad a slot
+                // without exponent reduction, reading 17 then 18 bits.
+                let mut samples = [3; 24];
+                samples[4] = 0;
+                samples[5] = 0;
+                samples[16] = 0;
+                samples[6] = 1 - (1 << (skipped + 1));
+                let encoded = encode_ht_cleanup_block(&samples, 12, 2, 12, skipped + 1)
+                    .unwrap()
+                    .unwrap();
+                let request = cleanup_request(&encoded.segment, 12, 2, skipped);
+                assert_eq!(
+                    trace_ht_cleanup(12, 2, request.cleanup, skipped, &mut scratch, |_| {})
+                        .unwrap(),
+                    HtCleanupTraceEnd::WideMagnitudeSign,
+                    "S_blk {skipped}",
+                );
+                let tally = assert_identical(&request, &mut scratch);
+                assert_eq!(tally.native, tally.decodes);
+            }
+        }
+
         /// The full-octet kernels wrap a magnitude that overflows `i32`; the
         /// set is refused as the project-authored pass refuses it.
         #[test]
