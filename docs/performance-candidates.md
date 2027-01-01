@@ -7,7 +7,7 @@ and engineering disposition are separate. Retention is not qualification, an
 implementation request or a commitment to maintain a branch, rebase, build or
 periodically retest a candidate.
 
-The patches are complete text-only changes from reachable merged bases, including
+The recovery records are complete text-only changes from reachable merged bases, including
 the original authored tests, configuration and documentation where changed.
 They contain no binaries, protected inputs, generated stream payloads, raw
 measurement transcripts or copied standards expression. Historical documentation
@@ -455,3 +455,70 @@ wavelet calls. Nesting them would need a new scheduling and storage design.
 There was no combined experiment, confirmation or memory qualification for
 the component alternative. Any future use needs fresh review and measurement
 against a contemporary base.
+
+## Whole-image HT decode trials
+
+Each patch starts at production commit
+`148cabe556178103c32533e686c18dbaefd34a4b`, tree
+`f402e282a997a3a24385b67e0767b9d2e2f16493`. Use the isolated
+index procedure above. For entropy, also apply the line delta at the
+start of the patch to the existing reader module. This step keeps the
+[isolated module](../THIRD_PARTY.md) in its original location. Read each
+blob with `git cat-file blob`, write the joined bytes using `git hash-object
+-w --stdin` and set the original path with `git update-index --cacheinfo`.
+Both reconstructions matched their full recorded trees.
+These are alternatives to changes in the same HT cleanup loops.
+Do not stack them on a newer implementation. Reuse needs fresh review
+and measurement.
+
+| Trial | Local commit | Tree | Patch and SHA-256 |
+| --- | --- | --- | --- |
+| entropy | `8e91ef1436bb41ac48b39deb2b30805eebe2459a` | `f5e4f5a9d81fd5a19fe0832dc0823424a71d7b71` | [ht-entropy.patch.txt](performance-candidates/ht-entropy.patch.txt) `fe74353ff00146219b897c02808de4a5516f81bcb3522a71d22c8273c5f37ff8` |
+| wide | `2d1ebe3e6f0da7b7223a5dae859ab7e1864d9b3a` | `55d94ed1d1af0400b65eddc9ceea0bc18c3e8998` | [ht-wide.patch.txt](performance-candidates/ht-wide.patch.txt) `dc06775dda7a8577f33dff3fffd90dd9b8eccec96bc8fe82686281be5759d5b0` |
+
+**entropy** read pairs of non-initial VLC codewords and UVLC values
+from a clean four-byte window with a 256-entry prefix table. It routed
+all other pairs through a separate general reader. Its 39 HT tests
+included all UVLC windows and flag combinations, byte retirement and
+initial and stuffed inputs. H improved, but V took 6.90% longer against
+a 3% limit. L and I also slowed. Reusing this path requires checking
+MEL handling, physical consumption and the cost of the fallback.
+
+**wide** sent complete high-depth blocks through the full-octet
+loop and used ordered checked quads only above the safe bound. Its 37 HT
+tests included interleaved wide reads, partial output and overflow
+progress. H took 2.58% less time, short of the required 3%. Selecting a
+reader at each octet adds branching, with possible replay when leaving
+a prepared backend. Keep the 17- and 18-bit and failure cases in any
+future design.
+
+The screen used independently generated images at seed 59 on Linux,
+a Ryzen 9 9950X3D and Rust 1.99.0 with thin LTO, one codegen unit and
+automatic backend selection. The [probe](https://github.com/emuella/emuella-benchmark/blob/983c9876872d53606fb03f3da6a9039729022c02/docs/wavelet-probe.md)
+timed three alternating pairs of fresh processes per case. The table
+shows mean decode time in milliseconds. The final number in each case
+is the thread count. H and T used 4096² reversible 12-bit grey in one
+or sixteen tiles. V and L used 4096² irreversible eight-bit grey with
+expounded and derived quantisation respectively. I used 2048² irreversible
+RGB. All trial outputs matched the control and met the screen resource
+limits. These estimates have no confidence intervals. No parked version
+underwent standalone confirmation or full qualification.
+
+| Trial | Case | Control ms | Trial ms | Change |
+| --- | --- | ---: | ---: | ---: |
+| entropy | H.whole.1 | 97.336 | 78.398 | -19.46% |
+| entropy | V.whole.1 | 52.723 | 56.362 | +6.90% |
+| entropy | T.whole.1 | 97.555 | 78.503 | -19.53% |
+| entropy | H.whole.8 | 25.519 | 20.547 | -19.48% |
+| entropy | V.whole.8 | 25.047 | 23.674 | -5.48% |
+| entropy | H.reduced.1 | 8.437 | 6.668 | -20.96% |
+| entropy | V.centre.1 | 5.147 | 5.277 | +2.52% |
+| entropy | L.whole.1 | 52.668 | 56.057 | +6.43% |
+| entropy | I.whole.1 | 38.241 | 40.687 | +6.40% |
+| wide | H.whole.1 | 96.924 | 94.421 | -2.58% |
+| wide | V.whole.1 | 52.233 | 52.800 | +1.09% |
+| wide | T.whole.1 | 97.259 | 94.073 | -3.27% |
+| wide | H.whole.8 | 25.272 | 23.787 | -5.88% |
+| wide | H.centre.1 | 6.545 | 6.308 | -3.63% |
+| wide | H.reduced.1 | 8.145 | 8.011 | -1.64% |
+| wide | L.whole.1 | 53.265 | 52.742 | -0.98% |
