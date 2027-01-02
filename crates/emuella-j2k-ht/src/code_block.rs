@@ -30,6 +30,9 @@ use crate::{
     HtVlcContext, HtVlcLookupTable, ht_vlc_initial_lookup_table, ht_vlc_noninitial_lookup_table,
 };
 
+#[cfg(feature = "std")]
+mod direct;
+
 /// The largest magnitude bit-plane count, including any region-of-interest
 /// shift, that [`decode_ht_set`] accepts: the classic coefficient
 /// store's bound, so that every doubled half-step value fits `i32`.
@@ -361,10 +364,9 @@ fn decode_ht_set_with(
         scratch.native.reserve_prefix(prefix_len)?;
     }
     // A cleanup pass alone that the native kernel decodes needs no sample
-    // state: its coefficients become the doubled form in place. Where the
-    // kernel's result is not accepted, it would not be accepted below either,
-    // and where a sample exceeds `i32`, the general flow refuses the set, so
-    // the project-authored pass decodes it.
+    // state. It can write the final coefficients directly or convert the
+    // native coefficients in place. On any decline, decode again with
+    // the project-authored pass so it determines the output and refusal.
     #[cfg(feature = "std")]
     let decoder = match decoder {
         CleanupDecoder::Native(dispatch) if passes == 1 => {
@@ -1452,7 +1454,8 @@ fn decode_magref(bytes: &[u8], state: &mut SampleState<'_>) {
 ///   decoder refuses it: the kernel refuses such a magnitude on its per-quad
 ///   path, its checked full-octet path refuses a quad whose bits could carry
 ///   one, and the one magnitude that path can still wrap, which a
-///   coefficient of `1 << (29 - S_blk)` shows, is refused here.
+///   coefficient of `1 << (29 - S_blk)` shows, is refused here. The direct
+///   cleanup-only path checks the peak before scaling instead.
 ///
 /// Every other difference is a refusal or `None` from the kernel, such as
 /// significance in a padding sample, a MEL byte after `0xFF` above `0x8F` or
@@ -1478,7 +1481,8 @@ mod native {
     /// [`NativeCleanupScratch::retained_heap_bytes`].
     #[derive(Debug, Default)]
     pub(super) struct NativeCleanupScratch {
-        /// The MagSgn prefix with one `0xFF` byte appended.
+        /// The MagSgn prefix and one `0xFF` byte of fill, packed without
+        /// stuffing bits when reconstructing cleanup-only rows directly.
         magnitude_sign: Vec<u8>,
     }
 
@@ -1532,14 +1536,26 @@ mod native {
         form: HtSetForm,
     ) -> Result<Option<u32>, HtSetDecodeError> {
         let samples = usize::from(request.width) * usize::from(request.height);
-        let converted = decode(request, prefix_len, dispatch, output, scratch)?.and_then(|()| {
-            let output = &mut output[..samples];
-            if form.peak {
-                convert::<true>(request, output, form.halved)
-            } else {
-                convert::<false>(request, output, form.halved)
-            }
-        });
+        let converted = if dispatch.is_none()
+            && let Some(method) = super::direct::Method::select(request)
+        {
+            method.reconstruct(
+                request,
+                prefix_len,
+                &mut output[..samples],
+                &mut scratch.magnitude_sign,
+                form,
+            )
+        } else {
+            decode(request, prefix_len, dispatch, output, scratch)?.and_then(|()| {
+                let output = &mut output[..samples];
+                if form.peak {
+                    convert::<true>(request, output, form.halved)
+                } else {
+                    convert::<false>(request, output, form.halved)
+                }
+            })
+        };
         if converted.is_none() {
             output.fill(0);
         }
@@ -2560,6 +2576,215 @@ mod tests {
         }
 
         #[test]
+        fn direct_rows_match_the_general_pass_in_each_coefficient_form() {
+            let mut rng = Rng(0x4f81_eb4d_f2a0_7a39);
+            let mut scratch = HtSetScratch::new();
+            let mut exhausted_fill = false;
+            for planes in 1..=15 {
+                for (width, height, density) in [(4, 2, 256), (64, 16, 8), (64, 64, 256)] {
+                    let count = usize::from(width) * usize::from(height);
+                    let mut mu: Vec<_> = coefficients(&mut rng, count, planes, density)
+                        .into_iter()
+                        .map(|value| value as i32)
+                        .collect();
+                    mu[count - 1] = 1 - (1 << planes);
+                    let cleanup = encode_ht_cleanup_block(
+                        &mu,
+                        width,
+                        height,
+                        usize::from(width),
+                        planes.max(2),
+                    )
+                    .unwrap()
+                    .unwrap()
+                    .segment;
+                    let prefix = cleanup_prefix_len(&cleanup).unwrap();
+                    let mut request = cleanup_request(&cleanup, width, height, planes - 1);
+                    assert!(direct::eligible(&request));
+                    // An encoder may omit the final 0xff. Count the bits
+                    // independently to identify the exact end of that fill,
+                    // where only the general pass may accept the result.
+                    let mut read = 0;
+                    let end = trace_ht_cleanup(
+                        width,
+                        height,
+                        &cleanup,
+                        planes - 1,
+                        &mut scratch,
+                        |sample| read += usize::from(sample.magnitude_sign_bits),
+                    )
+                    .unwrap();
+                    assert_eq!(end, HtCleanupTraceEnd::Complete);
+                    let limit = 8 * (prefix + 1)
+                        - cleanup[..prefix]
+                            .iter()
+                            .filter(|&&byte| byte == 0xff)
+                            .count();
+                    assert!(read <= limit);
+                    exhausted_fill |= read == limit;
+                    let mut packed = Vec::with_capacity(prefix + 1);
+                    for magnitude_bitplanes in [planes, 30] {
+                        request.magnitude_bitplanes = magnitude_bitplanes;
+                        for halved in [true, false] {
+                            let mut expected = vec![0; count];
+                            let (_, peak) = decode_ht_set_with(
+                                &request,
+                                &mut expected,
+                                &mut scratch,
+                                CleanupDecoder::ProjectAuthored,
+                                HtSetForm { halved, peak: true },
+                            )
+                            .unwrap();
+                            for want_peak in [true, false] {
+                                let mut actual = vec![i32::MIN; count];
+                                packed.clear();
+                                let form = HtSetForm {
+                                    halved,
+                                    peak: want_peak,
+                                };
+                                let result = direct::decode(
+                                    &request,
+                                    prefix,
+                                    &mut actual,
+                                    &mut packed,
+                                    form,
+                                );
+                                assert_eq!(
+                                    result,
+                                    (read < limit).then_some(if want_peak { peak } else { 0 }),
+                                    "{width}x{height}, planes {planes}, density {density}"
+                                );
+                                if read == limit {
+                                    let (route, _) = decode_ht_set_with(
+                                        &request,
+                                        &mut actual,
+                                        &mut scratch,
+                                        CleanupDecoder::Native(None),
+                                        form,
+                                    )
+                                    .unwrap();
+                                    assert_eq!(route, CleanupRoute::ProjectAuthored);
+                                }
+                                assert_eq!(actual, expected);
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(exhausted_fill);
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[test]
+        fn vector_rows_match_the_general_pass_at_every_depth() {
+            if emuella_j2k_accel::ht_rows::Kernel::automatic().is_none() {
+                return;
+            }
+            let mut rng = Rng(0x36e7_9ab8_819b_43ce);
+            let mut scratch = HtSetScratch::new();
+            for planes in 1..=30 {
+                for (height, density) in [(2, 256), (10, 16), (32, 256)] {
+                    let count = 64 * usize::from(height);
+                    let mut mu: Vec<_> = coefficients(&mut rng, count, planes, density)
+                        .into_iter()
+                        .map(|v| v as i32)
+                        .collect();
+                    mu[95] = 1 - (1 << planes);
+                    mu[96] = (1 << planes) - 1;
+                    let mut cleanup = encode_ht_cleanup_block(&mu, 64, height, 64, planes.max(2))
+                        .unwrap()
+                        .unwrap()
+                        .segment;
+                    let prefix = cleanup_prefix_len(&cleanup).unwrap();
+                    // Materialise any implicit fill and leave seven more
+                    // data bits after stuffing so the read stays native.
+                    cleanup.splice(prefix..prefix, [0xff, 0x7f]);
+                    let mut request = cleanup_request(&cleanup, 64, height, planes - 1);
+                    assert!(matches!(
+                        direct::Method::select(&request),
+                        Some(direct::Method::Vector(_))
+                    ));
+                    scratch.reserve_samples(count).unwrap();
+                    scratch.native.reserve_prefix(prefix + 2).unwrap();
+                    let retained = scratch.retained_heap_bytes();
+                    for magnitude_bitplanes in [planes, 30] {
+                        request.magnitude_bitplanes = magnitude_bitplanes;
+                        for halved in [false, true] {
+                            let mut expected = vec![0; count];
+                            let (_, peak) = decode_ht_set_with(
+                                &request,
+                                &mut expected,
+                                &mut scratch,
+                                CleanupDecoder::ProjectAuthored,
+                                HtSetForm { halved, peak: true },
+                            )
+                            .unwrap();
+                            for want_peak in [false, true] {
+                                let mut actual = vec![i32::MIN; count + 1];
+                                let result = decode_ht_set_with(
+                                    &request,
+                                    &mut actual,
+                                    &mut scratch,
+                                    CleanupDecoder::for_build(),
+                                    HtSetForm {
+                                        halved,
+                                        peak: want_peak,
+                                    },
+                                );
+                                assert_eq!(
+                                    result,
+                                    Ok((CleanupRoute::Native, if want_peak { peak } else { 0 })),
+                                    "planes {planes}, height {height}, density {density}"
+                                );
+                                assert_eq!(actual[..count], expected);
+                                assert_eq!(actual[count], i32::MIN);
+                                assert_eq!(scratch.retained_heap_bytes(), retained);
+                            }
+                        }
+                    }
+                    let mut broken = cleanup.clone();
+                    broken[prefix + 1] |= 0x80;
+                    let invalid = cleanup_request(&broken, 64, height, planes - 1);
+                    assert_identical(&invalid, &mut scratch);
+                    let changed = damage(&mut rng, &cleanup);
+                    assert_identical(
+                        &cleanup_request(&changed, 64, height, planes - 1),
+                        &mut scratch,
+                    );
+                }
+            }
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[test]
+        fn vector_rows_leave_other_shapes_to_existing_readers() {
+            for (width, height) in [
+                (1, 1),
+                (4, 2),
+                (32, 64),
+                (63, 2),
+                (64, 3),
+                (65, 4),
+                (128, 32),
+            ] {
+                for skipped in [0, 14, 15, 29] {
+                    let request = cleanup_request(&[], width, height, skipped);
+                    assert_eq!(
+                        matches!(
+                            direct::Method::select(&request),
+                            Some(direct::Method::Scalar)
+                        ),
+                        direct::eligible(&request)
+                    );
+                    assert!(!matches!(
+                        direct::Method::select(&request),
+                        Some(direct::Method::Vector(_))
+                    ));
+                }
+            }
+        }
+
+        #[test]
         fn wide_magsgn_between_narrow_octets_stays_native() {
             let mut scratch = HtSetScratch::new();
             for skipped in [15, 16] {
@@ -2816,6 +3041,8 @@ mod tests {
         #[test]
         #[ignore = "run with a chosen HT backend by the test above"]
         fn differential_under_the_process_backend() {
+            #[cfg(target_arch = "x86_64")]
+            assert!(emuella_j2k_accel::ht_rows::Kernel::automatic().is_none());
             assert!(matches!(
                 CleanupDecoder::for_build(),
                 CleanupDecoder::Native(None)

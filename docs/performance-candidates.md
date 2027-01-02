@@ -522,3 +522,189 @@ underwent standalone confirmation or full qualification.
 | wide | H.centre.1 | 6.545 | 6.308 | -3.63% |
 | wide | H.reduced.1 | 8.145 | 8.011 | -1.64% |
 | wide | L.whole.1 | 53.265 | 52.742 | -0.98% |
+
+## Whole-plane HT synthesis trial
+
+The first AVX-512F design combined horizontal synthesis with row
+placement for both bounded 5/3 and single-precision 9/7. It then walked
+16 columns at a time in bands of 64 rows. It kept intermediate rows
+in place and used the existing scratch line. The narrow strided walk
+may have limited cache reuse. We did not measure cache misses.
+
+Recover [the patch](performance-candidates/ht-bands.patch.txt) from
+`db60c8a81ed923b6cc19a40123881355235127aa`, tree
+`17603f3d19a21811fa57b8e2459bd1760289da0d`,
+with the [isolated index procedure](#exact-source-and-recovery).
+Its SHA-256 is
+`4581d3e4ac9bb438d7aa2f0609c9e108ca7902daa6b1bd41eca9732011ee85a7`.
+The local experiment was `aace03b3128bacad55ed91d56ef9c5f4218d4104`.
+Recovery reproduced tree `fd86c2b95d176e289cb85eb832ecc41f36680c32`.
+Treat this as an alternative to the contiguous 9/7 implementation.
+Reusing it needs fresh review of the unsafe vector loads and stores,
+geometry, timer boundaries, precision and hardware selection.
+
+Twenty-five portable tests, 27 SIMD tests and five optimised differential
+tests passed. The trial passed the byte and resource checks in the screen.
+These are means of three alternating fresh-process pairs at seed 67
+on a Ryzen 9 9950X3D with Rust 1.99.0 and the
+[whole-image probe](https://github.com/emuella/emuella-benchmark/blob/983c9876872d53606fb03f3da6a9039729022c02/docs/wavelet-probe.md).
+The increase on H exceeded 3% and V missed its required 3% saving.
+Retire this design. There are no confidence bounds or independent
+performance confirmation for this version.
+
+| Case | Control ms | Trial ms | Change |
+| --- | ---: | ---: | ---: |
+| H.whole.1 | 74.674 | 82.930 | +11.06% |
+| V.whole.1 | 39.911 | 40.047 | +0.34% |
+| H.whole.8 | 21.856 | 20.382 | -6.74% |
+| V.whole.8 | 23.739 | 23.938 | +0.84% |
+| D.whole.1 | 41.454 | 41.215 | -0.58% |
+| L.whole.1 | 39.669 | 39.440 | -0.58% |
+| I.whole.1 | 29.586 | 29.298 | -0.97% |
+| V.reduced.1 | 4.636 | 4.594 | -0.92% |
+| V.centre.1 | 4.780 | 4.770 | -0.20% |
+| T.whole.1 | 74.001 | 79.595 | +7.56% |
+
+## Scalar HT reconstruction with row synthesis
+
+The research bundle combined three changes to general decoding.
+
+- A scalar cleanup-only path separated VLC and MagSgn reconstruction,
+  using an 80 KiB static table for complete blocks up to 64 columns
+  and 14 skipped bitplanes. It wrote the final coefficients into the
+  existing block workspace and accumulated the peak during the same pass.
+- Serial single-precision inverse 9/7 placed horizontal output directly
+  into row order and lifted contiguous rows with AVX-512F on eligible
+  hosts and planes. It retained four unfinished rows in place.
+- Shared synthesis used a finite reduction on each line and transferred
+  16 × 32 tiles through the acceleration crate's checked transposes
+  where the existing scratch was large enough.
+
+All three together were rejected against production
+`db60c8a81ed923b6cc19a40123881355235127aa`. The fresh screen for promotion used
+[the probe](https://github.com/emuella/emuella-benchmark/blob/983c9876872d53606fb03f3da6a9039729022c02/docs/wavelet-probe.md)
+at seed 347 on a Ryzen 9 9950X3D, Linux, Rust 1.99.0. The 99% time
+intervals apply separately to the change of each mean. Times are ms.
+
+| Case | Pairs | Production | Trial | Change | 99% interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| H.whole.1 | 100 | 74.232 | 57.268 | -22.85% | -23.39% to -22.31% |
+| V.whole.1 | 100 | 38.743 | 21.238 | -45.18% | -45.51% to -44.85% |
+| H.whole.8 | 200 | 21.351 | 18.270 | -14.43% | -16.68% to -12.12% |
+| V.whole.8 | 200 | 23.595 | 16.167 | -31.48% | -33.54% to -29.36% |
+| D.encode.1 | 48 | 51.456 | 52.791 | +2.59% | -2.61% to +7.83% |
+
+All 26 decode cases passed. D.encode.1 is classic irreversible encoding
+on one thread. Its upper bound exceeded the +5% regression limit.
+Its first trial observation took 92.317 ms and is included. The
+interval leaves the magnitude and direction of the change uncertain.
+The trial stopped at 8,980 timed operations. D.encode.8, A.encode.1
+and A.encode.8 received preflight checks only. There was no external
+comparison or deployment of this bundle.
+
+The trial passed byte checks and resource limits, portable and SIMD
+arithmetic comparisons, independent cleanup comparisons under forced
+backends, threaded and serial output checks, failure ordering, a 16-bit
+lossless round trip and three wider output comparisons. Reuse requires
+fresh source review, production binding and independent qualification.
+These measured versions share files with later designs. Never stack
+their patches or treat the rejection as a qualified speedup.
+
+The individual and combined source identities below allow recovery of
+the trial and of the three omissions tested during development.
+
+| Code included | Local revision | Tree |
+| --- | --- | --- |
+| fuse | `3cab40f75a062d33cac1a2441f55de2e88fb9c5b` | `701c51b186b208fc792bfbb3486f10d57409f9f9` |
+| rows | `9703d20f1374d6564585772f0d56cd37977271b8` | `b5b4119d597534d8e7d0504493f206b7bc625fef` |
+| threads | `b101ab26b1e72794806da5e3a543793ae592c0fb` | `210ce529596f51b75eef15a9551c94c24dc50140` |
+| rows, threads | `9bb317eabcdc4700d87c3c1ac4a27a488aead839` | `d89fb155e8b2eac3d6622e2278722559b5977171` |
+| fuse, threads | `9139637e5c4e6e0181012ddd3914537e95dea0f8` | `fc883973c4b8e58aa7e87b8cf7f46c49e07d9928` |
+| fuse, rows | `8e01bde21cbe0859ab58fdd21e075c17f8494538` | `c16a572e89eb8d3cb73245a3c23548d742bd7a54` |
+| fuse, rows, threads | `81faebefff1d2302c23ee726c410ce469508ef95` | `de7bc34a8d951ddd5b897f620db6b2c7ec4ecd35` |
+
+Start with the production base above in an isolated index, then use
+`git restore --staged --source=<integrating-commit> -- crates`
+where the integrating commit is the one introducing this record.
+Check that the result is the vector tree `5cce17d84b59b0b48726f999441a9be2de74a714`.
+Apply [the reverse delta](performance-candidates/ht-scalar.patch.txt)
+with `git apply --cached`. Its SHA-256 is
+`b22c8cdadf4e69d7fdce6a85706fa0035966c748ab9f955f5726f877ca0e550e`.
+
+Require `git write-tree` to match the complete scalar tree in the table.
+To reproduce an individual variant, reload the production base and
+restore just the following directories from that scalar tree with
+`git restore --staged --source=<scalar-tree> -- <paths>`.
+Take the union for combinations. All measured trees matched.
+
+| Component | Paths below `crates/` |
+| --- | --- |
+| fuse | `emuella-j2k-ht` |
+| rows | `emuella-j2k-accel`, `emuella-j2k-transform` |
+| threads | `emuella-j2k-codestream` |
+
+## Parallel HT magnitude reconstruction
+
+The next research revision was `9a0ce2b9b5176cadd0ef56c9e73af39f53d2b074`,
+tree `5cce17d84b59b0b48726f999441a9be2de74a714`.
+The integrating commit contains this source plus documentation.
+
+This version keeps row synthesis and threaded transfers. For eligible
+cleanup-only sets with 64 columns and even height it builds one
+descriptor per quad and obtains bit offsets from a parallel prefix
+sum. It uses masked loads for short tails, scales 16 samples together
+and checks predictor and peak bounds. It needs automatic dispatch
+and x86-64 with AVX-512F, BW, CD, VPOPCNTDQ and VBMI2. It leaves
+other shapes, overrides and machines to checked fallback paths.
+The two HT designs share the reader and scalar fallback.
+
+Direct tests covered fields of 1 to 31 bits at all eight alignments,
+fill exhaustion, invalid descriptors, predictors and overflow.
+The HT comparison checked all 30 supported depths, both coefficient
+forms and peak handling. Hardware tests observed the vector kernel.
+Forced choices bypassed it and an emulated Nehalem used the fallback.
+The wider checks also passed on this version.
+
+The development screen at seed 83 saved 14.677 ms on H against the
+earlier scalar experiment (three alternating pairs). The new full
+combination and each omission were then compared with production,
+also at three pairs per case. These figures are descriptive.
+Normalise each mean to its own control before comparing the full
+form to an omission. The HT contribution on H was 42.08%, the
+synthesis contribution on V was 35.88% and the threaded contribution
+on eight-thread V was 37.20%. No omission was independently qualified.
+
+| Omitted component | Local revision | Tree |
+| --- | --- | --- |
+| HT | `9bb317eabcdc4700d87c3c1ac4a27a488aead839` | `d89fb155e8b2eac3d6622e2278722559b5977171` |
+| Synthesis | `0fd6857b5d2e04e7be4dd616073c33cb3e989ae4` | `f62ff1c3e1d9a51d4f6344314281c3e2c0e6a07e` |
+| Threaded transfers | `5933219106410b6d84fe2f3830774f46fd11aa36` | `750df31270422872ee2af9075ac2ec9879934dfe` |
+
+For the HT omission use the rows and threads tree above. For each
+other omission start from the complete vector tree and reverse the
+corresponding standalone component's changes relative to production
+with `git diff <production-base> <component-tree> -- crates | git apply --cached -R`
+in the isolated index. Each recovered tree matched.
+
+The frozen comparison used the same host, compiler and probe as
+the scalar trial, with fresh inputs at seed 433. The cases are from
+one exposed synthetic family. Times are arithmetic means in ms.
+The 99% intervals apply to each case separately.
+
+| Case | Pairs | Production | Vector | Change | 99% interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| H.whole.1 | 100 | 74.498 | 42.602 | -42.82% | -43.15% to -42.47% |
+| V.whole.1 | 100 | 38.785 | 18.913 | -51.24% | -51.42% to -51.05% |
+| H.whole.8 | 200 | 21.204 | 16.052 | -24.30% | -26.23% to -22.31% |
+| V.whole.8 | 200 | 23.732 | 16.162 | -31.90% | -33.91% to -29.83% |
+| A.centre.8 | 200 | 11.882 | 11.963 | +0.68% | -0.59% to +1.98% |
+| D.encode.1 | 100 | 51.535 | 51.670 | +0.26% | +0.07% to +0.46% |
+
+The complete form passed both single-thread thresholds and all
+35 controls over 11,000 timed calls. Fourteen control means rose.
+The largest mean increase was 0.85% on A.whole.1. The largest
+upper bound was +1.98% on A.centre.8, within the +5% margin.
+Resource checks passed and positioned read counts and volumes
+matched. These results compare the full change with the production
+base. They do not establish speed on another machine or parity with
+another codec.

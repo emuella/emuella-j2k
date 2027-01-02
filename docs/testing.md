@@ -196,8 +196,10 @@ implementation.
 | Even low-first inverse 5/3 on one line | `inverse_reversible_5_3_even_first_low_neon`, four lanes | AVX2, eight lanes |
 | Split even and odd low-first inverse 5/3, vertical even synthesis into u8 or row-major i32 | Portable | Separate AVX2 kernels |
 | Transpose i32 or f32 stripes | `transpose_32bit_neon`, 4 × 4 | AVX2, 8 × 8 |
+| Serial low-first inverse 9/7 on complete f32 row pairs | Portable | AVX-512F, 16 lanes |
 | Transpose and pack i32 to unsigned u8 | Portable | AVX2 with an 8 × 8 helper |
-| HT reconstruction | `reconstruct_neon` via its checked dispatch | AVX2 for both x86-64 choices |
+| HT reconstruction through the octet dispatch | `reconstruct_neon` via its checked dispatch | AVX2 for both x86-64 choices |
+| Cleanup-only HT reconstruction on full 64-column row pairs | Portable | Automatic selection with AVX-512F, BW, CD, VPOPCNTDQ and VBMI2, 16 samples |
 | Prepared HT octets | Scalar extraction and NEON reconstruction for both densities | Ordinary AVX2 uses scalar extraction. Dense AVX2 uses the octet gather. AVX2 with BMI2 uses PEXT for both densities. |
 | Prepared HT codeword octets | Unpack the words and use the same NEON path | Ordinary octets use the corresponding unpacked path. Both dense choices use the codeword gather. |
 
@@ -209,6 +211,24 @@ They do not claim direct coverage of the additional x86-only synthesis and
 packing kernels. Test-only observations come from the vector loops, HT
 kernels and returns from the two gather calls. The tests require the expected
 observations per call, including no vector work on rejected input.
+
+The [cleanup row tests](../crates/emuella-j2k-accel/src/ht_rows/tests.rs)
+compare individual bit reads with the kernel at field widths 1 to 31
+and all eight starting alignments. They check predictor updates, the
+last fill bit, invalid descriptors and overflow. The HT block tests
+compare both coefficient forms and the peak with the general pass
+at every supported depth. On a host with the required extensions run
+`cargo test --locked --release -p emuella-j2k-accel --all-features ht_rows -- --nocapture`
+with `EMUELLA_J2K_HT_BACKEND=auto` and check for `selected true`.
+An explicit choice of backend bypasses this kernel. The cleanup
+dispatch and row selection share the process's first override value.
+
+The separate [inverse synthesis tests](../crates/emuella-j2k-transform/tests/line_synthesis.rs)
+compare the serial plane with individual lines, including output bits,
+the first non-finite result, boundary dimensions and padded strides.
+Run `cargo test --locked --release -p emuella-j2k-transform --features simd --test line_synthesis`
+on a host with AVX-512F for the accelerated cases. Other hosts exercise
+the portable path. The x86-64 platform gate still requires AVX2 and BMI2.
 
 The HT tests use `ht_cleanup_dispatch_for_backend` and compare coefficients,
 predictors, consumed bits and typed errors for ordinary, dense and packed

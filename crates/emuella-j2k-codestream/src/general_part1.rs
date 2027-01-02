@@ -6202,7 +6202,13 @@ fn reconstruct_reversible(
                 };
                 let synthesised = if split == Split::Joint {
                     threads
-                        .synthesise_level(plane, level, synthesise_line, None)
+                        .synthesise_level_with(
+                            plane,
+                            level,
+                            synthesise_line,
+                            |_| true,
+                            Some(emuella_j2k_accel::transpose_i32_stripe),
+                        )
                         .unwrap_or_else(|| {
                             let scratch = &mut storage.transform_scratch;
                             scratch.clear();
@@ -6520,7 +6526,13 @@ fn reconstruct_irreversible<T: IrreversibleSample>(
                 let scratch = T::line_scratch(storage).unwrap_or(&mut scratch);
                 let synthesised = if split == Split::Joint {
                     threads
-                        .synthesise_level(plane, level, T::synthesise_line, Some(T::is_finite))
+                        .synthesise_level_with(
+                            plane,
+                            level,
+                            T::synthesise_line,
+                            T::all_finite,
+                            T::TRANSPOSE,
+                        )
                         .unwrap_or_else(|| {
                             scratch.clear();
                             resize_transform_scratch(scratch, config.scratch_len())?;
@@ -7023,6 +7035,7 @@ fn copy_band<T: Copy>(
 trait IrreversibleSample: Pooled + Send + Sync + Real + Into<f64> + core::ops::MulAssign {
     const ZERO: Self;
     const HALF: Self;
+    const TRANSPOSE: Option<threads::Transpose<Self>> = None;
 
     /// The magnitude of a value, as `f64`.
     fn magnitude(self) -> f64;
@@ -7069,6 +7082,13 @@ trait IrreversibleSample: Pooled + Send + Sync + Real + Into<f64> + core::ops::M
     /// sample before and after it.
     fn is_finite(sample: &Self) -> bool;
 
+    /// Keep the predicate concrete and reduce without an early exit so
+    /// the compiler can test several independent samples at once.
+    fn all_finite(line: &[Self]) -> bool {
+        line.iter()
+            .fold(true, |valid, sample| valid & Self::is_finite(sample))
+    }
+
     /// The inverse irreversible component transform (G.3).
     fn inverse_component_transform(
         y: &mut [Self],
@@ -7080,6 +7100,8 @@ trait IrreversibleSample: Pooled + Send + Sync + Real + Into<f64> + core::ops::M
 impl IrreversibleSample for f32 {
     const ZERO: Self = 0.0;
     const HALF: Self = 0.5;
+    const TRANSPOSE: Option<threads::Transpose<Self>> =
+        Some(emuella_j2k_accel::transpose_f32_stripe);
 
     fn magnitude(self) -> f64 {
         f64::from(self).magnitude()

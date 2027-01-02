@@ -9,6 +9,9 @@ use std::sync::OnceLock;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 mod openjph_ht_cleanup;
 
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+pub mod synthesis;
+
 // Keep evidence inside the selected implementation. Unit tests check individual
 // calls, while the instrumented decoder reports the first hit per process.
 #[cfg(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -2618,12 +2621,36 @@ fn codeword_octet_metadata(
     (lengths, significance, embedded)
 }
 
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+pub mod ht_rows;
+
+#[cfg(feature = "std")]
+struct CleanupSelection {
+    dispatch: Result<HtCleanupDispatch, HtCleanupBackendError>,
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    automatic: bool,
+}
+
+// The cleanup-only row kernel and the legacy octet dispatch must observe
+// the same override, including a forced choice of the scalar reader.
+#[cfg(feature = "std")]
+fn cleanup_selection() -> &'static CleanupSelection {
+    static SELECTION: OnceLock<CleanupSelection> = OnceLock::new();
+    SELECTION.get_or_init(|| {
+        let backend = std::env::var("EMUELLA_J2K_HT_BACKEND").ok();
+        CleanupSelection {
+            dispatch: resolve_dispatch_for_override(backend.as_deref()),
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            automatic: matches!(backend.as_deref(), None | Some("" | "auto")),
+        }
+    })
+}
+
 /// Resolve the process-wide HT cleanup backend once.
 #[cfg(feature = "std")]
 pub fn ht_cleanup_dispatch() -> Result<&'static HtCleanupDispatch, HtCleanupBackendError> {
-    static DISPATCH: OnceLock<Result<HtCleanupDispatch, HtCleanupBackendError>> = OnceLock::new();
-    DISPATCH
-        .get_or_init(resolve_dispatch)
+    cleanup_selection()
+        .dispatch
         .as_ref()
         .map_err(|&error| error)
 }
@@ -2648,12 +2675,6 @@ pub fn ht_cleanup_dispatch_for_backend(
 #[cfg(not(feature = "std"))]
 pub fn ht_cleanup_dispatch() -> Result<&'static HtCleanupDispatch, HtCleanupBackendError> {
     Ok(&SCALAR_DISPATCH)
-}
-
-#[cfg(feature = "std")]
-fn resolve_dispatch() -> Result<HtCleanupDispatch, HtCleanupBackendError> {
-    let backend = std::env::var("EMUELLA_J2K_HT_BACKEND").ok();
-    resolve_dispatch_for_override(backend.as_deref())
 }
 
 #[cfg(feature = "std")]

@@ -87,11 +87,27 @@ reconstructs a component join it in two places:
 - Whole-plane synthesis. Each decomposition level's horizontal pass splits
   among threads by rows and the vertical pass by groups of columns. A worker
   gathers adjacent columns into a strip and synthesises each independently.
+  With an accelerated transpose, a full 16-column strip of `i32` or
+  `f32` can use the idle line buffer to transfer up to 32 rows at a time.
+  Short buffers, narrower strips and other sample types use direct copies.
+  A 9-7 worker checks the input row and output column for finite values
+  with a reduction over the slice.
   The 5-3 and 9-7 line forms in the transform crate use the same arithmetic
   as the serial plane transforms, including the bounded form of 5-3 where
   the coefficients permit it. A level shares only with at least
   65,536 samples and 64 columns per thread. Windowed synthesis stays on one
   thread.
+
+For a serial whole-plane 9-7 pass on `f32`, the transform crate can
+use [AVX-512F](testing.md#kernel-inventory) after checking the host and
+geometry. Both axes must start low, the width must be a multiple of 32
+and the height must be even from 4 to 32,768. Horizontal synthesis
+writes its output directly into the interleaved row positions, charging
+row placement to the horizontal timer. Vertical synthesis processes
+contiguous rows, advancing up to two new pairs per sweep and leaving
+four unfinished rows in place. The vertical timer includes finite checks
+on completed samples. A non-finite result triggers the usual ordered
+scan for its location. Other CPUs and shapes keep the portable path.
 
 Spare threads also set a tile's coefficient planes to zero, one plane to a
 thread, after the calling thread reserves them, so that the first touch of
@@ -320,9 +336,9 @@ and any SigProp and MagRef passes, and an empty last set falls back to the
 set before it; a code-block with no such set decodes as zero. A set whose
 cleanup pass would lie below the sub-band's least significant bit-plane
 (ISO/IEC 15444-1:2024 E.1, equations E-7 and E-8, PDF pages 129–131) is
-refused as invalid input. With `std`, a set's cleanup pass is first decoded
-by the crate's native cleanup kernel, the one the retired R7, R8 and R14 used, with its
-scalar, AVX2 and NEON backends, on a copy of the MagSgn prefix with the one
+refused as invalid input. With `std`, a set's cleanup pass first uses
+the crate's native cleanup kernel with scalar, AVX2, AVX-512 or NEON
+support. Its MagSgn input includes the prefix and the one
 `0xFF` byte that ISO/IEC 15444-15 clause 7.1.2 lets a decoder read past it. Its result is
 kept only where it is certainly that of the project-authored cleanup pass
 in `code_block.rs`: the segment passes that pass's length, `Scup` and
@@ -338,9 +354,15 @@ capacity with the rest of its code-block storage. Where the kernel's backend
 de-stuffs the MagSgn bytes into prepared storage (AVX2 with BMI2, and NEON),
 the general path allocates that storage for each set and frees it after that
 set: it does not carry the storage from one set to the next, although the
-kernel's prepared type can take reused storage. A set with a cleanup pass alone
-skips the sample state that SigProp and MagRef passes refine: the kernel's
-accepted result is converted in place to the doubled magnitudes that the
+kernel's prepared type can take reused storage. A set with a cleanup pass
+alone skips the sample state that SigProp and MagRef passes refine.
+The [scalar reader](architecture.md) can write coefficients directly
+to the existing placement scratch for a complete block of octets up
+to 64 columns with at most 14 skipped bitplanes. With automatic
+selection on a [suitable x86-64 host](testing.md#kernel-inventory),
+the vector reader can instead write complete pairs of 64-column rows
+at all supported depths. Both use the retained MagSgn buffer. Other
+native paths convert in place. The result uses the doubled magnitudes the
 project-authored pass writes, `±(2 mu + 1) << (M_b - 1 - S_blk)`, halved
 toward zero for 5-3 and with the set's largest magnitude only where
 synthesis needs it, under the same acceptance conditions. A slot of a

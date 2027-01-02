@@ -1389,21 +1389,24 @@ fn decode_vlc_cleanup_pair(
     progression: &mut HtVlcContextProgression,
     south: [u32; 3],
 ) -> Result<(HtVlcQuadCodeword, HtVlcQuadCodeword, HtVlcUvlcPair), HtLayoutError> {
-    let first_context = HtVlcContext::new(
-        progression.next_context().get() | ht_cleanup_south_context(south[0], south[1]),
-    )
-    .ok_or(HtLayoutError::SizeOverflow)?;
-    let second_south = ht_cleanup_south_context(south[1], south[2]);
-    let (first, second, mut pair) = if progression.mode() == HtVlcContextProgressionMode::NonInitial
-        && let Some(decoded) = prepared
-            .vlc
-            .try_decode_noninitial_pair(first_context, second_south)
-    {
-        decoded
-    } else {
-        decode_vlc_cleanup_pair_separately(prepared, *progression, first_context, second_south)?
-    };
-    progression.advance_with_codeword(second);
+    decode_cleanup_pair::<false>(&mut prepared.vlc, &mut prepared.mel, progression, south)
+}
+
+#[cfg(feature = "std")]
+#[inline(always)]
+fn decode_cleanup_pair<const READ_AHEAD: bool>(
+    vlc: &mut fast_cleanup::FastVlcReader<'_>,
+    mel: &mut fast_cleanup::FastMelReader<'_>,
+    progression: &mut HtVlcContextProgression,
+    south: [u32; 3],
+) -> Result<(HtVlcQuadCodeword, HtVlcQuadCodeword, HtVlcUvlcPair), HtLayoutError> {
+    let (first, second, mut pair) = read_cleanup_pair::<READ_AHEAD>(
+        vlc,
+        mel,
+        progression,
+        ht_cleanup_south_context(south[0], south[1]),
+        ht_cleanup_south_context(south[1], south[2]),
+    )?;
     let first_kappa = ht_cleanup_quad_kappa(first, south[0], south[1]);
     let second_kappa = ht_cleanup_quad_kappa(second, south[1], south[2]);
     pair.first = pair
@@ -1417,6 +1420,31 @@ fn decode_vlc_cleanup_pair(
     Ok((first, second, pair))
 }
 
+// The VLC contexts use only significance. Leave the predictor contribution
+// to the caller so a row can resolve its magnitude bounds in parallel.
+#[cfg(feature = "std")]
+#[inline(always)]
+fn read_cleanup_pair<const READ_AHEAD: bool>(
+    vlc: &mut fast_cleanup::FastVlcReader<'_>,
+    mel: &mut fast_cleanup::FastMelReader<'_>,
+    progression: &mut HtVlcContextProgression,
+    first_south: u8,
+    second_south: u8,
+) -> Result<(HtVlcQuadCodeword, HtVlcQuadCodeword, HtVlcUvlcPair), HtLayoutError> {
+    let first_context = HtVlcContext::new(progression.next_context().get() | first_south)
+        .ok_or(HtLayoutError::SizeOverflow)?;
+    let (first, second, pair) = if progression.mode() == HtVlcContextProgressionMode::NonInitial
+        && let Some(decoded) =
+            vlc.try_decode_noninitial_pair::<READ_AHEAD>(first_context, second_south)
+    {
+        decoded
+    } else {
+        decode_vlc_cleanup_pair_separately(vlc, mel, *progression, first_context, second_south)?
+    };
+    progression.advance_with_codeword(second);
+    Ok((first, second, pair))
+}
+
 // Keep the initial line, potential MEL events, stuffing and short tails in
 // stream order. A run of suppressed codewords may leave the initial nibble
 // unread even on later lines. Keep the MEL gates in the loop so sparse
@@ -1424,31 +1452,22 @@ fn decode_vlc_cleanup_pair(
 #[cfg(feature = "std")]
 #[inline(always)]
 fn decode_vlc_cleanup_pair_separately(
-    prepared: &mut fast_cleanup::PreparedHtCleanupBlock<'_>,
+    vlc: &mut fast_cleanup::FastVlcReader<'_>,
+    mel: &mut fast_cleanup::FastMelReader<'_>,
     mut progression: HtVlcContextProgression,
     first_context: HtVlcContext,
     second_south: u8,
 ) -> Result<(HtVlcQuadCodeword, HtVlcQuadCodeword, HtVlcUvlcPair), HtLayoutError> {
     let table = progression.standard_lookup_table();
-    let first_event = fast_cleanup::decode_zero_context_event(&mut prepared.mel, first_context)?;
-    let first = prepared
-        .vlc
-        .decode_codeword(table, first_context, first_event)?;
+    let first_event = fast_cleanup::decode_zero_context_event(mel, first_context)?;
+    let first = vlc.decode_codeword(table, first_context, first_event)?;
     progression.advance_with_codeword(first);
     let second_context = HtVlcContext::new(progression.next_context().get() | second_south)
         .ok_or(HtLayoutError::SizeOverflow)?;
-    let second_event = fast_cleanup::decode_zero_context_event(&mut prepared.mel, second_context)?;
-    let second = prepared
-        .vlc
-        .decode_codeword(table, second_context, second_event)?;
+    let second_event = fast_cleanup::decode_zero_context_event(mel, second_context)?;
+    let second = vlc.decode_codeword(table, second_context, second_event)?;
     let pair = if first.u_offset() || second.u_offset() {
-        fast_cleanup::decode_uvlc_pair(
-            &mut prepared.vlc,
-            progression.mode(),
-            &mut prepared.mel,
-            first,
-            second,
-        )?
+        fast_cleanup::decode_uvlc_pair(vlc, progression.mode(), mel, first, second)?
     } else {
         HtVlcUvlcPair {
             first: 1,

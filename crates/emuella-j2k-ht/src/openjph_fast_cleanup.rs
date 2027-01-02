@@ -653,6 +653,15 @@ impl<'a> FastMelReader<'a> {
     }
 
     #[inline(always)]
+    pub(super) fn take_two_pending_zeros(&mut self) -> bool {
+        if self.pending_zero_events < 2 {
+            return false;
+        }
+        self.pending_zero_events -= 2;
+        true
+    }
+
+    #[inline(always)]
     pub(super) fn decode_event(&mut self) -> Result<HtMelEvent, HtLayoutError> {
         loop {
             if self.pending_zero_events != 0 {
@@ -927,7 +936,7 @@ impl<'a> FastVlcReader<'a> {
     // Decode two non-initial, non-zero contexts from one window. Neither
     // lookup can need MEL and both must look ahead by seven bits.
     #[inline(always)]
-    pub(super) fn try_decode_noninitial_pair(
+    pub(super) fn try_decode_noninitial_pair<const READ_AHEAD: bool>(
         &mut self,
         first_context: HtVlcContext,
         second_south: u8,
@@ -938,13 +947,17 @@ impl<'a> FastVlcReader<'a> {
         // At most two seven-bit codewords and two eight-bit UVLC values.
         // Decline the whole window on any possible stuffed or invalid byte
         // so the ordinary reader validates it only when it is actually read.
-        let bytes = u32::from_be_bytes(*self.bytes.get(..self.next)?.last_chunk::<4>()?);
-        if ((bytes & 0x7f7f_7f7f) + 0x0101_0101) & 0x8080_8080 != 0 {
-            return None;
+        let mut window = self.reservoir;
+        let mut bytes = 0;
+        if !READ_AHEAD || self.available < 30 {
+            bytes = u32::from_be_bytes(*self.bytes.get(..self.next)?.last_chunk::<4>()?);
+            if ((bytes & 0x7f7f_7f7f) + 0x0101_0101) & 0x8080_8080 != 0 {
+                return None;
+            }
+            window |= u64::from(bytes) << self.available;
         }
 
         let table = crate::ht_vlc_noninitial_lookup_table();
-        let window = self.reservoir | (u64::from(bytes) << self.available);
         let first = table.lookup(first_context, window as u8);
         let after_first = window >> first.consumed_bits();
         let second_context =
@@ -953,11 +966,25 @@ impl<'a> FastVlcReader<'a> {
         let after_second = after_first >> second.consumed_bits();
         let pair = FastUvlcPair::decode(after_second as u32, first.u_offset(), second.u_offset());
 
+        let used = first.consumed_bits() + second.consumed_bits() + pair.consumed_bits;
+        if READ_AHEAD {
+            // A set that needs only coefficients can retain every clean
+            // bit in the window. Commit after the last possible decline.
+            // The next refill still tests stuffing against the final byte.
+            if self.available < 30 {
+                self.next -= 4;
+                self.raw_consumed += 32;
+                self.previous_byte = (bytes >> 24) as u8;
+                self.available += 32;
+            }
+            self.available -= u32::from(used);
+            self.reservoir = window >> used;
+            return Some((first, second, pair));
+        }
         // A seven-bit lookup can load a byte that the decoded bits alone
         // would leave untouched. Reproduce that physical cursor, including
         // its last byte for the next stuffing check, and discard every bit
         // beyond it. UVLC prefixes and suffixes load only what they consume.
-        let used = first.consumed_bits() + second.consumed_bits() + pair.consumed_bits;
         let required = used.max(first.consumed_bits() + 7);
         let added = u32::from(required)
             .saturating_sub(self.available)
@@ -2141,10 +2168,15 @@ mod tests {
                     let first_context = HtVlcContext(context);
                     let second_south = [1, 4, 5][i as usize % 3];
                     let mut actual = start.clone();
+                    let mut buffered = start.clone();
+                    let ahead =
+                        buffered.try_decode_noninitial_pair::<true>(first_context, second_south);
                     let Some(decoded) =
-                        actual.try_decode_noninitial_pair(first_context, second_south)
+                        actual.try_decode_noninitial_pair::<false>(first_context, second_south)
                     else {
                         assert_eq!(actual, start);
+                        assert_eq!(ahead, None);
+                        assert_eq!(buffered, start);
                         assert!(window.iter().any(|&byte| byte == 0x7f || byte == 0xff));
                         continue;
                     };
@@ -2163,11 +2195,13 @@ mod tests {
                     );
                     let pair = expected.decode_noninitial_uvlc_pair(mode).unwrap();
                     assert_eq!(decoded, (first, second, pair));
+                    assert_eq!(ahead, Some(decoded));
                     assert_eq!(actual, expected);
                     loaded[start.next - actual.next] = true;
                     for count in [1, 7, 17, 32] {
                         let result = actual.take(count);
                         assert_eq!(result, expected.take(count));
+                        assert_eq!(buffered.take(count), result);
                         assert_eq!(actual, expected);
                         if result.is_err() {
                             break;
@@ -2189,7 +2223,12 @@ mod tests {
             }
             let start = reader.clone();
             assert_eq!(
-                reader.try_decode_noninitial_pair(HtVlcContext(first), second),
+                reader.try_decode_noninitial_pair::<true>(HtVlcContext(first), second),
+                None
+            );
+            assert_eq!(reader, start);
+            assert_eq!(
+                reader.try_decode_noninitial_pair::<false>(HtVlcContext(first), second),
                 None
             );
             assert_eq!(reader, start);
@@ -2197,6 +2236,7 @@ mod tests {
         check(&segment, true, 1, 1);
         check(&segment, false, 0, 1);
         check(&segment, false, 1, 0);
+        check(&segment, false, 1, 8);
         for len in 2..6 {
             check(&segment[..len], false, 1, 1);
         }
