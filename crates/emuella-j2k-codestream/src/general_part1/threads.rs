@@ -437,19 +437,7 @@ impl Threads {
         }
     }
 
-    /// Apply one level of whole-plane synthesis to `plane` on the calling
-    /// thread and spare threads, as the transform crate's plane forms
-    /// apply it, or return `None`, leaving `plane` unchanged, when the level
-    /// is too small to share or no thread is spare. `line` synthesises one
-    /// line exactly as the plane form synthesises each row and column; rows
-    /// go first, shared among threads in bands, and then columns, shared in
-    /// groups. Each line's result depends on that line alone, so the samples
-    /// equal the plane form's whatever thread synthesises each line. With
-    /// `finite`, every sample must satisfy it before and after the
-    /// synthesis, as the 9-7 plane forms require. Once synthesis starts,
-    /// storage failures are errors too, as a retry would transform some
-    /// rows twice.
-    #[cfg(feature = "std")]
+    /// Share a level with a custom line kernel and its sample predicate.
     pub(super) fn synthesise_level<T: Copy + Default + Send + Sync>(
         &self,
         plane: &mut [T],
@@ -462,6 +450,41 @@ impl Threads {
         ) -> core::result::Result<(), transform::TransformError>
         + Sync,
         finite: Option<fn(&T) -> bool>,
+    ) -> Option<core::result::Result<(), transform::TransformError>> {
+        self.synthesise_level_with(
+            plane,
+            level,
+            line,
+            |samples| finite.is_none_or(|test| samples.iter().all(test)),
+            None,
+        )
+    }
+
+    /// Apply one level of whole-plane synthesis to `plane` on the calling
+    /// thread and spare threads, as the transform crate's plane forms
+    /// apply it, or return `None`, leaving `plane` unchanged, when the level
+    /// is too small to share or no thread is spare. `line` synthesises one
+    /// line exactly as the plane form synthesises each row and column; rows
+    /// go first, shared among threads in bands, and then columns, shared in
+    /// groups. Each line's result depends on that line alone, so the samples
+    /// equal the plane form's whatever thread synthesises each line.
+    /// `valid` checks each input row and each output column, as the 9-7
+    /// plane forms require. Once synthesis starts, storage failures are
+    /// errors too, as a retry would transform some rows twice.
+    #[cfg(feature = "std")]
+    pub(super) fn synthesise_level_with<T: Copy + Default + Send + Sync>(
+        &self,
+        plane: &mut [T],
+        level: Level,
+        line: impl Fn(
+            &mut [T],
+            usize,
+            transform::TransformBand,
+            &mut [T],
+        ) -> core::result::Result<(), transform::TransformError>
+        + Sync,
+        valid: impl Fn(&[T]) -> bool + Sync,
+        transpose: Option<Transpose<T>>,
     ) -> Option<core::result::Result<(), transform::TransformError>> {
         let Level {
             width,
@@ -488,15 +511,15 @@ impl Threads {
         }
         #[cfg(test)]
         SHARED_LEVELS.with(|levels| levels.set(levels.get() + 1));
-        let result = synthesise_shared(self, plane, level, helpers + 1, &line, finite);
+        let result = synthesise_shared(self, plane, level, helpers + 1, &line, valid, transpose);
         self.release(helpers);
         result
     }
 
-    /// [`Self::synthesise_level`] without threads: the caller synthesises
+    /// [`Self::synthesise_level_with`] without threads: the caller synthesises
     /// every level serially.
     #[cfg(not(feature = "std"))]
-    pub(super) fn synthesise_level<T>(
+    pub(super) fn synthesise_level_with<T>(
         &self,
         _plane: &mut [T],
         _level: Level,
@@ -506,13 +529,26 @@ impl Threads {
             transform::TransformBand,
             &mut [T],
         ) -> core::result::Result<(), transform::TransformError>,
-        _finite: Option<fn(&T) -> bool>,
+        _valid: impl Fn(&[T]) -> bool,
+        _transpose: Option<Transpose<T>>,
     ) -> Option<core::result::Result<(), transform::TransformError>> {
         None
     }
 }
 
-/// [`Threads::synthesise_level`] on `threads` threads, counting the calling
+/// The acceleration crate's checked stripe transpose for a sample type.
+pub(super) type Transpose<T> = fn(
+    &[T],
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    &mut [T],
+    usize,
+) -> core::result::Result<(), emuella_j2k_accel::TransposeError>;
+
+/// [`Threads::synthesise_level_with`] on `threads` threads, counting the calling
 /// thread, of which all but the calling thread are taken.
 #[cfg(feature = "std")]
 fn synthesise_shared<T, L>(
@@ -521,7 +557,8 @@ fn synthesise_shared<T, L>(
     level: Level,
     threads: usize,
     line: &L,
-    finite: Option<fn(&T) -> bool>,
+    valid: impl Fn(&[T]) -> bool + Sync,
+    transpose: Option<Transpose<T>>,
 ) -> Option<core::result::Result<(), transform::TransformError>>
 where
     T: Copy + Default + Send + Sync,
@@ -562,7 +599,7 @@ where
             resize_transform_scratch(read, width)?;
             for row in band.chunks_mut(stride) {
                 let row = &mut row[..width];
-                if finite.is_some_and(|finite| !row.iter().all(finite)) {
+                if !valid(row) {
                     return Err(non_finite);
                 }
                 line(row, horizontal.0, horizontal.1, read)?;
@@ -585,6 +622,9 @@ where
     }
     // Gather adjacent columns on each visit to a row. Each worker keeps
     // the same two buffers for every group it takes at this level.
+    let transpose = transpose.filter(|_| {
+        emuella_j2k_accel::transpose_backend() != emuella_j2k_accel::TransposeBackend::Scalar
+    });
     let columns = threads_of.run(
         helpers,
         groups.into_iter(),
@@ -599,31 +639,81 @@ where
             let mut x_base = 0;
             while x_base < group_width {
                 let n = strip_width.min(group_width - x_base);
-                for (y, part) in group.iter().enumerate() {
-                    let src = &part[x_base..x_base + n];
-                    for (lane, &value) in src.iter().enumerate() {
-                        strip[lane * pitch + y] = value;
-                    }
-                }
+                let columns = x_base..x_base + n;
+                transfer_strip::<true, _>(
+                    &mut group,
+                    columns.clone(),
+                    strip,
+                    pitch,
+                    work,
+                    transpose,
+                )?;
                 for lane in 0..n {
                     let column = &mut strip[lane * pitch..lane * pitch + height];
                     line(column, vertical.0, vertical.1, work)?;
-                    if finite.is_some_and(|finite| !column.iter().all(finite)) {
+                    if !valid(column) {
                         return Err(non_finite);
                     }
                 }
-                for (y, part) in group.iter_mut().enumerate() {
-                    let dst = &mut part[x_base..x_base + n];
-                    for (lane, slot) in dst.iter_mut().enumerate() {
-                        *slot = strip[lane * pitch + y];
-                    }
-                }
+                transfer_strip::<false, _>(&mut group, columns, strip, pitch, work, transpose)?;
                 x_base += n;
             }
             Ok(())
         },
     );
     Some(columns)
+}
+
+/// Gather into the strip or scatter back to the disjoint parts of each row.
+/// Between line transforms, the work line can stage a small contiguous tile
+/// for the checked transpose kernel. Short strips and shorter work lines use
+/// the direct copy, including the single column after a refused strip growth.
+#[cfg(feature = "std")]
+fn transfer_strip<const GATHER: bool, T: Copy>(
+    group: &mut [&mut [T]],
+    columns: core::ops::Range<usize>,
+    strip: &mut [T],
+    pitch: usize,
+    work: &mut [T],
+    transpose: Option<Transpose<T>>,
+) -> core::result::Result<(), transform::TransformError> {
+    const WIDTH: usize = 16;
+    const ROWS: usize = 32;
+    if let Some(transpose) = transpose
+        && columns.len() == WIDTH
+        && work.len() >= WIDTH * ROWS
+    {
+        let tile = &mut work[..WIDTH * ROWS];
+        for (index, rows) in group.chunks_mut(ROWS).enumerate() {
+            let height = rows.len();
+            let strip = &mut strip[index * ROWS..];
+            if GATHER {
+                for (row, target) in rows.iter().zip(tile.as_chunks_mut::<WIDTH>().0) {
+                    target.copy_from_slice(&row[columns.clone()]);
+                }
+                transpose(tile, WIDTH, WIDTH, height, 0, WIDTH, strip, pitch)
+                    .map_err(|_| transform::TransformError::SizeOverflow)?;
+            } else {
+                transpose(strip, pitch, height, WIDTH, 0, height, tile, WIDTH)
+                    .map_err(|_| transform::TransformError::SizeOverflow)?;
+                for (row, source) in rows.iter_mut().zip(tile.as_chunks::<WIDTH>().0) {
+                    row[columns.clone()].copy_from_slice(source);
+                }
+            }
+        }
+    } else {
+        for (y, row) in group.iter_mut().enumerate() {
+            for (lane, sample) in row[columns.clone()].iter_mut().enumerate() {
+                let slot = &mut strip[lane * pitch + y];
+                if GATHER {
+                    *slot = *sample;
+                } else {
+                    *sample = *slot;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reserve one column before attempting to grow it into a strip. A failed
@@ -878,12 +968,13 @@ mod tests {
             &mut [T],
         ) -> core::result::Result<(), transform::TransformError>
         + Sync,
-        finite: Option<fn(&T) -> bool>,
+        valid: impl Fn(&[T]) -> bool + Sync,
+        transpose: Option<Transpose<T>>,
     ) -> Option<core::result::Result<(), transform::TransformError>> {
         FINE_GRAIN.with(|grain| grain.set(fine));
         let threads = Threads::new(threads);
         FINE_GRAIN.with(|grain| grain.set(false));
-        let result = threads.synthesise_level(plane, level, line, finite);
+        let result = threads.synthesise_level_with(plane, level, line, valid, transpose);
         assert_eq!(take(&threads.spare, usize::MAX) + 1, 4, "threads returned");
         result
     }
@@ -905,6 +996,86 @@ mod tests {
             assert_eq!(shape, (width, pitch));
             assert_eq!(strip.len(), width * pitch);
             assert!((strip.len() - height) * size_of::<f64>() < 2 * 1024 * 1024);
+        }
+    }
+
+    /// Exercise both transfer directions independently of the processor's
+    /// selected backend. The row and strip padding must survive short tiles.
+    #[test]
+    fn tiled_and_direct_transfers_preserve_sample_bits_and_padding() {
+        let stride = 23;
+        for (height, width) in [
+            (511, 16),
+            (512, 16),
+            (513, 16),
+            (543, 16),
+            (544, 15),
+            (544, 1),
+        ] {
+            let columns = 3..3 + width;
+            let bits = |index: usize| u32::try_from(index).unwrap().wrapping_mul(0x9e37_79b9);
+            for transpose in [None, f32::TRANSPOSE] {
+                let mut plane: Vec<_> = (0..stride * height)
+                    .map(|i| f32::from_bits(bits(i)))
+                    .collect();
+                let mut group: Vec<_> = plane.chunks_mut(stride).collect();
+                let mut work = vec![0.0; height];
+                let mut strip = Vec::new();
+                let (_, pitch) = prepare_column_strip(&mut strip, height, width).unwrap();
+                transfer_strip::<true, _>(
+                    &mut group,
+                    columns.clone(),
+                    &mut strip,
+                    pitch,
+                    &mut work,
+                    transpose,
+                )
+                .unwrap();
+                for (x, column) in columns.clone().zip(strip.chunks_mut(pitch)) {
+                    for (y, sample) in column[..height].iter_mut().enumerate() {
+                        let original = bits(y * stride + x);
+                        assert_eq!(sample.to_bits(), original);
+                        *sample = f32::from_bits(!original);
+                    }
+                    assert!(column[height..].iter().all(|sample| sample.to_bits() == 0));
+                }
+                work.fill(f32::NAN);
+                transfer_strip::<false, _>(
+                    &mut group,
+                    columns.clone(),
+                    &mut strip,
+                    pitch,
+                    &mut work,
+                    transpose,
+                )
+                .unwrap();
+                for (i, sample) in plane.iter().enumerate() {
+                    let expected = if columns.contains(&(i % stride)) {
+                        !bits(i)
+                    } else {
+                        bits(i)
+                    };
+                    assert_eq!(sample.to_bits(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn finite_reduction_rejects_non_finite_lanes_and_tails() {
+        let mut narrow = [f32::MAX; 33];
+        let mut wide = [f64::MIN; 33];
+        assert!(f32::all_finite(&narrow));
+        assert!(f64::all_finite(&wide));
+        for i in 0..narrow.len() {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                narrow[i] = bad;
+                wide[i] = f64::from(bad);
+                assert!(!f32::all_finite(&narrow));
+                assert!(!f64::all_finite(&wide));
+            }
+            narrow[i] = -0.0;
+            wide[i] = -0.0;
         }
     }
 
@@ -940,7 +1111,8 @@ mod tests {
                     &mut plane,
                     level,
                     transform::inverse_reversible_5_3_line_bounded,
-                    None,
+                    |_| true,
+                    Some(emuella_j2k_accel::transpose_i32_stripe),
                 ),
                 Some(Ok(()))
             );
@@ -952,24 +1124,27 @@ mod tests {
     /// overflow only when the vertical pass combines the two bands.
     #[test]
     fn shared_columns_refuse_overflow_after_finite_rows() {
-        let (width, height) = (129, 32);
+        let (width, height) = (129, 513);
         let level = level(width, height, width, 0, 0);
         let (low, first) = level.horizontal;
         let mut integers = vec![0; width * height];
         let mut reals = vec![0.0; width * height];
+        let mut narrow = vec![0.0; width * height];
         for y in 0..height {
             let start = y * width;
             let upper = y < level.vertical.0;
             integers[start..start + low].fill(if upper { i32::MIN } else { 1 });
             let magnitude = f64::MAX / 5.0;
             reals[start..start + low].fill(if upper { magnitude } else { -magnitude });
+            let magnitude = f32::MAX / 5.0;
+            narrow[start..start + low].fill(if upper { magnitude } else { -magnitude });
         }
         for y in [0, level.vertical.0] {
             let row = y * width..(y + 1) * width;
             let mut integer = integers[row.clone()].to_vec();
             transform::inverse_reversible_5_3_line(&mut integer, low, first, &mut vec![0; width])
                 .unwrap();
-            let mut real = reals[row].to_vec();
+            let mut real = reals[row.clone()].to_vec();
             transform::inverse_irreversible_9_7_f64_line(
                 &mut real,
                 low,
@@ -978,6 +1153,15 @@ mod tests {
             )
             .unwrap();
             assert!(real.iter().all(|v| v.is_finite()));
+            let mut single = narrow[row].to_vec();
+            transform::inverse_irreversible_9_7_f32_line(
+                &mut single,
+                low,
+                first,
+                &mut vec![0.0; width],
+            )
+            .unwrap();
+            assert!(single.iter().all(|v| v.is_finite()));
         }
         assert_eq!(
             shared(
@@ -986,7 +1170,8 @@ mod tests {
                 &mut integers,
                 level,
                 transform::inverse_reversible_5_3_line,
-                None
+                |_| true,
+                Some(emuella_j2k_accel::transpose_i32_stripe),
             ),
             Some(Err(transform::TransformError::ArithmeticOverflow))
         );
@@ -997,7 +1182,20 @@ mod tests {
                 &mut reals,
                 level,
                 transform::inverse_irreversible_9_7_f64_line,
-                Some(<f64 as IrreversibleSample>::is_finite)
+                f64::all_finite,
+                f64::TRANSPOSE,
+            ),
+            Some(Err(transform::TransformError::NonFiniteSample { index: 0 }))
+        );
+        assert_eq!(
+            shared(
+                4,
+                true,
+                &mut narrow,
+                level,
+                transform::inverse_irreversible_9_7_f32_line,
+                f32::all_finite,
+                f32::TRANSPOSE,
             ),
             Some(Err(transform::TransformError::NonFiniteSample { index: 0 }))
         );
@@ -1037,7 +1235,8 @@ mod tests {
                         &mut lines,
                         level,
                         transform::inverse_reversible_5_3_line,
-                        None,
+                        |_| true,
+                        Some(emuella_j2k_accel::transpose_i32_stripe),
                     ) else {
                         assert!(width < 2 || height < 2, "{context:?}");
                         continue;
@@ -1094,7 +1293,8 @@ mod tests {
                         &mut lines,
                         level,
                         transform::inverse_irreversible_9_7_f32_line,
-                        Some(<f32 as IrreversibleSample>::is_finite),
+                        f32::all_finite,
+                        f32::TRANSPOSE,
                     ) {
                         assert_eq!(actual.is_ok(), expected.is_ok(), "{context:?}");
                         refusals += usize::from(expected.is_err());
@@ -1122,7 +1322,8 @@ mod tests {
                         &mut lines,
                         level,
                         transform::inverse_irreversible_9_7_f64_line,
-                        Some(<f64 as IrreversibleSample>::is_finite),
+                        f64::all_finite,
+                        f64::TRANSPOSE,
                     ) {
                         assert_eq!(actual.is_ok(), expected.is_ok(), "{context:?}");
                         refusals += usize::from(expected.is_err());

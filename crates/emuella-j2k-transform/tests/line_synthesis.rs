@@ -3,10 +3,11 @@
 
 use emuella_j2k_transform::{
     ComponentSampleRange, Irreversible97Config, Irreversible97Edges, Reversible53Config,
-    Reversible53Edges, TransformBand, TransformError, inverse_irreversible_9_7,
-    inverse_irreversible_9_7_f32_line, inverse_irreversible_9_7_f64,
-    inverse_irreversible_9_7_f64_line, inverse_reversible_5_3, inverse_reversible_5_3_bounded,
-    inverse_reversible_5_3_line, inverse_reversible_5_3_line_bounded,
+    Reversible53Edges, TransformBand, TransformError, WindowSynthesisStageTimings,
+    inverse_irreversible_9_7, inverse_irreversible_9_7_f32_line, inverse_irreversible_9_7_f64,
+    inverse_irreversible_9_7_f64_line, inverse_irreversible_9_7_with_stage_timings,
+    inverse_reversible_5_3, inverse_reversible_5_3_bounded, inverse_reversible_5_3_line,
+    inverse_reversible_5_3_line_bounded,
 };
 
 /// A small deterministic generator, so failures reproduce.
@@ -29,11 +30,30 @@ impl Samples {
 
 /// Every width, height, origin parity and stride padding exercised.
 fn shapes() -> impl Iterator<Item = (usize, usize, usize, usize, usize)> {
-    (1..=9).flat_map(|width| {
-        (1..=9).flat_map(move |height| {
-            (0..2).flat_map(move |x0| {
-                (0..2).flat_map(move |y0| (0..2).map(move |pad| (width, height, x0, y0, pad)))
-            })
+    let small = (1..=9).flat_map(|width| (1..=9).map(move |height| (width, height)));
+    // Include both sides of the vector cut-off, first and last row pairs
+    // and both one-pair and two-pair finishes on longer planes.
+    let larger = [
+        (31, 4),
+        (32, 2),
+        (32, 4),
+        (33, 4),
+        (64, 6),
+        (64, 8),
+        (64, 10),
+        (96, 62),
+        (96, 63),
+        (96, 64),
+        (96, 65),
+        (96, 66),
+        (128, 68),
+        (160, 128),
+        (192, 130),
+        (4096, 8),
+    ];
+    small.chain(larger).flat_map(|(width, height)| {
+        (0..2).flat_map(move |x0| {
+            (0..2).flat_map(move |y0| (0..2).map(move |pad| (width, height, x0, y0, pad)))
         })
     })
 }
@@ -235,4 +255,105 @@ fn lines_refuse_inconsistent_edges_and_short_scratch() {
         inverse_irreversible_9_7_f64_line(&mut [0.0; 2], 2, TransformBand::High, &mut [0.0; 2]),
         Err(TransformError::InvalidEdges)
     );
+}
+
+#[test]
+fn inverse_planes_check_storage_before_mutation_and_preserve_padding_and_guards() {
+    let (width, height, stride) = (96, 66, 103);
+    let len = (height - 1) * stride + width;
+    let cfg = Irreversible97Config {
+        width,
+        height,
+        stride,
+        edges: Irreversible97Edges::from_tile_origin(0, 0, width, height),
+    };
+    let mut values = vec![f32::NAN; len + 2];
+    let input = &mut values[1..=len];
+    for row in input.chunks_mut(stride) {
+        for (x, v) in row[..width].iter_mut().enumerate() {
+            *v = [
+                -0.0,
+                0.0,
+                1.125,
+                f32::from_bits(5),
+                -f32::MIN_POSITIVE,
+                -1.0e-18,
+                101.625,
+            ][x % 7];
+        }
+    }
+    let bits = |input: &[f32]| input.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    let mut scratch = vec![-1.0; cfg.scratch_len() + 2];
+    let original = input.to_vec();
+    assert!(matches!(
+        inverse_irreversible_9_7(input, cfg, &mut scratch[3..]),
+        Err(TransformError::ScratchTooSmall { .. })
+    ));
+    assert_eq!(bits(input), bits(&original));
+    input[len - 1] = f32::INFINITY;
+    let invalid = bits(input);
+    assert_eq!(
+        inverse_irreversible_9_7(input, cfg, &mut scratch),
+        Err(TransformError::NonFiniteSample { index: len - 1 })
+    );
+    assert_eq!(bits(input), invalid);
+    input.copy_from_slice(&original);
+    let mut reference = original;
+    by_lines(
+        &mut reference,
+        width,
+        height,
+        stride,
+        (width / 2, TransformBand::Low),
+        (height / 2, TransformBand::Low),
+        inverse_irreversible_9_7_f32_line,
+    )
+    .unwrap();
+    let timings = inverse_irreversible_9_7_with_stage_timings(
+        input,
+        cfg,
+        &mut scratch[1..=cfg.scratch_len()],
+        false,
+    )
+    .unwrap();
+    assert_eq!(timings, WindowSynthesisStageTimings::default());
+    assert_eq!(bits(input), bits(&reference));
+    assert_eq!(scratch[0], -1.0);
+    assert_eq!(scratch[cfg.scratch_len() + 1], -1.0);
+    assert!(values[0].is_nan() && values[len + 1].is_nan());
+}
+
+#[test]
+fn inverse_planes_report_the_first_invalid_output_in_row_order() {
+    let (width, height, stride) = (64, 130, 67);
+    let len = (height - 1) * stride + width;
+    let cfg = Irreversible97Config {
+        width,
+        height,
+        stride,
+        edges: Irreversible97Edges::from_tile_origin(0, 0, width, height),
+    };
+    let mut scratch = vec![0.0; cfg.scratch_len()];
+    // Excite both ends and interior rows in each of the two bands.
+    for y in [0, 31, 32, 64, 65, 129] {
+        let mut plane = vec![0.0; len];
+        plane[y * stride + width - 1] = f32::MAX;
+        plane[(height - 1) * stride] = -f32::MAX;
+        let mut reference = plane.clone();
+        by_lines(
+            &mut reference,
+            width,
+            height,
+            stride,
+            (width / 2, TransformBand::Low),
+            (height / 2, TransformBand::Low),
+            inverse_irreversible_9_7_f32_line,
+        )
+        .unwrap();
+        let index = reference.iter().position(|v| !v.is_finite()).unwrap();
+        assert_eq!(
+            inverse_irreversible_9_7_with_stage_timings(&mut plane, cfg, &mut scratch, true),
+            Err(TransformError::NonFiniteSample { index })
+        );
+    }
 }

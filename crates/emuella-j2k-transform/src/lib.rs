@@ -24,6 +24,8 @@ pub use analysis53::{
 };
 
 mod full;
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+mod synthesis;
 mod window;
 
 fn reserve_to<T>(values: &mut Vec<T>, capacity: usize) -> Result<(), TransformError> {
@@ -905,6 +907,9 @@ pub fn inverse_irreversible_9_7(
 /// Profiled form of [`inverse_irreversible_9_7`].
 ///
 /// Timing is opt-in and leaves the non-profiled path free of clock reads.
+/// When horizontal synthesis writes directly to the interleaved rows, the
+/// horizontal time includes row placement. The vertical time then covers
+/// the remaining lifting work including any checks fused with the stores.
 #[cfg_attr(not(feature = "std"), allow(unused_mut, unused_variables))]
 pub fn inverse_irreversible_9_7_with_stage_timings(
     plane: &mut [f32],
@@ -925,6 +930,28 @@ pub fn inverse_irreversible_9_7_with_stage_timings(
 
     #[cfg(feature = "std")]
     let horizontal_started = collect_stage_timings.then(std::time::Instant::now);
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if let Some(kernel) = synthesis::select(
+        config.width,
+        config.height,
+        config.stride,
+        config.edges.horizontal_first,
+        config.edges.vertical_first,
+    ) {
+        let finite = synthesis::run(
+            kernel,
+            plane,
+            line,
+            config,
+            &mut timings,
+            horizontal_started,
+        )?;
+        if !finite {
+            // Recover the first failing sample in the usual row-major order.
+            validate_finite_irreversible_samples(plane, config)?;
+        }
+        return Ok(timings);
+    }
     for y in 0..config.height {
         let start = y * config.stride;
         inverse_irreversible_9_7_line(
@@ -1538,28 +1565,66 @@ const fn separated_source_row(dst: usize, low_h: usize, first: TransformBand) ->
 }
 
 #[inline]
-fn copy_row_within_plane<T: Copy>(
+fn row_pair<T>(
     plane: &mut [T],
     stride: usize,
     width: usize,
     src_row: usize,
     dst_row: usize,
-) {
+) -> (&[T], &mut [T]) {
     debug_assert_ne!(src_row, dst_row);
     if src_row < dst_row {
         let (before, after) = plane.split_at_mut(dst_row * stride);
-        let src = &before[src_row * stride..src_row * stride + width];
-        after[..width].copy_from_slice(src);
+        (
+            &before[src_row * stride..src_row * stride + width],
+            &mut after[..width],
+        )
     } else {
         let (before, after) = plane.split_at_mut(src_row * stride);
-        let src = &after[..width];
-        before[dst_row * stride..dst_row * stride + width].copy_from_slice(src);
+        (
+            &after[..width],
+            &mut before[dst_row * stride..dst_row * stride + width],
+        )
     }
 }
 
-/// Permute rows `0..height` of `plane` in place using cycle-following over
-/// whole contiguous rows, avoiding column-strided cache-set aliasing.
-/// For every destination row `dst`, the row moved into `dst` is `src_of(dst)`.
+/// Visit every destination once, saving the row at the start of each cycle
+/// before overwriting it. Plain copies can skip cycles of length one.
+fn map_rows_in_place<T: Copy, const COPY_ONLY: bool>(
+    plane: &mut [T],
+    height: usize,
+    stride: usize,
+    temp_row: &mut [T],
+    src_of: impl Fn(usize) -> usize,
+    mut map: impl FnMut(&[T], &mut [T]) -> Option<()>,
+) -> Option<()> {
+    debug_assert!(height <= MAX_ROW_MAJOR_VERTICAL_HEIGHT);
+    let width = temp_row.len();
+    let mut visited = [0_u64; 512];
+    for start in 0..height {
+        if (visited[start >> 6] & (1_u64 << (start & 63))) != 0 {
+            continue;
+        }
+        visited[start >> 6] |= 1_u64 << (start & 63);
+        let first_src = src_of(start);
+        if COPY_ONLY && first_src == start {
+            continue;
+        }
+        temp_row.copy_from_slice(&plane[start * stride..start * stride + width]);
+        let mut dst = start;
+        let mut src = first_src;
+        while src != start {
+            visited[src >> 6] |= 1_u64 << (src & 63);
+            let (input, output) = row_pair(plane, stride, width, src, dst);
+            map(input, output)?;
+            dst = src;
+            src = src_of(dst);
+        }
+        map(temp_row, &mut plane[dst * stride..dst * stride + width])?;
+    }
+    Some(())
+}
+
 fn permute_rows_in_place<T: Copy>(
     plane: &mut [T],
     width: usize,
@@ -1568,31 +1633,18 @@ fn permute_rows_in_place<T: Copy>(
     temp_row: &mut [T],
     src_of: impl Fn(usize) -> usize,
 ) {
-    debug_assert!(height <= MAX_ROW_MAJOR_VERTICAL_HEIGHT);
-    if height <= 1 {
-        return;
-    }
-    let mut visited = [0_u64; 512];
-    for start in 0..height {
-        if (visited[start >> 6] & (1_u64 << (start & 63))) != 0 {
-            continue;
-        }
-        visited[start >> 6] |= 1_u64 << (start & 63);
-        let first_src = src_of(start);
-        if first_src == start {
-            continue;
-        }
-        temp_row[..width].copy_from_slice(&plane[start * stride..start * stride + width]);
-        let mut dst = start;
-        let mut src = first_src;
-        while src != start {
-            visited[src >> 6] |= 1_u64 << (src & 63);
-            copy_row_within_plane(plane, stride, width, src, dst);
-            dst = src;
-            src = src_of(dst);
-        }
-        plane[dst * stride..dst * stride + width].copy_from_slice(&temp_row[..width]);
-    }
+    map_rows_in_place::<_, true>(
+        plane,
+        height,
+        stride,
+        &mut temp_row[..width],
+        src_of,
+        |src, dst| {
+            dst.copy_from_slice(src);
+            Some(())
+        },
+    )
+    .expect("copying equal length rows is infallible");
 }
 
 fn vertical_forward_5_3_checked(

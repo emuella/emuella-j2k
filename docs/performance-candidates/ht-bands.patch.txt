@@ -1,0 +1,932 @@
+diff --git a/crates/emuella-j2k-accel/src/lib.rs b/crates/emuella-j2k-accel/src/lib.rs
+index 3cb5198d8e23cb7d076ff41b2c4a50b660ea4c17..8b39a9fa1e02458d986d14b877d5069798201025 100644
+--- a/crates/emuella-j2k-accel/src/lib.rs
++++ b/crates/emuella-j2k-accel/src/lib.rs
+@@ -9,6 +9,9 @@ use std::sync::OnceLock;
+ #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+ mod openjph_ht_cleanup;
+
++#[cfg(all(feature = "simd", target_arch = "x86_64"))]
++pub mod synthesis;
++
+ // Keep evidence inside the selected implementation. Unit tests check individual
+ // calls, while the instrumented decoder reports the first hit per process.
+ #[cfg(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64")))]
+diff --git a/crates/emuella-j2k-accel/src/synthesis.rs b/crates/emuella-j2k-accel/src/synthesis.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c893a723eab4130944208c626efcf25b09d576a
+--- /dev/null
++++ b/crates/emuella-j2k-accel/src/synthesis.rs
+@@ -0,0 +1,446 @@
++//! Runtime-selected inverse synthesis for complete low-first pairs.
++//!
++//! Horizontal synthesis consumes separate low and high bands and writes a
++//! different row. Vertical synthesis expects those rows in spatial order.
++//! Both work in groups of 16 samples without reading beyond an active row.
++
++use core::arch::x86_64::*;
++
++/// Scaling and lifting coefficients supplied by the transform crate.
++#[derive(Clone, Copy)]
++pub struct Lifting97 {
++    pub scale_low: f32,
++    pub scale_high: f32,
++    pub delta: f32,
++    pub gamma: f32,
++    pub beta: f32,
++    pub alpha: f32,
++}
++
++/// Proof of AVX-512F availability and the geometry shared by both passes.
++#[derive(Clone, Copy)]
++pub struct Synthesis {
++    width: usize,
++    height: usize,
++    stride: usize,
++    required: usize,
++}
++
++impl Synthesis {
++    /// Both bands need whole vectors across and at least two rows down.
++    pub fn select(width: usize, height: usize, stride: usize) -> Option<Self> {
++        if width == 0
++            || !width.is_multiple_of(32)
++            || stride < width
++            || height < 4
++            || !height.is_multiple_of(2)
++            || !std::is_x86_feature_detected!("avx512f")
++        {
++            return None;
++        }
++        let required = (height - 1).checked_mul(stride)?.checked_add(width)?;
++        Some(Self {
++            width,
++            height,
++            stride,
++            required,
++        })
++    }
++
++    /// Returns `None` on short storage, without writing any samples.
++    pub fn row53(self, input: &[i32], output: &mut [i32]) -> Option<()> {
++        let input = input.get(..self.width)?;
++        let output = output.get_mut(..self.width)?;
++        // SAFETY: select checked AVX-512F. Each disjoint slice has exactly
++        // two non-empty, equal bands of whole vectors.
++        unsafe { row53(input, output) };
++        Some(())
++    }
++
++    /// Returns `None` on short storage, without writing any samples.
++    pub fn row97(self, input: &[f32], output: &mut [f32], factors: Lifting97) -> Option<()> {
++        let input = input.get(..self.width)?;
++        let output = output.get_mut(..self.width)?;
++        // SAFETY: as for row53.
++        unsafe { row97(input, output, factors) };
++        Some(())
++    }
++
++    /// Returns `None` on short storage, without writing any samples.
++    pub fn columns53(self, plane: &mut [i32]) -> Option<()> {
++        let plane = plane.get_mut(..self.required)?;
++        // SAFETY: select checked AVX-512F and the complete strided extent.
++        unsafe { columns53(self, plane) };
++        Some(())
++    }
++
++    /// Returns whether all output samples are finite. Short storage returns
++    /// `None` without writing any samples.
++    pub fn columns97(self, plane: &mut [f32], factors: Lifting97) -> Option<bool> {
++        let plane = plane.get_mut(..self.required)?;
++        // SAFETY: as for columns53.
++        Some(unsafe { columns97(self, plane, factors) })
++    }
++}
++
++// A vector on either side supplies the one missing neighbour. Repeating
++// the first or last lane implements the reflected endpoint.
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn first(x: __m512i) -> __m512i {
++    _mm512_permutexvar_epi32(_mm512_setzero_si512(), x)
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn last(x: __m512i) -> __m512i {
++    _mm512_permutexvar_epi32(_mm512_set1_epi32(15), x)
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn store_pairs(dst: &mut [i32; 32], low: __m512i, high: __m512i) {
++    let head = _mm512_setr_epi32(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
++    let tail = _mm512_add_epi32(head, _mm512_set1_epi32(8));
++    // SAFETY: each store covers one half of the destination array.
++    unsafe {
++        _mm512_storeu_si512(
++            dst.as_mut_ptr().cast(),
++            _mm512_permutex2var_epi32(low, head, high),
++        );
++        _mm512_storeu_si512(
++            dst.as_mut_ptr().add(16).cast(),
++            _mm512_permutex2var_epi32(low, tail, high),
++        );
++    }
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn undo_low(low: __m512i, left: __m512i, right: __m512i) -> __m512i {
++    let sum = _mm512_add_epi32(_mm512_add_epi32(left, right), _mm512_set1_epi32(2));
++    _mm512_sub_epi32(low, _mm512_srai_epi32::<2>(sum))
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn undo_high(high: __m512i, left: __m512i, right: __m512i) -> __m512i {
++    _mm512_add_epi32(high, _mm512_srai_epi32::<1>(_mm512_add_epi32(left, right)))
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn load(src: &[i32; 16]) -> __m512i {
++    // SAFETY: the entire unaligned vector is in this array.
++    unsafe { _mm512_loadu_si512(src.as_ptr().cast()) }
++}
++
++#[target_feature(enable = "avx512f")]
++fn row53(input: &[i32], output: &mut [i32]) {
++    let (low, high) = input.split_at(input.len() / 2);
++    let (low, _) = low.as_chunks::<16>();
++    let (high, _) = high.as_chunks::<16>();
++    let (out, _) = output.as_chunks_mut::<32>();
++    let mut h = load(&high[0]);
++    let mut l = undo_low(load(&low[0]), _mm512_alignr_epi32::<15>(h, first(h)), h);
++    for i in 1..low.len() {
++        let next_h = load(&high[i]);
++        let next_l = undo_low(load(&low[i]), _mm512_alignr_epi32::<15>(next_h, h), next_h);
++        let right = _mm512_alignr_epi32::<1>(next_l, l);
++        store_pairs(&mut out[i - 1], l, undo_high(h, l, right));
++        (l, h) = (next_l, next_h);
++    }
++    let right = _mm512_alignr_epi32::<1>(last(l), l);
++    store_pairs(&mut out[low.len() - 1], l, undo_high(h, l, right));
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn lift(value: __m512, factor: f32, left: __m512, right: __m512) -> __m512 {
++    // Keep every rounding point of the scalar expression.
++    let delta = _mm512_mul_ps(_mm512_set1_ps(-factor), _mm512_add_ps(left, right));
++    _mm512_add_ps(value, delta)
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn before(previous: __m512, current: __m512) -> __m512 {
++    _mm512_castsi512_ps(_mm512_alignr_epi32::<15>(
++        _mm512_castps_si512(current),
++        _mm512_castps_si512(previous),
++    ))
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn after(current: __m512, next: __m512) -> __m512 {
++    _mm512_castsi512_ps(_mm512_alignr_epi32::<1>(
++        _mm512_castps_si512(next),
++        _mm512_castps_si512(current),
++    ))
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn finish97(dst: &mut [f32; 32], low: __m512, high: __m512, next: __m512, alpha: f32) {
++    let high = lift(high, alpha, low, after(low, next));
++    // SAFETY: array sizes and alignment match, every bit pattern is valid
++    // for both element types, and this exclusive borrow ends with the store.
++    let bits = unsafe { &mut *core::ptr::from_mut(dst).cast::<[i32; 32]>() };
++    store_pairs(bits, _mm512_castps_si512(low), _mm512_castps_si512(high));
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn scaled(src: &[f32; 16], scale: f32) -> __m512 {
++    // SAFETY: the entire unaligned vector is in this array.
++    _mm512_mul_ps(
++        unsafe { _mm512_loadu_ps(src.as_ptr()) },
++        _mm512_set1_ps(scale),
++    )
++}
++
++#[target_feature(enable = "avx512f")]
++fn row97(input: &[f32], output: &mut [f32], f: Lifting97) {
++    let (low, high) = input.split_at(input.len() / 2);
++    let (low, _) = low.as_chunks::<16>();
++    let (high, _) = high.as_chunks::<16>();
++    let (out, _) = output.as_chunks_mut::<32>();
++    let mut h = scaled(&high[0], f.scale_high);
++    let left = before(_mm512_permutexvar_ps(_mm512_setzero_si512(), h), h);
++    let mut l = lift(scaled(&low[0], f.scale_low), f.delta, left, h);
++    let mut previous_l = _mm512_setzero_ps();
++    let mut previous_h = _mm512_setzero_ps();
++    // The gamma lift needs the next delta result, and the alpha lift needs
++    // the next beta result. Delay each by one vector instead of writing
++    // intermediate bands and reading them back.
++    for i in 0..low.len() {
++        let (next_l, next_h) = if i + 1 == low.len() {
++            (_mm512_permutexvar_ps(_mm512_set1_epi32(15), l), h)
++        } else {
++            let next_h = scaled(&high[i + 1], f.scale_high);
++            (
++                lift(
++                    scaled(&low[i + 1], f.scale_low),
++                    f.delta,
++                    before(h, next_h),
++                    next_h,
++                ),
++                next_h,
++            )
++        };
++        let high = lift(h, f.gamma, l, after(l, next_l));
++        if i == 0 {
++            previous_h = _mm512_permutexvar_ps(_mm512_setzero_si512(), high);
++        }
++        let low = lift(l, f.beta, before(previous_h, high), high);
++        if i != 0 {
++            finish97(&mut out[i - 1], previous_l, previous_h, low, f.alpha);
++        }
++        (previous_l, previous_h) = (low, high);
++        (l, h) = (next_l, next_h);
++    }
++    let right = _mm512_permutexvar_ps(_mm512_set1_epi32(15), previous_l);
++    finish97(
++        &mut out[low.len() - 1],
++        previous_l,
++        previous_h,
++        right,
++        f.alpha,
++    );
++}
++
++// Bound the strided walk so adjacent groups of columns reuse the same
++// translations even on tall planes. At each boundary the last unfinished
++// pairs stay in their own rows. No second plane or extra line is needed.
++const ROWS: usize = 64;
++
++// Check the column extent once, then each access needs only a row check.
++struct Strip<'a, T> {
++    rows: &'a mut [T],
++    stride: usize,
++    height: usize,
++}
++
++impl<'a, T> Strip<'a, T> {
++    #[inline]
++    fn new(plane: &'a mut [T], s: Synthesis, x: usize) -> Self {
++        assert!(x <= s.width - 16 && plane.len() >= s.required);
++        Self {
++            rows: &mut plane[x..],
++            stride: s.stride,
++            height: s.height,
++        }
++    }
++
++    #[inline]
++    fn row(&mut self, y: usize) -> &mut [T; 16] {
++        assert!(y < self.height);
++        // SAFETY: select checked (height - 1) * stride + width. The strip
++        // starts at most width - 16 samples into that extent, leaving 16
++        // samples in every active row, including the last. An array has
++        // the alignment of T. The borrow is exclusive until it is released.
++        unsafe {
++            &mut *self
++                .rows
++                .as_mut_ptr()
++                .add(y * self.stride)
++                .cast::<[T; 16]>()
++        }
++    }
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn write(dst: &mut [i32; 16], value: __m512i) {
++    // SAFETY: this array holds one unaligned vector.
++    unsafe { _mm512_storeu_si512(dst.as_mut_ptr().cast(), value) };
++}
++
++#[target_feature(enable = "avx512f")]
++fn columns53(s: Synthesis, plane: &mut [i32]) {
++    for start in (0..s.height).step_by(ROWS) {
++        let end = (start + ROWS).min(s.height);
++        for x in (0..s.width).step_by(16) {
++            let mut strip = Strip::new(plane, s, x);
++            // Keep the preceding low result and original high until the
++            // next low result completes that pair.
++            let (mut l, mut h) = if start == 0 {
++                let h = load(strip.row(1));
++                (undo_low(load(strip.row(0)), h, h), h)
++            } else {
++                (load(strip.row(start - 2)), load(strip.row(start - 1)))
++            };
++            for y in (start.max(2)..end).step_by(2) {
++                let next_h = load(strip.row(y + 1));
++                let next_l = undo_low(load(strip.row(y)), h, next_h);
++                write(strip.row(y - 2), l);
++                write(strip.row(y - 1), undo_high(h, l, next_l));
++                (l, h) = (next_l, next_h);
++            }
++            if end == s.height {
++                h = undo_high(h, l, l);
++            }
++            write(strip.row(end - 2), l);
++            write(strip.row(end - 1), h);
++        }
++    }
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn read_float(src: &mut [f32; 16]) -> __m512 {
++    // SAFETY: this array holds one unaligned vector.
++    unsafe { _mm512_loadu_ps(src.as_ptr()) }
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn write_float(dst: &mut [f32; 16], value: __m512) {
++    // SAFETY: this array holds one unaligned vector.
++    unsafe { _mm512_storeu_ps(dst.as_mut_ptr(), value) };
++}
++
++#[inline]
++#[target_feature(enable = "avx512f")]
++fn non_finite(value: __m512) -> u16 {
++    let exponent = _mm512_set1_epi32(0x7f80_0000);
++    _mm512_cmpeq_epi32_mask(
++        _mm512_and_si512(_mm512_castps_si512(value), exponent),
++        exponent,
++    )
++}
++
++#[target_feature(enable = "avx512f")]
++fn columns97(s: Synthesis, plane: &mut [f32], f: Lifting97) -> bool {
++    let mut bad = 0;
++    for start in (0..s.height).step_by(ROWS) {
++        let end = (start + ROWS).min(s.height);
++        for x in (0..s.width).step_by(16) {
++            let mut strip = Strip::new(plane, s, x);
++            // State in spatial order: beta and gamma for the older pair,
++            // delta and scaled high for the more recent pair.
++            let (mut beta, mut gamma, mut delta, mut high) = if start == 0 {
++                let h0 = scaled(strip.row(1), f.scale_high);
++                let h1 = scaled(strip.row(3), f.scale_high);
++                let d0 = lift(scaled(strip.row(0), f.scale_low), f.delta, h0, h0);
++                let d1 = lift(scaled(strip.row(2), f.scale_low), f.delta, h0, h1);
++                let g0 = lift(h0, f.gamma, d0, d1);
++                (lift(d0, f.beta, g0, g0), g0, d1, h1)
++            } else {
++                (
++                    read_float(strip.row(start - 4)),
++                    read_float(strip.row(start - 3)),
++                    read_float(strip.row(start - 2)),
++                    read_float(strip.row(start - 1)),
++                )
++            };
++            for y in (start.max(4)..end).step_by(2) {
++                let next_high = scaled(strip.row(y + 1), f.scale_high);
++                let next_delta = lift(scaled(strip.row(y), f.scale_low), f.delta, high, next_high);
++                let next_gamma = lift(high, f.gamma, delta, next_delta);
++                let next_beta = lift(delta, f.beta, gamma, next_gamma);
++                let alpha = lift(gamma, f.alpha, beta, next_beta);
++                write_float(strip.row(y - 4), beta);
++                write_float(strip.row(y - 3), alpha);
++                bad |= non_finite(beta) | non_finite(alpha);
++                (beta, gamma, delta, high) = (next_beta, next_gamma, next_delta, next_high);
++            }
++            if end == s.height {
++                let last_gamma = lift(high, f.gamma, delta, delta);
++                let last_beta = lift(delta, f.beta, gamma, last_gamma);
++                gamma = lift(gamma, f.alpha, beta, last_beta);
++                delta = last_beta;
++                high = lift(last_gamma, f.alpha, last_beta, last_beta);
++                bad |= non_finite(beta) | non_finite(gamma) | non_finite(delta) | non_finite(high);
++            }
++            write_float(strip.row(end - 4), beta);
++            write_float(strip.row(end - 3), gamma);
++            write_float(strip.row(end - 2), delta);
++            write_float(strip.row(end - 1), high);
++        }
++    }
++    bad == 0
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn selection_requires_complete_vectors_and_pairs_with_a_representable_extent() {
++        for (width, height, stride) in [
++            (0, 4, 32),
++            (31, 4, 32),
++            (33, 4, 33),
++            (32, 4, 31),
++            (32, 2, 32),
++            (32, 5, 32),
++            (32, 4, usize::MAX),
++            (32, 4, usize::MAX / 3),
++        ] {
++            assert!(Synthesis::select(width, height, stride).is_none());
++        }
++        let selected = Synthesis::select(32, 4, 35);
++        assert_eq!(selected.is_some(), std::is_x86_feature_detected!("avx512f"));
++        let Some(kernel) = selected else { return };
++        let factors = Lifting97 {
++            scale_low: 1.0,
++            scale_high: 1.0,
++            delta: 0.0,
++            gamma: 0.0,
++            beta: 0.0,
++            alpha: 0.0,
++        };
++        let mut integer = [2; 136];
++        let mut float = [2.0; 136];
++        assert_eq!(kernel.row53(&[0; 31], &mut integer), None);
++        assert_eq!(kernel.row53(&[0; 32], &mut integer[..31]), None);
++        assert_eq!(kernel.row97(&[0.0; 31], &mut float, factors), None);
++        assert_eq!(kernel.row97(&[0.0; 32], &mut float[..31], factors), None);
++        assert_eq!(kernel.columns53(&mut integer), None);
++        assert_eq!(kernel.columns97(&mut float, factors), None);
++        assert_eq!(integer, [2; 136]);
++        assert_eq!(float, [2.0; 136]);
++    }
++}
+diff --git a/crates/emuella-j2k-transform/src/lib.rs b/crates/emuella-j2k-transform/src/lib.rs
+index 7c098a571f223657d45536d37e68a2f71568331b..eba9b10aaf26a2ea16d853d64c19d96d52239f7a 100644
+--- a/crates/emuella-j2k-transform/src/lib.rs
++++ b/crates/emuella-j2k-transform/src/lib.rs
+@@ -24,6 +24,8 @@ pub use analysis53::{
+ };
+
+ mod full;
++#[cfg(all(feature = "simd", target_arch = "x86_64"))]
++mod synthesis;
+ mod window;
+
+ fn reserve_to<T>(values: &mut Vec<T>, capacity: usize) -> Result<(), TransformError> {
+@@ -644,6 +646,9 @@ pub fn inverse_reversible_5_3_bounded(
+ /// Profiled form of [`inverse_reversible_5_3_bounded`].
+ ///
+ /// Timing is opt-in and leaves the non-profiled path free of clock reads.
++/// When horizontal synthesis writes directly to the interleaved rows, the
++/// horizontal time includes row placement. The vertical time then covers
++/// the remaining lifting work including any checks fused with the stores.
+ #[cfg_attr(not(feature = "std"), allow(unused_mut, unused_variables))]
+ pub fn inverse_reversible_5_3_bounded_with_stage_timings(
+     plane: &mut [i32],
+@@ -665,6 +670,27 @@ pub fn inverse_reversible_5_3_bounded_with_stage_timings(
+     }
+     #[cfg(feature = "std")]
+     let horizontal_started = collect_stage_timings.then(std::time::Instant::now);
++    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
++    if let Some(kernel) = synthesis::select(
++        config.width,
++        config.height,
++        config.stride,
++        config.edges.horizontal_first,
++        config.edges.vertical_first,
++    ) {
++        synthesis::run(
++            plane,
++            &mut line[..config.width],
++            config.height,
++            config.stride,
++            &mut timings,
++            horizontal_started,
++            |src, dst| kernel.row53(src, dst),
++            |plane| kernel.columns53(plane),
++        )?;
++        validate_samples_in_range(plane, config)?;
++        return Ok(timings);
++    }
+     for y in 0..config.height {
+         let start = y * config.stride;
+         transform_line_inverse_bounded(
+@@ -905,6 +931,9 @@ pub fn inverse_irreversible_9_7(
+ /// Profiled form of [`inverse_irreversible_9_7`].
+ ///
+ /// Timing is opt-in and leaves the non-profiled path free of clock reads.
++/// When horizontal synthesis writes directly to the interleaved rows, the
++/// horizontal time includes row placement. The vertical time then covers
++/// the remaining lifting work including any checks fused with the stores.
+ #[cfg_attr(not(feature = "std"), allow(unused_mut, unused_variables))]
+ pub fn inverse_irreversible_9_7_with_stage_timings(
+     plane: &mut [f32],
+@@ -925,6 +954,30 @@ pub fn inverse_irreversible_9_7_with_stage_timings(
+
+     #[cfg(feature = "std")]
+     let horizontal_started = collect_stage_timings.then(std::time::Instant::now);
++    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
++    if let Some(kernel) = synthesis::select(
++        config.width,
++        config.height,
++        config.stride,
++        config.edges.horizontal_first,
++        config.edges.vertical_first,
++    ) {
++        let finite = synthesis::run(
++            plane,
++            &mut line[..config.width],
++            config.height,
++            config.stride,
++            &mut timings,
++            horizontal_started,
++            |src, dst| kernel.row97(src, dst, synthesis::FACTORS),
++            |plane| kernel.columns97(plane, synthesis::FACTORS),
++        )?;
++        if !finite {
++            // Recover the first failing sample in the usual row-major order.
++            validate_finite_irreversible_samples(plane, config)?;
++        }
++        return Ok(timings);
++    }
+     for y in 0..config.height {
+         let start = y * config.stride;
+         inverse_irreversible_9_7_line(
+@@ -1538,40 +1591,41 @@ const fn separated_source_row(dst: usize, low_h: usize, first: TransformBand) ->
+ }
+
+ #[inline]
+-fn copy_row_within_plane<T: Copy>(
++fn row_pair<T>(
+     plane: &mut [T],
+     stride: usize,
+     width: usize,
+     src_row: usize,
+     dst_row: usize,
+-) {
++) -> (&[T], &mut [T]) {
+     debug_assert_ne!(src_row, dst_row);
+     if src_row < dst_row {
+         let (before, after) = plane.split_at_mut(dst_row * stride);
+-        let src = &before[src_row * stride..src_row * stride + width];
+-        after[..width].copy_from_slice(src);
++        (
++            &before[src_row * stride..src_row * stride + width],
++            &mut after[..width],
++        )
+     } else {
+         let (before, after) = plane.split_at_mut(src_row * stride);
+-        let src = &after[..width];
+-        before[dst_row * stride..dst_row * stride + width].copy_from_slice(src);
++        (
++            &after[..width],
++            &mut before[dst_row * stride..dst_row * stride + width],
++        )
+     }
+ }
+
+-/// Permute rows `0..height` of `plane` in place using cycle-following over
+-/// whole contiguous rows, avoiding column-strided cache-set aliasing.
+-/// For every destination row `dst`, the row moved into `dst` is `src_of(dst)`.
+-fn permute_rows_in_place<T: Copy>(
++/// Visit every destination once, saving the row at the start of each cycle
++/// before overwriting it. Plain copies can skip cycles of length one.
++fn map_rows_in_place<T: Copy, const COPY_ONLY: bool>(
+     plane: &mut [T],
+-    width: usize,
+     height: usize,
+     stride: usize,
+     temp_row: &mut [T],
+     src_of: impl Fn(usize) -> usize,
+-) {
++    mut map: impl FnMut(&[T], &mut [T]) -> Option<()>,
++) -> Option<()> {
+     debug_assert!(height <= MAX_ROW_MAJOR_VERTICAL_HEIGHT);
+-    if height <= 1 {
+-        return;
+-    }
++    let width = temp_row.len();
+     let mut visited = [0_u64; 512];
+     for start in 0..height {
+         if (visited[start >> 6] & (1_u64 << (start & 63))) != 0 {
+@@ -1579,20 +1633,44 @@ fn permute_rows_in_place<T: Copy>(
+         }
+         visited[start >> 6] |= 1_u64 << (start & 63);
+         let first_src = src_of(start);
+-        if first_src == start {
++        if COPY_ONLY && first_src == start {
+             continue;
+         }
+-        temp_row[..width].copy_from_slice(&plane[start * stride..start * stride + width]);
++        temp_row.copy_from_slice(&plane[start * stride..start * stride + width]);
+         let mut dst = start;
+         let mut src = first_src;
+         while src != start {
+             visited[src >> 6] |= 1_u64 << (src & 63);
+-            copy_row_within_plane(plane, stride, width, src, dst);
++            let (input, output) = row_pair(plane, stride, width, src, dst);
++            map(input, output)?;
+             dst = src;
+             src = src_of(dst);
+         }
+-        plane[dst * stride..dst * stride + width].copy_from_slice(&temp_row[..width]);
++        map(temp_row, &mut plane[dst * stride..dst * stride + width])?;
+     }
++    Some(())
++}
++
++fn permute_rows_in_place<T: Copy>(
++    plane: &mut [T],
++    width: usize,
++    height: usize,
++    stride: usize,
++    temp_row: &mut [T],
++    src_of: impl Fn(usize) -> usize,
++) {
++    map_rows_in_place::<_, true>(
++        plane,
++        height,
++        stride,
++        &mut temp_row[..width],
++        src_of,
++        |src, dst| {
++            dst.copy_from_slice(src);
++            Some(())
++        },
++    )
++    .expect("copying equal length rows is infallible");
+ }
+
+ fn vertical_forward_5_3_checked(
+diff --git a/crates/emuella-j2k-transform/src/synthesis.rs b/crates/emuella-j2k-transform/src/synthesis.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..51ab165cdbddbed602dbb22966277dcce5fee7e4
+--- /dev/null
++++ b/crates/emuella-j2k-transform/src/synthesis.rs
+@@ -0,0 +1,79 @@
++//! Inverse synthesis with horizontal results written in spatial row order.
++
++use super::*;
++use emuella_j2k_accel::synthesis::{Lifting97, Synthesis};
++use std::time::Instant;
++
++pub(super) const FACTORS: Lifting97 = Lifting97 {
++    scale_low: IRREVERSIBLE_97_K,
++    scale_high: IRREVERSIBLE_97_INV_K,
++    delta: IRREVERSIBLE_97_DELTA,
++    gamma: IRREVERSIBLE_97_GAMMA,
++    beta: IRREVERSIBLE_97_BETA,
++    alpha: IRREVERSIBLE_97_ALPHA,
++};
++
++pub(super) fn select(
++    width: usize,
++    height: usize,
++    stride: usize,
++    horizontal: TransformBand,
++    vertical: TransformBand,
++) -> Option<Synthesis> {
++    if horizontal != TransformBand::Low
++        || vertical != TransformBand::Low
++        || height > MAX_ROW_MAJOR_VERTICAL_HEIGHT
++    {
++        return None;
++    }
++    Synthesis::select(width, height, stride)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn run<T: Copy, R>(
++    plane: &mut [T],
++    row: &mut [T],
++    height: usize,
++    stride: usize,
++    timings: &mut WindowSynthesisStageTimings,
++    horizontal_started: Option<Instant>,
++    horizontal: impl FnMut(&[T], &mut [T]) -> Option<()>,
++    vertical: impl FnOnce(&mut [T]) -> Option<R>,
++) -> Result<R, TransformError> {
++    map_rows_in_place::<_, false>(
++        plane,
++        height,
++        stride,
++        row,
++        |dst| interleaved_source_row(dst, height / 2, TransformBand::Low),
++        horizontal,
++    )
++    .ok_or(TransformError::PlaneTooSmall)?;
++    if let Some(start) = horizontal_started {
++        timings.horizontal_ns = start.elapsed().as_nanos();
++    }
++    let vertical_started = horizontal_started.map(|_| Instant::now());
++    let result = vertical(plane).ok_or(TransformError::PlaneTooSmall)?;
++    if let Some(start) = vertical_started {
++        timings.vertical_ns = start.elapsed().as_nanos();
++    }
++    Ok(result)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use TransformBand::{High, Low};
++
++    #[test]
++    fn only_low_first_even_planes_within_the_row_bitset_can_use_the_kernel() {
++        for (horizontal, vertical) in [(High, Low), (Low, High), (High, High)] {
++            assert!(select(32, 4, 32, horizontal, vertical).is_none());
++        }
++        assert!(select(32, MAX_ROW_MAJOR_VERTICAL_HEIGHT + 2, 32, Low, Low).is_none());
++        assert_eq!(
++            select(32, MAX_ROW_MAJOR_VERTICAL_HEIGHT, 32, Low, Low).is_some(),
++            std::is_x86_feature_detected!("avx512f")
++        );
++    }
++}
+diff --git a/crates/emuella-j2k-transform/tests/line_synthesis.rs b/crates/emuella-j2k-transform/tests/line_synthesis.rs
+index e23f90084d7eeea4aefc8665c986afcbc8bf27aa..7e3d140341a47b6f0d1460ced022b54792894432 100644
+--- a/crates/emuella-j2k-transform/tests/line_synthesis.rs
++++ b/crates/emuella-j2k-transform/tests/line_synthesis.rs
+@@ -3,10 +3,12 @@
+
+ use emuella_j2k_transform::{
+     ComponentSampleRange, Irreversible97Config, Irreversible97Edges, Reversible53Config,
+-    Reversible53Edges, TransformBand, TransformError, inverse_irreversible_9_7,
+-    inverse_irreversible_9_7_f32_line, inverse_irreversible_9_7_f64,
+-    inverse_irreversible_9_7_f64_line, inverse_reversible_5_3, inverse_reversible_5_3_bounded,
+-    inverse_reversible_5_3_line, inverse_reversible_5_3_line_bounded,
++    Reversible53Edges, TransformBand, TransformError, WindowSynthesisStageTimings,
++    inverse_irreversible_9_7, inverse_irreversible_9_7_f32_line, inverse_irreversible_9_7_f64,
++    inverse_irreversible_9_7_f64_line, inverse_irreversible_9_7_with_stage_timings,
++    inverse_reversible_5_3, inverse_reversible_5_3_bounded,
++    inverse_reversible_5_3_bounded_with_stage_timings, inverse_reversible_5_3_line,
++    inverse_reversible_5_3_line_bounded,
+ };
+
+ /// A small deterministic generator, so failures reproduce.
+@@ -29,11 +31,28 @@ impl Samples {
+
+ /// Every width, height, origin parity and stride padding exercised.
+ fn shapes() -> impl Iterator<Item = (usize, usize, usize, usize, usize)> {
+-    (1..=9).flat_map(|width| {
+-        (1..=9).flat_map(move |height| {
+-            (0..2).flat_map(move |x0| {
+-                (0..2).flat_map(move |y0| (0..2).map(move |pad| (width, height, x0, y0, pad)))
+-            })
++    let small = (1..=9).flat_map(|width| (1..=9).map(move |height| (width, height)));
++    // Include both sides of the vector cut-off, first and last row pairs
++    // and the unfinished pairs carried across one or more 64-row strips.
++    let larger = [
++        (31, 4),
++        (32, 2),
++        (32, 4),
++        (33, 4),
++        (64, 6),
++        (96, 62),
++        (96, 63),
++        (96, 64),
++        (96, 65),
++        (96, 66),
++        (128, 68),
++        (160, 128),
++        (192, 130),
++        (4096, 8),
++    ];
++    small.chain(larger).flat_map(|(width, height)| {
++        (0..2).flat_map(move |x0| {
++            (0..2).flat_map(move |y0| (0..2).map(move |pad| (width, height, x0, y0, pad)))
+         })
+     })
+ }
+@@ -236,3 +255,127 @@ fn lines_refuse_inconsistent_edges_and_short_scratch() {
+         Err(TransformError::InvalidEdges)
+     );
+ }
++
++#[test]
++fn inverse_planes_check_storage_before_mutation_and_preserve_padding_and_guards() {
++    let (width, height, stride) = (96, 66, 103);
++    let len = (height - 1) * stride + width;
++    let cfg = Irreversible97Config {
++        width,
++        height,
++        stride,
++        edges: Irreversible97Edges::from_tile_origin(0, 0, width, height),
++    };
++    let mut values = vec![f32::NAN; len + 2];
++    let input = &mut values[1..=len];
++    for row in input.chunks_mut(stride) {
++        for (x, v) in row[..width].iter_mut().enumerate() {
++            *v = [
++                -0.0,
++                0.0,
++                1.125,
++                f32::from_bits(5),
++                -f32::MIN_POSITIVE,
++                -1.0e-18,
++                101.625,
++            ][x % 7];
++        }
++    }
++    let bits = |input: &[f32]| input.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
++    let mut scratch = vec![-1.0; cfg.scratch_len() + 2];
++    let original = input.to_vec();
++    assert!(matches!(
++        inverse_irreversible_9_7(input, cfg, &mut scratch[3..]),
++        Err(TransformError::ScratchTooSmall { .. })
++    ));
++    assert_eq!(bits(input), bits(&original));
++    input[len - 1] = f32::INFINITY;
++    let invalid = bits(input);
++    assert_eq!(
++        inverse_irreversible_9_7(input, cfg, &mut scratch),
++        Err(TransformError::NonFiniteSample { index: len - 1 })
++    );
++    assert_eq!(bits(input), invalid);
++    input.copy_from_slice(&original);
++    let mut reference = original;
++    by_lines(
++        &mut reference,
++        width,
++        height,
++        stride,
++        (width / 2, TransformBand::Low),
++        (height / 2, TransformBand::Low),
++        inverse_irreversible_9_7_f32_line,
++    )
++    .unwrap();
++    let timings = inverse_irreversible_9_7_with_stage_timings(
++        input,
++        cfg,
++        &mut scratch[1..=cfg.scratch_len()],
++        false,
++    )
++    .unwrap();
++    assert_eq!(timings, WindowSynthesisStageTimings::default());
++    assert_eq!(bits(input), bits(&reference));
++    assert_eq!(scratch[0], -1.0);
++    assert_eq!(scratch[cfg.scratch_len() + 1], -1.0);
++    assert!(values[0].is_nan() && values[len + 1].is_nan());
++}
++
++#[test]
++fn inverse_planes_report_the_first_invalid_output_in_row_order() {
++    let (width, height, stride) = (64, 130, 67);
++    let len = (height - 1) * stride + width;
++    let cfg = Irreversible97Config {
++        width,
++        height,
++        stride,
++        edges: Irreversible97Edges::from_tile_origin(0, 0, width, height),
++    };
++    let mut scratch = vec![0.0; cfg.scratch_len()];
++    // Excite the first and last rows, and both sides of a strip boundary.
++    for y in [0, 31, 32, 64, 65, 129] {
++        let mut plane = vec![0.0; len];
++        plane[y * stride + width - 1] = f32::MAX;
++        plane[(height - 1) * stride] = -f32::MAX;
++        let mut reference = plane.clone();
++        by_lines(
++            &mut reference,
++            width,
++            height,
++            stride,
++            (width / 2, TransformBand::Low),
++            (height / 2, TransformBand::Low),
++            inverse_irreversible_9_7_f32_line,
++        )
++        .unwrap();
++        let index = reference.iter().position(|v| !v.is_finite()).unwrap();
++        assert_eq!(
++            inverse_irreversible_9_7_with_stage_timings(&mut plane, cfg, &mut scratch, true),
++            Err(TransformError::NonFiniteSample { index })
++        );
++    }
++    let cfg = Reversible53Config {
++        width,
++        height,
++        stride,
++        edges: Reversible53Edges::from_tile_origin(0, 0, width, height),
++        sample_range: ComponentSampleRange::signed(8),
++    };
++    let mut scratch = vec![0; cfg.scratch_len()];
++    let mut plane = vec![0; len];
++    plane[32 * stride + 10] = 1000;
++    plane[64 * stride + 1] = -1000;
++    let mut reference = plane.clone();
++    let expected = inverse_reversible_5_3(&mut reference, cfg, &mut scratch);
++    assert!(matches!(
++        expected,
++        Err(TransformError::SampleOutOfRange { .. })
++    ));
++    assert_eq!(
++        inverse_reversible_5_3_bounded_with_stage_timings(&mut plane, cfg, &mut scratch, true)
++            .map(|_| ()),
++        expected
++    );
++    assert_eq!(plane, reference);
++}

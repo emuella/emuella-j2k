@@ -590,7 +590,29 @@ pages 62–63). The
 [reader comparison](general-encode.md#the-older-ht-encoder-without-a-rate-target)
 records where FFmpeg has trouble with this profile.
 
-The native kernel traverses complete 4 × 2 octets at every depth. With
+The scalar reader can reconstruct a cleanup-only block directly in the
+form required for placement. This needs complete 4 × 2 octets, at most
+64 columns and at most 14 skipped bitplanes. It packs the MagSgn prefix
+into the worker's existing buffer, accounting for stuffing and one fill
+byte. For each pair of rows it first decodes the VLC information, then
+updates the south predictors as it writes the signed coefficients. A
+fixed 80 KiB table gives the bit positions, masks and implied bits for
+each quad. The largest centred magnitude bounds the block before its
+output can be accepted. A failed bound or exhausted fill byte discards
+the provisional coefficients and leaves the set to the general pass.
+
+With automatic selection, the [x86-64 row kernel](testing.md#kernel-inventory)
+takes precedence for 64 columns and even height on a suitable processor.
+It covers all supported depths. The MEL and VLC readers decode 32 quads
+in order. The kernel combines the flags with the previous row's
+predictors to find the field widths. A parallel prefix sum locates
+the fields in the packed MagSgn buffer. It reconstructs 16 samples
+at a time and retains just the predictor state and peaks needed for
+the next pair and the final bounds check. Loads at the end of the
+buffer mask off absent bytes. A declined block follows the same
+general pass as the scalar path.
+
+The original native kernel traverses complete 4 × 2 octets at every depth. With
 15 or more skipped bitplanes it reconstructs each quad in turn. When all
 four slots are significant and their bound is at most 14 bits, one read
 of at most 56 bits supplies the quad. Its bound and exponent reductions
@@ -602,8 +624,11 @@ octets use the general quad traversal throughout.
 
 For non-initial pairs where both VLC lookups are certain to proceed,
 the native reader can decode two codewords and their UVLC values from
-one four-byte window and its buffered bits. It retires only the bytes
-the individual lookups would load, including their seven-bit lookahead.
+one four-byte window and its buffered bits. A reader reporting progress
+retires only the bytes the individual lookups would load, including
+their seven-bit lookahead. Direct reconstruction needs only the
+coefficients, so it can retain the rest of a checked window for the
+next pair and carry its last byte into the next stuffing check.
 The general reader handles short tails, possible stuffing and MEL
 events, including runs that leave the initial nibble unread. An empty
 octet can write zeros without reading magnitude or sign bits.
